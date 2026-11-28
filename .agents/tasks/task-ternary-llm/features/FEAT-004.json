@@ -1,0 +1,26 @@
+{
+  "id": "FEAT-004",
+  "type": "feat",
+  "description": "Generic transformer engine: layer, full stack, KV cache, sampler, driven only by the runtime hyperparameters. Verified first on tiny synthetic models (fast, all variants), then on bitnet_b1_58-large against the FEAT-001 reference, then TriLM_560M as the genericity cross-check. Depends on FEAT-001, FEAT-002, FEAT-003. Open items 5 and 6.",
+  "status": "pending",
+  "steps": [
+    "Create src/engine.S with engine_init(x0=model_state): computes sizes from the header values and carves the heap above MODEL_BASE+MODEL_MAX (0x10800000, up to RAM_END=0x1F000000): KV cache (n_layers*2*n_kv_heads*head_dim*ctx_len int8 with per-token-per-head f32 scale, or f32 if that is what docs/model-notes.md says the reference uses; start int8 and measure the drift against the reference), activation scratch, logits buffer (vocab f32), score buffer (ctx_len f32). If the heap cannot hold the KV cache for the header ctx_len, clamp the engine's ctx to what fits and report 'ENGINE ctx clamped'. Bump allocator, all 64-byte aligned, no allocation elsewhere. engine_reset() zeroes position and sampler state; model_unload calls it.",
+    "Implement engine_forward(token_id, pos) -> logits: embedding lookup (int8 row * scale), per layer: input RMSNorm, quantize_act, Q/K/V ternary_matvec with n_kv_heads <= n_heads (GQA: head h uses kv head h / (n_heads/n_kv_heads), covers MHA when equal), RoPE using the host table (rotation pairing exactly as docs/model-notes.md), write K/V to cache, attention over 0..pos with softmax, sub-LN if the flag is set, quantize, O projection, residual, post-attn RMSNorm, gated MLP (gate, up, SiLU(gate)*up, sub-LN if flagged, down), residual; then final RMSNorm and the head matvec (tied: reuse the embedding tensor; untied: separate tensor), per flags in the header. Follow the exact BitLinear order from docs/model-notes.md. Add engine_argmax sampler (greedy, ties to lowest id).",
+    "Add tests/run-llmtests.sh and `make test-llm`: for each tiny variant (tied/untied, MHA/GQA, with/without sub-LN, odd head_dim multiples of 16, nblocks%4 != 0) generate the model with tools/gen_tiny_model.py, compute expected logits/tokens with tools/ref_engine.py, run in QEMU through the loader device with a built-in token sequence (a test mode that feeds fixed token ids and prints logits checksum, top-5 and greedy tokens over UART), and compare with tolerance (document it) plus exact greedy-token match. Add a mutation check (e.g. swap RoPE pairing, drop a residual) and confirm the test fails. Add a model switch test: model_load tiny A, run, model_unload, model_load tiny B (different dims, loaded at a different base via a second loader device), run, outputs match references (proves no state leaks and no baked dimensions).",
+    "Layer-0 check on bitnet_b1_58-large: pack with tools/pack_model.py, run in QEMU through the loader device (a ~250 MB file; QEMU loads it from FastDisk), print layer-0 output for token ids of the first fixed prompt, compare to the FEAT-001 dump with a documented tolerance. Then run all layers and compare greedy tokens for the fixed prompts with tests/ref/bitnet_b1_58-large-greedy.txt via tests/run-llmtests.sh --real (not part of the default make test-llm; skipped with a message if the file is absent). If tokens diverge, locate the first layer/op where error exceeds tolerance and record the cause (e.g. KV int8, expf accuracy, fp16 vs f32 in the reference); do not widen tolerances silently.",
+    "TriLM_560M cross-check: pack it with the same packer (Llama-style MHA, 50k vocab, untied head), run with the same engine binary (no rebuild) and compare greedy tokens to tests/ref/TriLM_560M-greedy.txt. Skip with a recorded reason if FEAT-001 could not produce the reference.",
+    "Record tokens/second under QEMU, memory use (header dims, KV bytes, heap high-water) and int8 vs 4-bit embedding/head decision data in docs/model-notes.md; mark that real-hardware speed is unmeasured."
+  ],
+  "acceptance_criteria": [
+    "make test-llm passes for all tiny variants including the model switch test; mutation check fails the test as expected",
+    "bitnet_b1_58-large greedy tokens equal the reference for the fixed prompts, or findings state the first diverging op and cause",
+    "TriLM_560M run with the same kernel binary matches its reference or the reason is recorded",
+    "make test, make test-faults, make test-model pass"
+  ],
+  "verification": [
+    "export PATH=/opt/homebrew/bin:/opt/homebrew/opt/llvm/bin:$PATH && make test && make test-faults && make test-model && make test-llm",
+    "tests/run-llmtests.sh --real  (with /Volumes/FastDisk/ai/bitnet-baremetal/bitnet_b1_58-large.bin present)"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

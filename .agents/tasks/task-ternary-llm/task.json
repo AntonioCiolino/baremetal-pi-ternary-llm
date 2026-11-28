@@ -1,0 +1,14 @@
+{
+  "task_id": "task-ternary-llm",
+  "task_description": "Generic ternary LLM engine in AArch64 assembly for Pi Zero 2 W, validated under QEMU raspi3b: model-file hyperparameters read at runtime, bitnet_b1_58-large as main target, TriLM_560M as generic cross-check.",
+  "status": "pending",
+  "feature_order": [
+    "FEAT-001",
+    "FEAT-002",
+    "FEAT-003",
+    "FEAT-004",
+    "FEAT-005",
+    "FEAT-006"
+  ],
+  "blocked_reason": null
+}

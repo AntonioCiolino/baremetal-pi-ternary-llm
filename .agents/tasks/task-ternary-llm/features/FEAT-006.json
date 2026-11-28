@@ -1,0 +1,22 @@
+{
+  "id": "FEAT-006",
+  "type": "feat",
+  "description": "UART prompt loop and documentation. Reads a line from the PL011 UART, tokenises, generates greedily, prints, with persistent KV cache across turns and a ctx=X/N status line, resetting when full. Then README, steering and size documentation. Depends on FEAT-004 and FEAT-005. Open items 8 and 9.",
+  "status": "pending",
+  "steps": [
+    "Create src/chat.S: if model_locate reports ok, after the self-test print 'ctx=0/<ctx_len>' and loop: print prompt marker, read a line (uart_getc with echo, backspace handling, newline ends), encode, run engine_forward over new tokens appending to the KV cache (position persists across turns), generate until eos or a per-turn token cap, decode and print each token as it is produced, then print 'ctx=<pos>/<ctx_len>'. When pos would exceed the clamped ctx, print 'ctx full, reset' and call engine_reset(). Add a UART receive routine to boot.S or a new src/uart.S if none exists (poll PL011 UARTFR RXFE). Without a valid model the kernel behaves exactly as today (self-test only, then idle) so make test and make test-faults are unchanged.",
+    "Test: tests/run-llmtests.sh chat case feeds input via QEMU '-serial' with a pipe/chardev (e.g. -serial pipe: or file-backed stdin via -chardev) on a tiny model, two turns, checks the ctx counter after turn 1 and 2 grows, a tiny-ctx model forces a reset, and output tokens equal the tools/ref_engine.py greedy output. Add --real mode to run one prompt on bitnet_b1_58-large.",
+    "Update README.md (build, model delivery, header v2, tools usage, memory map including heap/KV, how to swap models by replacing model.bin and rebooting, the several-models-at-boot option as a future note), docs/model-format.md, docs/model-notes.md with measured results and unverified items, and .kiro/steering/project-context.md (decisions: generic engine, header v2, tools, FastDisk paths, new test counts and targets, TriLM result, int8 vs 4-bit outcome). Add make test-llm to the Makefile .PHONY list if not already.",
+    "Commit."
+  ],
+  "acceptance_criteria": [
+    "Chat test passes: ctx counter grows across turns and resets when full; output equals reference tokens",
+    "make test, make test-faults, make test-model, make test-llm all pass",
+    "README and steering describe the generic engine and the measured results, with unverified items marked"
+  ],
+  "verification": [
+    "export PATH=/opt/homebrew/bin:/opt/homebrew/opt/llvm/bin:$PATH && make test && make test-faults && make test-model && make test-llm"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

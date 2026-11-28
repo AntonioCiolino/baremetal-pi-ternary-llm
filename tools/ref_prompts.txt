@@ -1,0 +1,6 @@
+The capital of France is
+Once upon a time
+1 + 1 =
+def fib(n):
+The quick brown fox
+Water boils at

@@ -1,0 +1,20 @@
+{
+  "id": "FEAT-005",
+  "type": "feat",
+  "description": "BPE/sentencepiece tokenizer in assembly, encode and decode, driven by tokenizer data in the model file (type flag in the header selects llama-style sentencepiece for bitnet_b1_58-large or byte-level BPE for TriLM; confirm each from docs/model-notes.md). Depends on FEAT-002 (data layout) and FEAT-004 (to test end to end). Open item 7.",
+  "status": "pending",
+  "steps": [
+    "Define the tokenizer blob in docs/model-format.md and tools/pack_model.py if FEAT-002 left it open: piece strings with offsets, scores (sentencepiece) or merge ranks (BPE), byte-fallback ids, special token ids (bos/eos/unk), and a sorted-by-bytes index for lookup (binary search in assembly, no hash tables).",
+    "Create src/tokenizer.S: tok_decode(id, out buf) -> length (handles sentencepiece U+2581 space marker, <0xNN> byte tokens, specials); tok_encode(text, len, out ids) -> count implementing the merge algorithm of the model's tokenizer (sentencepiece: greedy highest-score pair merge over characters with byte fallback; BPE: lowest-rank merge over bytes after the pre-tokenisation rule documented in notes, state exactly which pre-tokeniser regex is approximated and mark deviations). Working memory comes from the engine heap allocator.",
+    "Test vs host: tools/ref_tokenizer.py (HF tokenizer in the venv) writes expected ids for tests/ref/tokenizer-prompts.txt (include empty string, unicode, digits, repeated spaces, newline, a long word) to tests/ref/tokenizer-<model>.txt; tests/run-llmtests.sh feeds the same strings over a QEMU test mode and compares ids and the decode round trip. Tiny models include a small synthetic vocab for fast tests; real vocabularies are tested with the packed real models when present. Add a mutation check (e.g. reverse score comparison)."
+  ],
+  "acceptance_criteria": [
+    "Encode ids equal the host tokenizer for all prompts for both vocabularies (tiny and real when present); decode(encode(x)) equals x for valid UTF-8",
+    "make test, make test-faults, make test-model, make test-llm pass"
+  ],
+  "verification": [
+    "export PATH=/opt/homebrew/bin:/opt/homebrew/opt/llvm/bin:$PATH && make test && make test-faults && make test-model && make test-llm"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

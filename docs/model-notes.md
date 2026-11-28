@@ -1,0 +1,85 @@
+# Model notes: how the two target models compute
+
+Status tags: **[V]** verified by running code or reading the cited source in this session,
+**[U]** unverified. Sources: `modeling_bitnet.py`, `utils_quant.py` and `config.json` of
+`1bitLLM/bitnet_b1_58-large`; `config.json` of `SpectraSuite/TriLM_560M_Unpacked`;
+BitNet build sources `utils/convert-hf-to-gguf-bitnet.py`, `src/ggml-bitnet-mad.cpp`,
+`3rdparty/llama.cpp/src/models/bitnet.cpp`, `ggml/src/ggml-cpu/quants.c`.
+Host reference: `tools/ref_hf.py` (hand-written fp32 forward from the safetensors).
+
+## 1. bitnet_b1_58-large (BitnetForCausalLM, 0.7B)
+
+Hyperparameters [V] (config.json): 24 layers, hidden 1536, ffn 4096, 16 heads, 16 kv heads
+(MHA), head_dim 96 (hidden/heads), vocab 32002, ctx 2048, rope_theta 10000, rms_norm_eps 1e-5,
+tie_word_embeddings true, input_bits 8, weight_bits 1, no biases, hidden_act silu.
+Checkpoint is **latent fp32** (not ternary): 290 tensors, e.g. `q_proj.weight` has ~26k unique values.
+
+Layer (modeling_bitnet.py `BitnetDecoderLayer`) [V]:
+```
+h = x + o_proj( inner_attn_ln( attention( BitLinear q,k,v ( input_layernorm(x) ) ) ) )
+x = h + down_proj( ffn_layernorm( silu(gate_proj(n)) * up_proj(n) ) ),  n = post_attention_layernorm(h)
+```
+- RMSNorm is outside BitLinear. Sub-LN: `inner_attn_ln` (size hidden) before `o_proj`,
+  `ffn_layernorm` (size ffn) before `down_proj`. GGUF names: `attn_sub_norm`, `ffn_sub_norm`.
+- RMSNorm: `w * x * rsqrt(mean(x^2) + eps)` in fp32, eps 1e-5, weight multiplied after normalising.
+- Activation function: SiLU, `silu(gate) * up` (gate first). Final: `model.norm`, then logits = norm(x) @ embed^T (tied).
+- Attention: scores / sqrt(head_dim=96), causal softmax in fp32, no attention bias.
+- RoPE: rotate_half, i.e. split halves (NEOX style): pair (i, i+head_dim/2), `x*cos + rotate_half(x)*sin`,
+  `inv_freq = theta^(-2i/head_dim)`, applied to full head_dim (rotary_pct 1) [V].
+  llama.cpp uses `GGML_ROPE_TYPE_NEOX` for this arch [V], matching.
+- BitLinear (utils_quant.py) [V]:
+  - weight: `s = 1/clamp(mean(|W|), 1e-5)` (one scalar per tensor), `Wq = clamp(round(W*s), -1, 1)`, effective weight `Wq/s`. torch `round` = half-even.
+  - activation: per token (row) absmax, `Qp=127, Qn=-128`, `s = Qp/clamp(max|x|, 1e-5)`, `xq = clamp(round(x*s), Qn, Qp)/s`.
+  - output = `(xq_int @ Wq^T) / s_act * mean|W|`. Only the ternary x int8 products are multiply-free.
+- llama.cpp int8 activation path (`quantize_row_i8_s`) [V]: `s = 127/amax` (1 if amax==0), `roundf` (half **away** from zero, FCVTAS), clamp [-128,127]. Differs from torch half-even only on exact .5 ties; our engine should copy the llama.cpp rule (FCVTAS) and note the tie behaviour.
+- **Trap, verified**: the BitNet build's `bitnet-b1.58` arch (what `convert-hf-to-gguf-bitnet.py` writes for `BitnetForCausalLM`) runs the FFN as **ReLU^2** (`LLM_FFN_RELU_SQR`, it targets BitNet-2B-4T). The 1bitLLM model uses SiLU gate*up. A GGUF written with arch `bitnet-b1.58` runs but outputs garbage ("The capital of France is1The TheThe..."). Fix: write arch `bitnet` (same tensors incl. sub norms, SiLU graph). See commands below.
+- Tokenizer [V]: SentencePiece (Llama), `tokenizer.model` + `tokenizer.json`, vocab 32000 + `<pad>`=32000 + `</line>`=32001 (added_tokens.json), BOS=1 added at start, EOS=2, unk=0. `llama-tokenize` of "The capital of France is" = `[1, 450, 7483, 310, 3444, 338]`, identical to HF.
+- Scale quirk [V]: GGUF I2_S holds one fp32 scale per tensor = `mean|W|` (checked layer 0, all 7 tensors, equal to 7 digits); codes verified bit-exact against `clamp(round(W/mean|W|))`.
+
+## 2. TriLM_560M_Unpacked (LlamaForCausalLM, 560M)
+
+Hyperparameters [V]: 24 layers, hidden 1280, ffn 3072, 20 heads, 20 kv heads, head_dim 64, vocab 50304, ctx 2048, rope_theta 10000, rms_norm_eps 1e-5, **untied** head (`lm_head.weight` separate), fp16 safetensors, no biases.
+- Plain Llama layer [V]: `x = x + o_proj(attn(q,k,v(input_layernorm(x))))`, `x = x + down(silu(gate(n)) * up(n))`, `n = post_attention_layernorm(x)`. **No sub-LN, no activation quantisation** (activations stay fp16/fp32; the matmuls are fp16 GEMMs with ternary*scale weights).
+- RoPE: Llama rotate_half (split halves), theta 10000 [V per config; HF Llama code, matched by llama.cpp output].
+- Ternary storage [V]: every one of the 168 linear tensors contains exactly {-s, 0, +s} with **one scale per tensor** (`tools/verify_ternary.py hf`, 0 violations). Zero fraction ~0.29-0.34. Scale is fp16-precision (e.g. layer 0 down_proj s=0.164673). Embedding and lm_head are plain fp16 (not ternary).
+- Tokenizer [V]: GPT-NeoX BPE (`tokenizer_class GPTNeoXTokenizer`, tokenizer.json), vocab 50304, BOS=EOS=unk=`<|endoftext|>` (id 0), `add_bos_token` false: **no BOS is prepended** (ids for "The capital of France is" = `[510, 5347, 273, 6181, 310]`, same in llama.cpp).
+- Consequence for the Pi engine: TriLM was trained with fp activations. Running it with the int8 activation quantiser is a numerical deviation. In llama.cpp the `TQ2_0` type does exactly that (q8_K activations, per-256 block) and still matches fp16 greedy output on 5 of 6 prompts and perplexity (below), so int8 activations are acceptable but not bit-exact to the fp model [V].
+
+## 3. GGUF builds (host builder, outputs on FastDisk)
+
+All under `/Volumes/FastDisk/ai/bitnet-baremetal/` (never in git). Env for every command:
+```
+B=/Volumes/FastDisk/ai/bitnet-baremetal
+BN=/Users/antoniociolino/bitnet/BitNet
+export PYTHONPATH=$BN/3rdparty/llama.cpp/gguf-py:$BN/utils     # system python has no gguf; utils for `convert`
+```
+venv: `$B/venv` (python 3.12, torch, transformers, numpy, safetensors, sentencepiece, gguf, pyarrow). HF downloads: `$B/hf/<model>/`. Perplexity text: `$B/data/wiki.test.raw` (wikitext-2-raw-v1 test).
+
+1. bitnet_b1_58-large, I2_S, SiLU graph (**use this one**): `$B/gguf/bitnet_b1_58-large-i2_s.gguf` (270 MB: 168 I2_S tensors, F16 embedding, F32 norms)
+   ```
+   sed 's/MODEL_ARCH.BITNET_B158/MODEL_ARCH.BITNET/' $BN/utils/convert-hf-to-gguf-bitnet.py > $B/tools/convert-bitnet-silu.py
+   cd $BN/utils && $B/venv/bin/python $B/tools/convert-bitnet-silu.py $B/hf/bitnet_b1_58-large --outtype i2_s --outfile $B/gguf/bitnet_b1_58-large-i2_s.gguf
+   ```
+   The stock converter output (ReLU^2 arch, wrong for this model) is kept as `bitnet_b1_58-large-relu2-WRONG-i2_s.gguf` for the record.
+2. TriLM_560M: the BitNet converter's Llama path writes only F16 (no I2_S), so: F16 GGUF, then ternary with `llama-quantize` (TQ2_0, 2.06 bpw, 256-weight blocks, fp16 scale per block):
+   ```
+   cd $BN/utils && $B/venv/bin/python convert-hf-to-gguf-bitnet.py $B/hf/TriLM_560M_Unpacked --outtype f16 --outfile $B/gguf/TriLM_560M-f16.gguf
+   $BN/build/bin/llama-quantize --token-embedding-type f16 --output-tensor-type f16 $B/gguf/TriLM_560M-f16.gguf $B/gguf/TriLM_560M-tq2_0.gguf TQ2_0
+   ```
+   Result `TriLM_560M-tq2_0.gguf` (373 MB: 168 TQ2_0, 2 F16, 49 F32). Without the two type flags the embedding becomes Q4_K/Q6_K. `llama-quantize` has no I2_S target. `tools/verify_ternary.py gguf` shows all TQ2_0 block scales identical within a tensor (all-zero blocks have scale 0) [V]. The FEAT-002 packer can instead take the ternary tensors directly from the HF safetensors (`{-s,0,s}`, fp16) if TQ2_0 decoding is unwanted.
+3. Check: `python tools/verify_ternary.py gguf|hf FILE` (needs PYTHONPATH above).
+
+Run commands (all with `$BN/build/bin`): `llama-completion -m F -p P -n 16 --temp 0 -s 1 -no-cnv -t 4 --no-display-prompt` (llama-cli is interactive; llama-completion is the non-interactive tool in this build; do not pass `--log-disable`, it also silences the output), `llama-eval-callback -m F -p P -n 1`, `llama-perplexity -m F -f $B/data/wiki.test.raw -c 512 --chunks 50 -t 6`, `llama-tokenize -m F -p P --ids`.
+
+## 4. Reference numbers
+
+Greedy 16 tokens, 6 prompts (`tools/ref_prompts.txt`), files `tests/ref/<model>-greedy.txt` (ids from `tools/ref_hf.py`, plus llama.cpp text and match flag):
+- bitnet-large: llama.cpp I2_S matches the fp32 reference on 5/6 prompts. "The quick brown fox": ref ` jumps over the lazy dog.`, llama ` jumps down from the tree` (diverges at token 3, a near tie; cause unverified, suspected the int8 kernel vs fp32 dequant, or torch half-even rounding).
+- TriLM: llama.cpp TQ2_0 matches the fp32 reference on 5/6 (prompt 5 differs: fp ` trots.`, TQ2_0 ` jumps out of the shadows`). The f16 GGUF matches all 6.
+- Perplexity, wikitext-2 test, ctx 512, first 50 chunks, `llama-perplexity` (second half of each window scored): bitnet-large I2_S **11.7585 +/- 0.277**; TriLM F16 and TQ2_0 both **20.0416 +/- 0.509** (identical to 4 digits, unexplained, unverified). The fp32 `tools/ref_hf.py ppl` on the first 20 chunks gives 13.167 (bitnet-large) and 20.137 (TriLM) against llama.cpp running values 13.173 and 20.132 at chunk 20, so both agree within 0.05%. The ref_hf windows are a close approximation of llama-perplexity's, not identical.
+- Layer-0 dumps (not committed): `$B/dumps/{large,trilm}-evalcb.txt` (llama-eval-callback, all layers, prompt "The capital of France is") and `$B/dumps/{large,trilm}-hf-layer0.npz` (ref_hf, per-op for layer 0, plus logits). Layer-0 op sums agree to ~0.3% (attn_norm -16.3230 vs -16.3230, Vcur 191.8025 vs 191.8026, attn_out -25.846 vs -25.820, l_out -79.169 vs -79.353). llama's `Qcur`/`Kcur` are pre-RoPE, ref_hf's are post-RoPE, so those two sums do not compare.
+
+## 5. Notes for the engine (FEAT-002 onward)
+- I2_S layout [V, bit-exact]: per tensor `n/4` bytes then fp32 scale then padding to 32 bytes; 128-weight blocks of 32 bytes, byte j of a block holds weights `j, j+32, j+64, j+96` at bit shifts 6,4,2,0; codes 0=-1, 1=0, 2=+1. Ours: 00=0, 01=+1, 11=-1 (repack required).
+- The GGUF tensor shapes are reversed vs HF (`attn_q {1536,1536}`, `ffn_gate {1536,4096}` = in,out); HF rows = output features.
+- Header facts the generic engine must carry: sub-LN flag, activation (silu both), act bits (8 vs fp), tied flag, tokenizer kind (sentencepiece vs gpt-neox BPE), BOS flag, head_dim (96 vs 64), vocab (32002 vs 50304).

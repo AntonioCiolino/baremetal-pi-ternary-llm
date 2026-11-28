@@ -1,0 +1,27 @@
+{
+ "id": "FEAT-002",
+ "type": "feat",
+ "description": "Generic model file format v2, host packer and synthetic tiny models. The header carries all hyperparameters and a tensor table; the engine has no model dimensions as assembly constants. Depends on FEAT-001 notes (exact tensors, scales, norms). Also adds model_load/model_unload skeleton. USER NOTE: read .agents/tasks/task-ternary-llm/user-notes.md first. The local BitNet build is the model builder: HF checkpoint -> ternary GGUF (BitNet conversion) -> our model.bin via the FEAT-002 packer, which reads the GGUF with gguf-py.",
+ "status": "pending",
+ "steps": [
+  "Extend src/model.inc: bump MODEL_VERSION to 2 and grow MODEL_HDR_SIZE (keep 64-byte alignment, e.g. 256) with named offsets (.equ) for: u32 n_layers, hidden, ffn, n_heads, n_kv_heads, head_dim, vocab, ctx_len, rope_theta (f32), norm_eps (f32), flags (bit0 tied embeddings, bit1 sub-LN norms present, bit2 gated MLP), act_bits, activation kind, tokenizer kind (0 sentencepiece/llama, 1 byte-level BPE), n_tensors, tensor table offset, tokenizer data offset/size, rope table offset. Tensor table entry (fixed size, 64-byte aligned data offsets): u32 id (layer, role), u32 type (2-bit ternary packed, int8, f32, f16), u32 rows, u32 cols, u64 offset, f32 scale (per-tensor) plus optional per-row scale offset. Every tensor starts 64-byte aligned and is padded with zeros to a 64-byte multiple (kernels vector-load whole groups).",
+  "Update src/model.S: model_locate validates v2 (magic, version, header size, total size, plus sanity bounds: n_heads*head_dim and n_kv_heads divisibility, all tensor offsets+sizes inside total size, counts nonzero); add model_load(x0=base) which fills a runtime struct in .bss (model_state) with the parsed hyperparameters and tensor pointers, and model_unload() which zeroes model_state, KV cache/position/sampler state. No assembly constants for layers, hidden, etc. Keep model_report output format 'MODEL ok size=...' and add 'MODEL cfg L=.. H=.. ..' printed in hex/decimal.",
+  "Write tools/pack_model.py (Python, numpy; run from the FastDisk venv): reads an HF checkpoint (bitnet_b1_58-large and TriLM_560M_Unpacked), quantises weights to ternary with the model's own scale rule (from FEAT-001 notes), packs into the repo layout (codes 00=0,01=+1,11=-1; 64 weights/16 bytes; ceil(nblocks/4)*16 bytes per row, row stride 64-byte aligned, 00 padding), stores norms as f32, embedding/head as int8 with per-row f32 scale (first choice; measure int8 vs 4-bit later and record), RoPE table precomputed (cos/sin f32 for ctx_len x head_dim/2) unless FEAT-003 provides sin/cos in assembly, and tokenizer data (vocab pieces, scores or merges). Output goes to /Volumes/FastDisk/ai/bitnet-baremetal/*.bin.",
+  "Write tools/gen_tiny_model.py producing small random models in the same format (e.g. 2 layers, hidden 64, ffn 128, 4 heads, vocab 300; plus a GQA variant n_kv_heads=2, an untied-head variant and a no-sub-LN variant) and tools/ref_engine.py, a numpy fp32 reference of the engine math that matches the exact quantisation and rounding rules of docs/model-notes.md; it prints the logits and greedy tokens for given token ids. Tiny models are generated on demand by tests into build/ (not committed).",
+  "Write docs/model-format.md describing the header, table, alignment, scale conventions, and how a different model (different dims/tokenizer) is expressed. Include the model-switching note: reboot with a different model.bin on the SD card (supported), or load several small models together at boot at different offsets and switch by calling model_unload then model_load(new_base) (design note only, not in scope).",
+  "Update tests/run-modeltests.sh for the v2 header (valid, bad magic, bad size, bad version, no file, plus bad tensor offset and zero n_heads cases) in file and linked modes; generate headers via tools/gen_tiny_model.py or inline python. Add a self-test case in src/main.S that calls model_load on a loaded tiny model and checks fields via printed 'MODEL cfg' line (checked by the test script)."
+ ],
+ "acceptance_criteria": [
+  "make test-model passes with the v2 cases including the new invalid-table cases",
+  "tools/pack_model.py runs on bitnet_b1_58-large and produces a model.bin whose header validates under QEMU ('MODEL ok size=...' and correct 'MODEL cfg' line)",
+  "tools/gen_tiny_model.py output validates under QEMU",
+  "docs/model-format.md documents every header field and tensor type",
+  "No model dimension appears as an assembly constant (grep of src/*.S for 1536, 4096, 32002, 24 as layer count finds none outside tests/comments)"
+ ],
+ "verification": [
+  "export PATH=/opt/homebrew/bin:/opt/homebrew/opt/llvm/bin:$PATH && make test && make test-faults && make test-model",
+  "python3 tools/gen_tiny_model.py build/tiny.bin && qemu-system-aarch64 -M raspi3b -kernel build/kernel8.img -device loader,file=build/tiny.bin,addr=0x00800000,force-raw=on -serial stdio -display none -monitor none  (prints MODEL ok and cfg line)"
+ ],
+ "blocked_reason": null,
+ "findings": ""
+}
