@@ -12,7 +12,7 @@ Bare-metal AArch64 assembly for the Raspberry Pi Zero 2 W (BCM2710A1, 4x Cortex-
 - `build/` outputs (`kernel8.img`, ignored by git)
 
 ## Build and run
-`make` builds `build/kernel8.img` (aarch64-none-elf-gcc if present, else clang + ld.lld). `make run` and `make debug` need QEMU and gdb-multiarch, see `docs/debugging.md`.
+`./build.sh` (or `make`) builds `build/kernel8.img`. On macOS run `brew install qemu llvm lld` first; `build.sh` adds the keg-only llvm and lld to PATH. The toolchain is aarch64-none-elf-gcc if present, else clang + ld.lld. `make run` and `make debug` need QEMU and gdb-multiarch, see `docs/debugging.md`.
 
 ## Ternary dot-product kernels (`src/ternary.S`)
 `ternary_dot_i8(act, w, nblocks)` and `ternary_dot_packed2(act, packed, nblocks)` (`nblocks` = elements / 16 for both) compute `sum(act[i] * w[i])` as an int32 with `w[i]` in {-1, 0, +1} and int8 activations, using no multiply instructions. Masks pick the activations where the weight is +1 and -1. Each is summed with widening pairwise adds (`saddlp` 8 to 16 bit, `sadalp` 16 to 32 bit), then the negative sum is subtracted. Int8 -128 with weight -1 gives +128 because the subtraction happens in 32 bits, and the 16-bit stage holds at most 2 * 128 per lane.
