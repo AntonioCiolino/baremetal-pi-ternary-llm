@@ -29,3 +29,15 @@ The project builds on Linux (cloud instance) or on an Apple Silicon Mac.
 - macOS gdb (unverified): `brew install aarch64-elf-gdb`, used in place of `gdb-multiarch` (edit `scripts/debug-gdb.sh`).
 - QEMU's raspi machines run under TCG emulation on both hosts. Apple's hypervisor acceleration does not apply to them.
 - Linux: `apt install qemu-system-arm gdb-multiarch clang lld llvm`.
+
+## Self-test and the corrected snippet
+`make test` (`tests/run-selftest.sh`) runs the kernel under QEMU raspi3b with the serial port captured to a file, waits up to 20 s for `SELFTEST PASS` or `SELFTEST FAIL`, then stops QEMU. QEMU starts at EL2, so `boot.S` drops to EL1 and enables NEON through `CPACR_EL1`.
+
+The original kernel snippet had bugs that were not copied:
+- `vzr` is not a register. Zero a vector with `movi v0.16b, #0`.
+- `cmgt v3, vzr, v2` is replaced by `cmlt v.16b, v.16b, #0` and `cmgt v.16b, v.16b, #0`.
+- `sadalp v0.4s, v6.16b` is invalid: a `.16b` source needs an `.8h` destination, and an `.8h` source needs `.4s`. The kernel uses `saddlp` to `.8h`, then `sadalp` to `.4s`.
+- `saddw`/`ssubw` operand shapes did not match (`saddw v.8h, v.8h, v.8b` is the valid form).
+- `arm_control=0x200` is not used with `arm_64bit=1`.
+
+With caches and MMU off, every access is uncached, so NEON speed on real hardware will be far below what the instructions allow.
