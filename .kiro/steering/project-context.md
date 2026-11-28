@@ -26,6 +26,11 @@ The user supplied conceptual material, a NEON ternary dot-product snippet and a 
 - Cortex-A53 has no `sdot`.
 - `arm_control=0x200` is legacy. Use `arm_64bit=1`.
 
+## Decisions (model layer)
+- Assembly only. No C, no libc, no libm. Anything the model needs (expf, rsqrt, sin/cos or a RoPE table, softmax, tokenizer, sampler, memory layout) is written in assembly. The goal is a minimal working item, not a convenient one.
+- llama.cpp / bitnet.cpp (local build in `~/bitnet/BitNet/build/bin`) is host-side tooling only: weight conversion, reference outputs (`llama-eval-callback` per-layer dumps), perplexity baseline. It never runs on the Pi.
+- Model target: `1bitLLM/bitnet_b1_58-large` (0.7B, 24 layers, hidden 1536, MLP 4096, 16 heads MHA, vocab 32002, tied embeddings, context 2048, `input_bits: 8`). Estimated about 370 MB with a 2k context. BitNet-b1.58-2B-4T does not fit in 496 MB. TriLM 560M is a possible second check. Open: embedding/head at int8 vs 4-bit; confirm the model converts and runs in the local build.
+
 ## Open items
 - `gpu_mem=16` and `RAM_END` = 496 MB are untried on hardware. Fallback: `gpu_mem=32`, `GPU_MEM_MB=32`.
 - Real-hardware boot has never been tried. QEMU raspi3b is the only emulator in use.
