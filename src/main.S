@@ -166,6 +166,8 @@ main:
     add     x21, x21, x0
     bl      guard_zero_tests
     add     x21, x21, x0
+    bl      llm_tests               // matvec and float library (llmtests.S)
+    add     x21, x21, x0
     cbnz    x21, 10f
     adr     x0, selftest_pass
     bl      uart_puts

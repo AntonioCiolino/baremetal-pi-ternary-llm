@@ -3,7 +3,7 @@
 Bare-metal AArch64 assembly for the Raspberry Pi Zero 2 W (BCM2710A1, 4x Cortex-A53). Goals: SD card access, standard I/O (UART), and eventually an LLM running in assembly.
 
 ## Layout
-- `src/` assembly sources (`boot.S`: parks cores 1-3, drops EL2 to EL1, enables NEON, sets `SCTLR_EL1`, sets stack, clears .bss, UART helpers; `mmu.S`: identity map, MMU and caches; `vectors.S`: exception vectors; `ternary.S`: NEON ternary dot-product kernels; `main.S`: self-test)
+- `src/` assembly sources (`boot.S`: parks cores 1-3, drops EL2 to EL1, enables NEON, sets `SCTLR_EL1`, sets stack, clears .bss, UART helpers; `mmu.S`: identity map, MMU and caches; `vectors.S`: exception vectors; `ternary.S`: NEON ternary dot-product kernels; `matvec.S`: ternary_matvec, quantize_act, int8_matvec; `fmath.S`: expf, softmax, silu, rmsnorm, vector helpers; `llmtests.S`: their tests; `main.S`: self-test)
 - `tests/run-selftest.sh` QEMU self-test, run with `make test`
 - `linker/link.ld` linker script, load address 0x80000
 - `boot/config.txt` Pi boot partition config
