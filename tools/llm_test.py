@@ -148,7 +148,8 @@ def cmd_real_check(ref, uart, k, n):
               + f" top5 {[(i, round(v, 4)) for i, v in r['top5']]}"
               + f" ({r.get('ms')} ms, {r.get('fwd')} forwards, {tps:.3f} tok/s)")
     return 0 if ok else 1
-SPECIALS = ("<s>", "</s>", "<unk>", "<|endoftext|>", "<|end|>", "<|padding|>")
+SPECIALS = ("<s>", "</s>", "<unk>", "<|endoftext|>", "<|end|>", "<|padding|>",
+            "<|im_start|>", "<|im_end|>", "<|end_of_text|>")
 def cmd_tok_job(out, prompts):
     recs = [("load", 0)]
     for line in open(prompts, encoding="utf-8"):

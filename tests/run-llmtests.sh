@@ -15,7 +15,10 @@
 #             tests/ref/tokenizer-<model>.txt (both real models when no argument).
 #   The default run also checks the tokenizer (FEAT-005): the tiny SentencePiece and BPE
 #   vocabularies against tools/ref_tokenizer.py (tests/ref/tokenizer-prompts.txt), the real
-#   models when present, and two mutations (-DTOK_MUTATE: reversed merge priority).
+#   models when present, and two mutations (-DTOK_MUTATE: reversed merge priority). Kind 2
+#   (Falcon pre-tokeniser): tiny-falcon against the Python four-stage implementation, the real
+#   Falcon file against tests/ref/tokenizer-Falcon-E-1B-Instruct.txt (SKIP if absent), and the
+#   mutation also on tiny-falcon; prompts tests/ref/tokenizer-prompts-falcon.txt.
 #   --chat [MODEL.bin]
 #             one chat turn (prompt line over the UART, 4 tokens) on a packed real model
 #             (default bitnet_b1_58-large) against tools/ref_engine.py. SKIP if absent.
@@ -58,19 +61,22 @@ run_job() { # kernel job out timeout_s loader-file@addr...
 make BUILD=build/llm EXTRA_CFLAGS=-DLLM_JOB >/dev/null 2>&1 || { echo "FAIL: llm build" >&2; exit 1; }
 K=build/llm/kernel8.img
 PROMPTS=tests/ref/tokenizer-prompts.txt
-tok_run() { # kernel model.bin ref name -> runs the tokenizer job and compares; returns 1 on mismatch
-    k=$1; model=$2; ref=$3; name=$4
-    "$PY" tools/llm_test.py tok-job "$T/tok.job" "$PROMPTS" || return 1
+FPROMPTS=tests/ref/tokenizer-prompts-falcon.txt   # kind 2 (Falcon): the 39 prompts plus punctuation, digits, chat template
+tok_run() { # kernel model.bin ref name [prompts] -> runs the tokenizer job and compares; returns 1 on mismatch
+    k=$1; model=$2; ref=$3; name=$4; pr=${5:-$PROMPTS}
+    "$PY" tools/llm_test.py tok-job "$T/tok.job" "$pr" || return 1
     run_job "$k" "$T/tok.job" "$T/tok-$name.txt" ${TOK_TIMEOUT:-300} "$model@0x00800000"
     "$PY" tools/llm_test.py tok-check "$ref" "$T/tok-$name.txt"
 }
 if [ "$1" = "--tok" ]; then
     shift
-    if [ $# -ge 2 ]; then set -- "$1" "$2"; else set -- "$FD/bitnet_b1_58-large.bin" tests/ref/tokenizer-bitnet_b1_58-large.txt "$FD/TriLM_560M.bin" tests/ref/tokenizer-TriLM_560M.txt "$FD/TriLM_830M.bin" tests/ref/tokenizer-TriLM_830M.txt; fi
+    if [ $# -ge 2 ]; then set -- "$1" "$2"; else set -- "$FD/bitnet_b1_58-large.bin" tests/ref/tokenizer-bitnet_b1_58-large.txt "$FD/TriLM_560M.bin" tests/ref/tokenizer-TriLM_560M.txt "$FD/TriLM_830M.bin" tests/ref/tokenizer-TriLM_830M.txt "$FD/Falcon-E-1B-Instruct.bin" tests/ref/tokenizer-Falcon-E-1B-Instruct.txt; fi
     while [ $# -ge 2 ]; do
         if [ -f "$1" ]; then
             n=$(basename "$1" .bin)
-            if tok_run $K "$1" "$2" "$n"; then echo "PASS tokenizer $n"; else fail "tokenizer $n"; fi
+            pr=$PROMPTS
+            case "$n" in Falcon*) pr=$FPROMPTS ;; esac
+            if tok_run $K "$1" "$2" "$n" "$pr"; then echo "PASS tokenizer $n"; else fail "tokenizer $n"; fi
         else
             echo "SKIP: $1 not found"
         fi
@@ -164,9 +170,15 @@ for v in base nosubln; do
     "$PY" tools/ref_tokenizer.py blob "$T/tiny-$v.bin" "$PROMPTS" "$T/tokref-$v.txt" || fail "ref_tokenizer $v"
     if tok_run $K "$T/tiny-$v.bin" "$T/tokref-$v.txt" "tiny-$v"; then echo "PASS tokenizer tiny-$v"; else fail "tokenizer tiny-$v"; fi
 done
-for m in bitnet_b1_58-large TriLM_560M TriLM_830M; do
+# Kind 2 (Falcon pre-tokeniser): tiny-falcon against the Python implementation of the four
+# stages (tools/ref_tokenizer.py, regex module with Unicode categories) on the Falcon prompts.
+"$PY" tools/ref_tokenizer.py blob "$T/tiny-falcon.bin" "$FPROMPTS" "$T/tokref-falcon.txt" || fail "ref_tokenizer falcon"
+if tok_run $K "$T/tiny-falcon.bin" "$T/tokref-falcon.txt" "tiny-falcon" "$FPROMPTS"; then echo "PASS tokenizer tiny-falcon"; else fail "tokenizer tiny-falcon"; fi
+for m in bitnet_b1_58-large TriLM_560M TriLM_830M Falcon-E-1B-Instruct; do
     if [ -f "$FD/$m.bin" ]; then
-        if tok_run $K "$FD/$m.bin" "tests/ref/tokenizer-$m.txt" "$m"; then echo "PASS tokenizer $m"; else fail "tokenizer $m"; fi
+        pr=$PROMPTS
+        case "$m" in Falcon*) pr=$FPROMPTS ;; esac
+        if tok_run $K "$FD/$m.bin" "tests/ref/tokenizer-$m.txt" "$m" "$pr"; then echo "PASS tokenizer $m"; else fail "tokenizer $m"; fi
     else
         echo "SKIP tokenizer $m: $FD/$m.bin not found"
     fi
@@ -179,6 +191,11 @@ for v in base nosubln; do
         echo "PASS tokenizer mutation detected on tiny-$v"
     fi
 done
+if tok_run build/llm-tokmut/kernel8.img "$T/tiny-falcon.bin" "$T/tokref-falcon.txt" "mut-falcon" "$FPROMPTS" >/dev/null; then
+    fail "tokenizer mutation on tiny-falcon was not detected"
+else
+    echo "PASS tokenizer mutation detected on tiny-falcon"
+fi
 # Mutations: each must make the comparison fail.
 for m in 1 2 3; do
     mv=base

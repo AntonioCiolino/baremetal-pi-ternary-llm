@@ -11,6 +11,8 @@ multiple of 64), ffn 176 (11 blocks), 3 heads of head_dim 48 sharing 1 kv head (
 vocab 300, ctx 64, untied, sub-LN, int8 activations.
 oddf: the odd dimensions with float activations, tied, no sub-LN, ungated MLP.
 smallctx: base with ctx 24 (chat reset test).
+falcon: gqa dimensions (untied head left tied, no sub-LN) with tokenizer kind 2 (Falcon pre-tokeniser,
+byte-level BPE, added tokens <|im_start|> <|im_end|> <|end|>); used by the tokenizer tests.
 bigctx: base with ctx 16384 (engine ctx clamp test: loaded just below RAM_END the int8 KV cache
 for 16384 tokens does not fit in the heap)."""
 import argparse, os, sys
@@ -18,7 +20,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modelfile as mf
 
-VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf", "smallctx", "bigctx", "int4", "int4odd")
+VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf", "smallctx", "bigctx", "int4", "int4odd", "falcon")
 
 
 SP_PIECES = ["\u2581", "\u2581t", "\u2581th", "\u2581the", "th", "the", "he", "\u2581a", "a", "t", "h",
@@ -28,6 +30,10 @@ SP_PIECES = ["\u2581", "\u2581t", "\u2581th", "\u2581the", "th", "the", "he", "\
 BPE_MERGES = ["\u0120 t", "h e", "\u0120t he", "i n", "in g", "\u0120 a", "a n", "an d", "\u0120a nd",
               "\u0120 w", "o r", "l d", "w or", "\u0120 th", "\u0120th e", "\u0120 s", "\u0120 i",
               "\u0120i n", "\u0120in g", "\u0120 o", "\u0120o f", "\u0120 of", "e r", "t h", "\u0120 h"]
+# kind 2: the kind-1 merges plus merges across digits, punctuation and spaces, which the Falcon
+# pre-tokeniser must never apply (digits are single pieces, punctuation runs are separate pieces).
+FALCON_MERGES = BPE_MERGES + ["1 2", "12 3", "3 4", ". .", ".. .", ", \u0120", "\u0120 \u0120", "\u010a \u010a",
+                              "t .", "e ,", "\u0120 1", "! !", "- -", "' s", "s ."]
 def tiny_vocab(V, kind):
     """Synthetic tokenizer blob. kind 0 (SentencePiece): <unk> <s> </s>, 256 <0xNN> byte
     tokens, SP_PIECES with descending scores, filler pieces; no merges. kind 1 (byte-level
@@ -48,16 +54,20 @@ def tiny_vocab(V, kind):
         return mf.tok_blob(toks, sc, ty, [], kind=0, added=[0, 1, 2])
     cm = mf.gpt2_byte_chars()
     toks = [cm[b].encode() for b in range(256)]
-    merges = [m.encode() for m in BPE_MERGES]
+    merges = [m.encode() for m in (FALCON_MERGES if kind == 2 else BPE_MERGES)]
     for m in merges:
         toks.append(m.replace(b" ", b""))
     ty = [mf.TOK_NORMAL] * len(toks)
     while len(toks) < V - 3:
         toks.append(b"zz%d" % len(toks))
         ty.append(mf.TOK_NORMAL)
-    toks += [b"  ", b"   ", b"<|end|>"]
-    ty += [mf.TOK_USER, mf.TOK_USER, mf.TOK_CONTROL]
-    return mf.tok_blob(toks, [0.0] * V, ty, merges, kind=1, added=[V - 3, V - 2, V - 1])
+    if kind == 2:
+        toks += [b"<|im_start|>", b"<|im_end|>", b"<|end|>"]
+        ty += [mf.TOK_CONTROL] * 3
+    else:
+        toks += [b"  ", b"   ", b"<|end|>"]
+        ty += [mf.TOK_USER, mf.TOK_USER, mf.TOK_CONTROL]
+    return mf.tok_blob(toks, [0.0] * V, ty, merges, kind=kind, added=[V - 3, V - 2, V - 1])
 def make(variant="base", seed=1):
     rng = np.random.default_rng(seed)
     if variant in ("odd", "oddf"):
@@ -68,7 +78,7 @@ def make(variant="base", seed=1):
         L, H, F, NH, NKV, HD, V, CTX = 2, 96, 144, 4, 2, 24, 300, 128
     else:
         L, H, F, NH, HD, V, CTX = 2, 64, 128, 4, 16, 300, 128
-        NKV = 2 if variant == "gqa" else 4
+        NKV = 2 if variant in ("gqa", "falcon") else 4
         if variant == "smallctx":
             CTX = 24
         if variant == "bigctx":
@@ -76,13 +86,13 @@ def make(variant="base", seed=1):
     flags = 0 if variant == "oddf" else mf.FLAG_GATED
     if variant not in ("untied", "odd", "int4"):
         flags |= mf.FLAG_TIED
-    if variant not in ("nosubln", "oddf", "int4", "int4odd"):
+    if variant not in ("nosubln", "oddf", "int4", "int4odd", "falcon"):
         flags |= mf.FLAG_SUBLN
-    fp = variant in ("nosubln", "oddf")
+    fp = variant in ("nosubln", "oddf", "falcon")
     cfg = dict(n_layers=L, hidden=H, ffn=F, n_heads=NH, n_kv_heads=NKV, head_dim=HD, vocab=V,
                ctx_len=CTX, rope_theta=10000.0, norm_eps=1e-5, flags=flags,
                act_bits=0 if fp else 8, act_kind=0,
-               tok_kind=1 if fp else 0, bos=-1 if fp else 1, eos=2, unk=0)
+               tok_kind=2 if variant == "falcon" else 1 if fp else 0, bos=-1 if fp else 1, eos=2, unk=0)
     w = mf.Writer(cfg)
 
     def tern(r, c):

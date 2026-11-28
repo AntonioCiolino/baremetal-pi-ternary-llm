@@ -15,6 +15,24 @@
 //     (hand-written scanner below). Each piece's bytes become the ids of their GPT-2 byte
 //     characters (byte table), then the adjacent pair with the lowest merge rank is merged
 //     until none is left (pair table, binary search on (left id, right id)).
+//   kind 2, byte-level BPE with the Falcon pre-tokeniser (Falcon-E, same blob layout and merge
+//     step as kind 1). tokenizer.json runs four stages, falcon_pretoken below does 1, 2 and 4:
+//       1. Punctuation (Contiguous): a run of punctuation characters (ASCII punctuation or
+//          Unicode category P) is a piece, and so is a run of everything else.
+//       2. Split, behaviour Isolated, on every non-punctuation piece, first alternative that
+//          matches at the position wins:
+//            [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+
+//            | [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*
+//            | \p{N} | ' ?[^\s\p{L}\p{N}]+[\r\n/]*' | \s*[\r\n]+ | \s+(?!\S) | \s+
+//          Both letter alternatives together are: an optional lead character (not a letter,
+//          digit, CR or LF), then ASCII capitals, then lower-case letters, at least one letter.
+//       3. ByteLevel (no regex): bytes become GPT-2 characters, as in kind 1.
+//       4. Split [0-9]: digits are already single pieces after stage 2.
+//     Added-token literals are cut out first (as for kind 1), so <|im_start|> (227) and
+//     <|im_end|> (228) are single ids. Deviations: see below; in addition non-ASCII letters all
+//     count as lower case (no Lu/Lt/Lm/Lo/M split), U+0300-036F counts as a symbol, and
+//     non-ASCII punctuation (stage 1) comes from the range table pun_tab for the blocks that
+//     cls_tab marks as symbols (Latin-1, U+2000-2BFF, CJK, fullwidth forms).
 //   Deviation (documented): \p{L}, \p{N} and \s are exact for ASCII; beyond ASCII they come
 //     from the small range table cls_tab below (Latin-1 symbols, general punctuation and
 //     symbols U+2000-2BFF, CJK punctuation, combining marks U+0300-036F, emoji U+1F000-1FAFF,
@@ -83,7 +101,7 @@ tk_setup:
     cmp     x3, #56
     b.lo    9f
     ldr     w4, [x1, #S_TOKKIND]
-    cmp     w4, #1
+    cmp     w4, #2
     b.hi    9f
     str     x4, [x28, #TC_KIND]
     ldrsw   x4, [x1, #S_BOS]
@@ -556,6 +574,179 @@ bpe_pretoken:
     ldp     x19, x20, [sp, #16]
     ldp     x29, x30, [sp], #48
     ret
+// tk_pun(w24 = code point) -> w0 1 if it is punctuation (ASCII punctuation or category P,
+// the HF Punctuation pre-tokeniser), else 0. Clobbers x6-x9.
+tk_pun:
+    cmp     w24, #0x80
+    b.hs    5f
+    sub     w6, w24, #33
+    cmp     w6, #14
+    b.ls    1f
+    sub     w6, w24, #58
+    cmp     w6, #6
+    b.ls    1f
+    sub     w6, w24, #91
+    cmp     w6, #5
+    b.ls    1f
+    sub     w6, w24, #123
+    cmp     w6, #3
+    b.ls    1f
+0:  mov     w0, #0
+    ret
+1:  mov     w0, #1
+    ret
+5:  adr     x7, pun_tab
+    adr     x8, pun_end
+6:  cmp     x7, x8
+    b.hs    0b
+    ldp     w6, w9, [x7]
+    cmp     w24, w6
+    b.lo    7f
+    cmp     w24, w9
+    b.ls    1b
+7:  add     x7, x7, #8
+    b       6b
+// FCH ptr, end: decode the character at ptr (end = text end) -> w24 code point, x5 length,
+// w23 class (tk_cls). Clobbers x2-x10.
+.macro FCH ptr, end
+    mov     x2, \ptr
+    mov     x3, \end
+    bl      tk_cp
+    mov     w24, w4
+    bl      tk_cls
+    mov     w23, w4
+.endm
+// falcon_pretoken(x0 = start, x1 = end) -> x0 = length (>= 1) of the next piece of the Falcon
+// pre-tokeniser (stages 1, 2 and 4, see the header). x22 is the end of the stage-1 piece.
+falcon_pretoken:
+    stp     x29, x30, [sp, #-96]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    mov     x19, x0
+    mov     x20, x1
+    FCH     x19, x20                    // stage 1: extent of the run of equal punctuation-ness
+    add     x21, x19, x5
+    bl      tk_pun
+    mov     w25, w0
+1:  cmp     x21, x20
+    b.hs    2f
+    FCH     x21, x20
+    bl      tk_pun
+    cmp     w0, w25
+    b.ne    2f
+    add     x21, x21, x5
+    b       1b
+2:  mov     x22, x21
+    cbz     w25, 3f
+    sub     x0, x22, x19                // punctuation run: one piece
+    b       99f
+3:  FCH     x19, x22                    // stage 2
+    mov     x26, x5                     // length of the first character
+    cmp     w23, #1
+    b.ne    4f
+    mov     x0, x26                     // \p{N}: one digit
+    b       99f
+4:  mov     x25, x19                    // letter alternatives: optional lead, capitals, lower case
+    cbz     w23, 5f
+    cmp     w24, #10
+    b.eq    8f
+    cmp     w24, #13
+    b.eq    8f
+    add     x25, x19, x26               // the first character is the lead
+5:  mov     x21, x25
+6:  cmp     x21, x22
+    b.hs    71f
+    FCH     x21, x22
+    cbnz    w23, 71f
+    sub     w6, w24, #'A'
+    cmp     w6, #25
+    b.hi    71f
+    add     x21, x21, x5
+    b       6b
+71: cmp     x21, x22
+    b.hs    72f
+    FCH     x21, x22
+    cbnz    w23, 72f
+    sub     w6, w24, #'A'
+    cmp     w6, #25
+    b.ls    72f
+    add     x21, x21, x5
+    b       71b
+72: cmp     x21, x25
+    b.ls    8f                          // no letter after the lead
+    sub     x0, x21, x19
+    b       99f
+8:  FCH     x19, x22                    // ' ?[^\s\p{L}\p{N}]+[\r\n/]*'
+    mov     x25, x19
+    ldrb    w6, [x19]
+    cmp     w6, #0x20
+    b.ne    81f
+    add     x21, x19, #1
+    cmp     x21, x22
+    b.hs    9f
+    FCH     x21, x22
+    cmp     w23, #2
+    b.ne    9f
+    mov     x25, x21
+    b       82f
+81: cmp     w23, #2
+    b.ne    9f
+82: mov     x21, x25
+83: cmp     x21, x22
+    b.hs    84f
+    FCH     x21, x22
+    cmp     w23, #2
+    b.ne    84f
+    add     x21, x21, x5
+    b       83b
+84: cmp     x21, x22
+    b.hs    86f
+    ldrb    w6, [x21]
+    cmp     w6, #10
+    b.eq    85f
+    cmp     w6, #13
+    b.eq    85f
+    cmp     w6, #'/'
+    b.ne    86f
+85: add     x21, x21, #1
+    b       84b
+86: sub     x0, x21, x19
+    b       99f
+9:  mov     x21, x19                    // whitespace: \s*[\r\n]+ | \s+(?!\S) | \s+
+    mov     x25, #0                     // end of the last CR/LF in the run (0: none)
+    mov     x26, #0                     // characters in the run
+    mov     x13, #0                     // length of the last one
+91: cmp     x21, x22
+    b.hs    94f
+    FCH     x21, x22
+    cmp     w23, #3
+    b.ne    94f
+    mov     x13, x5
+    add     x21, x21, x5
+    add     x26, x26, #1
+    cmp     w24, #10
+    b.eq    92f
+    cmp     w24, #13
+    b.ne    91b
+92: mov     x25, x21
+    b       91b
+94: cbz     x25, 95f
+    sub     x0, x25, x19
+    b       99f
+95: sub     x0, x21, x19
+    cmp     x21, x22
+    b.hs    99f                         // the run reaches the end of the piece: all of it
+    cmp     x26, #1
+    b.ls    99f
+    sub     x0, x0, x13                 // leave the last one for the next match
+99: ldp     x25, x26, [sp, #64]
+    ldp     x23, x24, [sp, #48]
+    ldp     x21, x22, [sp, #32]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #96
+    ret
 // tk_segment(x0 = bytes, x1 = length): tokenise a stretch of raw text (no added tokens in it).
 tk_segment:
     cbz     x1, 9f
@@ -671,8 +862,13 @@ bpe_segment:
     b.hs    9f
     mov     x0, x19
     mov     x1, x20
-    bl      bpe_pretoken
-    mov     x22, x0                     // piece length
+    ldr     x2, [x28, #TC_KIND]
+    cmp     x2, #2
+    b.ne    4f
+    bl      falcon_pretoken
+    b       5f
+4:  bl      bpe_pretoken
+5:  mov     x22, x0                     // piece length
     mov     x23, #0
     str     xzr, [x28, #TC_NSYM]
 2:  cmp     x23, x22
@@ -1013,6 +1209,44 @@ cls_tab:
     .word 0xFFFD, 0xFFFD, 2
     .word 0x1F000, 0x1FAFF, 2
 cls_end:
+// Non-ASCII punctuation (Unicode category P) inside the blocks cls_tab marks as symbols: lo, hi.
+pun_tab:
+    .word 0xA1, 0xA1
+    .word 0xA7, 0xA7
+    .word 0xAB, 0xAB
+    .word 0xB6, 0xB7
+    .word 0xBB, 0xBB
+    .word 0xBF, 0xBF
+    .word 0x2010, 0x2027
+    .word 0x2030, 0x2043
+    .word 0x2045, 0x2051
+    .word 0x2053, 0x205E
+    .word 0x207D, 0x207E
+    .word 0x208D, 0x208E
+    .word 0x2308, 0x230B
+    .word 0x2329, 0x232A
+    .word 0x2768, 0x2775
+    .word 0x27C5, 0x27C6
+    .word 0x27E6, 0x27EF
+    .word 0x2983, 0x2998
+    .word 0x29D8, 0x29DB
+    .word 0x29FC, 0x29FD
+    .word 0x3001, 0x3003
+    .word 0x3008, 0x3011
+    .word 0x3014, 0x301F
+    .word 0x3030, 0x3030
+    .word 0x303D, 0x303D
+    .word 0xFE30, 0xFE52
+    .word 0xFE54, 0xFE61
+    .word 0xFE63, 0xFE63
+    .word 0xFE68, 0xFE68
+    .word 0xFE6A, 0xFE6B
+    .word 0xFF01, 0xFF03
+    .word 0xFF05, 0xFF0A
+    .word 0xFF0C, 0xFF0F
+    .word 0xFF1A, 0xFF1B
+    .word 0xFF1F, 0xFF20
+pun_end:
 .section .bss
 .balign 16
 tkc:    .skip TC_SIZE

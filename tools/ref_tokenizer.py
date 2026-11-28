@@ -5,16 +5,51 @@
         algorithm src/tokenizer.S runs, on the model file's tokenizer blob (used for the tiny
         vocabularies, which have no HF tokenizer). BPE pre-tokenising uses the real GPT-2
         regex with Unicode categories (the `regex` module), so it shows where the assembly
-        approximation differs.
+        approximation differs. Kind 2 (Falcon) implements the 4 pre-tokenizer stages of its
+        tokenizer.json (Punctuation Contiguous, Split regex Isolated, ByteLevel, Split [0-9]
+        Isolated) the same way.
   ref_tokenizer.py check MODEL.bin TOKENIZER.json PROMPTS    blob implementation vs HF
 PROMPTS: one JSON string per line (tests/ref/tokenizer-prompts.txt). OUT: one JSON object per
 line {"text": ..., "ids": [...]}. The first token is BOS when the model header has bos >= 0
 (HF's post-processor does the same for the Llama tokenizer)."""
-import json, os, struct, sys
+import json, os, string, struct, sys, unicodedata
 import regex
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modelfile as mf
 GPT2_PAT = regex.compile(r"""'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+""")
+FALCON_PAT = regex.compile(
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
+    r"|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+")
+def is_punct(c):
+    """HF `Punctuation`: ASCII punctuation or Unicode category P*."""
+    return c in string.punctuation or unicodedata.category(c).startswith("P")
+def isolate(text, pat):
+    """HF Split behaviour Isolated: every match and every gap between matches is a piece."""
+    out, p = [], 0
+    for m in pat.finditer(text):
+        if m.start() > p:
+            out.append(text[p:m.start()])
+        if m.end() > m.start():
+            out.append(m.group())
+        p = m.end()
+    if p < len(text):
+        out.append(text[p:])
+    return out
+def falcon_pieces(text):
+    """Stage 1 Punctuation Contiguous (runs of punctuation / runs of the rest), stage 2 the
+    Split regex on each piece, stage 3 ByteLevel (no regex: bytes are mapped later), stage 4
+    Split [0-9] Isolated."""
+    s1, run = [], ""
+    for c in text:
+        if run and is_punct(c) != is_punct(run[-1]):
+            s1.append(run)
+            run = ""
+        run += c
+    if run:
+        s1.append(run)
+    s2 = [q for piece in s1 for q in isolate(piece, FALCON_PAT)]
+    return [r for q in s2 for r in isolate(q, regex.compile(r"[0-9]"))]
 def load_prompts(path):
     return [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]
 def hf_encode(tok, text):
@@ -78,8 +113,10 @@ class BlobTok:
         return [s[1] for s in syms]
     def bpe_seg(self, data):
         ids = []
-        for m in GPT2_PAT.finditer(data.decode()):
-            syms = [self.byte_id(b) for b in m.group().encode()]
+        pieces = falcon_pieces(data.decode()) if self.kind == 2 else \
+            [m.group() for m in GPT2_PAT.finditer(data.decode())]
+        for piece in pieces:
+            syms = [self.byte_id(b) for b in piece.encode()]
             while len(syms) > 1:
                 best = None
                 for i in range(len(syms) - 1):
