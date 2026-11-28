@@ -1,0 +1,28 @@
+{
+ "project_type": "Bare-metal AArch64 assembly kernel for Raspberry Pi Zero 2 W (BCM2710A1, 4x Cortex-A53, ARMv8-A, NEON, no dot-product ext)",
+ "language": "AArch64 GNU-syntax assembly (.S, preprocessed by clang/gcc)",
+ "build_system": "GNU make. Makefile uses aarch64-none-elf-gcc if on PATH else clang --target=aarch64-none-elf + ld.lld + llvm-objcopy. SRCS = wildcard src/*.S so new .S files are picked up automatically. Output build/kernel8.img and build/kernel8.elf.",
+ "test_framework": "none yet. To add: QEMU raspi3b self-test, kernel prints results over PL011 UART, a script (tests/run-selftest.sh) runs it with timeout and greps for 'SELFTEST PASS'",
+ "build_command": "make",
+ "test_command": "export PATH=/projects/sandbox/.tools/bin-path:$PATH; make test  (QEMU raspi3b, must print SELFTEST PASS)",
+ "verification_instructions": "make clean && make; make test; confirm UART output shows per-case PASS lines and final 'SELFTEST PASS'. Also confirm a deliberately broken kernel (e.g. flipping a sign) makes the test print FAIL and exit nonzero.",
+ "snapshot_or_generated_files": null,
+ "setup_instructions": "export PATH=/projects/sandbox/.tools/bin-path:$PATH before qemu/gdb. QEMU 9.2.2 and GDB 15.2 already built in /projects/sandbox/.tools. Baseline: 207dc73, make test passes 15 cases x 2 kernels.",
+ "environment_constraints": "System dirs read-only; do not apt install. No real hardware. QEMU raspi3b has 1GiB RAM, real Zero 2 W 512MB (ARM share depends on gpu_mem). QEMU cannot measure cache throughput. Keep portable between clang+lld and aarch64-none-elf-gcc; no em dashes in prose.",
+ "contribution_requirements": "No CONTRIBUTING. Commit with conventional prefixes (feat:, fix:, chore:, docs:) as in git log. Do not push. No em dashes in prose.",
+ "key_patterns": "boot.S: .equ peripheral constants from PERI_BASE 0x3F000000, local numeric labels, _start parks cores !=0 via mpidr_el1&3, stack = __stack_top from link.ld, clears .bss with 8-byte stores, uart_init/uart_puts (x0=string) in boot.S, tail falls into park. link.ld: 0x80000, .text.boot first, __bss_start/__bss_end/__stack_top symbols. Next to add: main entry called with bl main.",
+ "relevant_files": [
+  "src/boot.S",
+  "linker/link.ld",
+  "Makefile",
+  "boot/config.txt",
+  "scripts/run-qemu.sh",
+  "docs/debugging.md",
+  "README.md",
+  "(new) src/ternary.S",
+  "(new) src/main.S",
+  "(new) tests/run-selftest.sh"
+ ],
+ "directory_structure": "src/ asm sources; linker/ link.ld; boot/ config.txt; scripts/ run-qemu.sh debug-gdb.sh; docs/ debugging.md; build/ outputs (ignored)",
+ "design_notes": "Follows previous task. Decisions: (1) packed kernel signature changes to ternary_dot_packed2(act, packed, nblocks /*16-element blocks*/): full groups of 4 blocks in the main loop, then a tail of nblocks&3 blocks that loads only 16 act bytes per block; activations are never over-read. Packed weight stream is ceil(nblocks/4)*16 bytes, pad fields 00. (2) New src/mmu.S: mmu_init builds identity map in 4K-aligned bss tables: TTBR0 39-bit VA (T0SZ=25, 4K granule), L1 entry0 -> L2 table of 2MB blocks; 0..RAM_END(0x1C000000, 448MB, constant documented) Normal WB cacheable inner-shareable; 0x3F000000..0x40000000 Device-nGnRnE; L1 entry1 (0x40000000, ARM local peripherals) 1GB Device block; rest invalid. A 2MB-aligned guard arena (symbol from linker, NOLOAD) uses an L3 table where the last 4KB page is invalid. MAIR idx0 device, idx1 normal WB. Before enabling: tlbi vmalle1, ic iallu, clean+invalidate D caches by set/way (CLIDR loop), dsb/isb. SCTLR_EL1 final = RES1 0x30D00800 | M | C | I, A=0. (3) src/vectors.S: VBAR_EL1 table, all 16 entries branch to a handler that prints EXCEPTION esr/far/elr via uart_put_hex32 then 'SELFTEST FAIL' and parks. (4) boot.S writes SCTLR_EL1 = 0x30D00800 at the EL1 entry label (both EL2-drop and direct EL1), calls mmu_init after bss clear, sets VBAR before. (5) link.ld: ALIGN(64) for bss, stack; new .model output section (*(.model*)) ALIGN(64) start, end padded to 64 with zero fill, symbols __model_start/__model_end; 2MB-aligned NOLOAD .guard arena after bss. test buffers sizes multiple of 64, .balign 64."
+}

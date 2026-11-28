@@ -1,0 +1,27 @@
+{
+ "id": "FEAT-001",
+ "type": "feat",
+ "description": "MMU, I/D caches, identity map, exception vectors, explicit SCTLR_EL1 init, linker padding. Addresses points 2d and 3 and the linker half of point 1.",
+ "status": "completed",
+ "steps": [
+  "Run baseline: export PATH=/projects/sandbox/.tools/bin-path:$PATH; make clean && make && make test. Confirm green.",
+  "linker/link.ld: ALIGN(64) before .bss and stack; add .model output section (*(.model*)) starting ALIGN(64), ending with . = ALIGN(64) and FILL(0) so padding is zero, with __model_start/__model_end; add a 2MB-aligned (NOLOAD) .guard arena of 2MB after bss with __guard_start/__guard_end; keep _start first in .text.boot. Ensure build/kernel8.img does not grow by the arena.",
+  "Create src/vectors.S: 2KB-aligned table, 16 entries each 0x80 aligned, all branching to fault_handler, which prints 'EXCEPTION esr=', esr_el1, ' far=', far_el1, ' elr=', elr_el1 (uart_put_hex32, uart_puts) then 'SELFTEST FAIL\\r\\n' and parks (wfe loop). Use a fresh stack-free path or the existing sp.",
+  "Create src/mmu.S with mmu_init per design_notes in context.json: MAIR_EL1, TCR_EL1, TTBR0_EL1, page tables in .bss (.balign 4096), build tables at runtime with stores (MMU is off), RAM_END and peripheral constants as .equ with comments, guard arena L3 table with last page invalid, cache/TLB maintenance, then enable SCTLR_EL1 M|C|I with isb. Export mmu_init.",
+  "src/boot.S: at the EL1 entry label (label 8, reached from both paths) write SCTLR_EL1 = 0x30D00800 (RES1 only: MMU, caches, alignment checks off) with isb before CPACR; after bss clear, load VBAR_EL1 with the vector table, call mmu_init, then uart_init and main. Comment each bit choice. Update header comments.",
+  "Verify MMU is really on: run QEMU under gdb (export PATH=/projects/sandbox/.tools/bin-path:$PATH; see scripts/debug-gdb.sh) or add a main.S print of SCTLR_EL1 and check bits M,C,I = 1 and A=0. Record the evidence in findings.",
+  "make test still passes."
+ ],
+ "acceptance_criteria": [
+  "make clean && make succeeds with clang path",
+  "make test prints SELFTEST PASS and exits 0 with MMU+caches on (SCTLR_EL1 & 0x1005 == 0x1005 at main)",
+  "UART output still works after MMU enable (device mapping)",
+  "A deliberately wrong mapping (e.g. temporarily leaving 0x3F000000 unmapped) yields an EXCEPTION line and test failure, not a hang; revert afterwards",
+  "link map shows __model_start/__model_end 64-aligned and .bss 64-aligned"
+ ],
+ "verification": [
+  "export PATH=/projects/sandbox/.tools/bin-path:$PATH; make clean && make && make test"
+ ],
+ "blocked_reason": null,
+ "findings": "Baseline green. SCTLR_EL1 read at main (temporary print, reverted) = 0x30d01805: M,C,I=1, A=0. Unmapping 0x3F000000 gave 'EXCEPTION esr=96000046 far=3f201030 elr=0008009c' + SELFTEST FAIL, make test exit 2 (no hang); fault_handler switches MMU off before printing so an unmapped UART cannot recurse. Map: __model_start/__model_end=0x81b80 (64-aligned, section empty for now), __bss_start 0x81b80, guard 0x200000-0x400000 NOLOAD, kernel8.img 7013 bytes. gdb-multiarch here lacks XML so cannot read sysregs; used UART print instead."
+}

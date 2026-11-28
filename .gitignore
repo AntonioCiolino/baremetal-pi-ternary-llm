@@ -10,3 +10,6 @@ build/*
 # Kiro: track only steering files
 .kiro/*
 !.kiro/steering/
+
+# Track subagent task plans and reviews
+!.agents/

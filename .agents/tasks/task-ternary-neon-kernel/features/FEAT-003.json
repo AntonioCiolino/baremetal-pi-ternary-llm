@@ -1,0 +1,28 @@
+{
+ "id": "FEAT-003",
+ "type": "feat",
+ "description": "Verified ternary dot-product kernel (src/ternary.S) plus a QEMU self-test comparing to a scalar reference, with a make test target. Depends on FEAT-002.",
+ "status": "completed",
+ "steps": [
+  "Create src/ternary.S exporting `ternary_dot_i8(const int8_t *act /*x0*/, const int8_t *w /*x1*/, uint64_t nblocks /*x2, elements/16*/) -> int32 in w0`, AAPCS64 compatible (v8-v15 low halves callee-saved: use only v0-v7, v16-v31). Handle nblocks==0 returning 0. Algorithm per design_notes in context.json: movi zero accumulators; ld1 both; cmlt/cmgt masks; and; sadalp .8h from .16b into freshly zeroed temps; sadalp .4s from .8h into 32-bit accumulators; end with sub and addv, fmov/smov to w0. No mul instructions in the kernel.",
+  "Add a second kernel `ternary_dot_packed2(act x0, packed x1, nblocks x2)` where weights are 2 bits each (00=0, 01=+1, 11=-1 or 10=-1; document the encoding), 16 weights per 4 bytes or 64 weights per 16 bytes; unpack with ushr/shl/and and cmeq to masks, then reuse the same accumulate path. Document the layout in a header comment.",
+  "Create src/main.S self-test: static test vectors in .rodata/.data plus a generated pseudo-random set (xorshift LCG in asm) covering: all zero weights, all +1, all -1, activations all -128 with w=-1 (must give +128 each, catches 8-bit overflow), activations all 127 with w=+1 over many blocks (catches 16-bit overflow, e.g. 1024 blocks), mixed random, nblocks 0, 1, 2, 17. Compute the scalar reference with a plain asm loop (ldrsb, branch on sign, add/sub) and compare with both kernels (packed version needs a pack routine in asm or precomputed packed data). Print per-case 'PASS name' / 'FAIL name got=.. want=..' over UART and finally 'SELFTEST PASS' or 'SELFTEST FAIL'.",
+  "Add tests/run-selftest.sh: build, run qemu with `timeout 20`, capture serial, exit 0 only if 'SELFTEST PASS' is present and no 'FAIL'. Add `test` target to Makefile and .PHONY.",
+  "Mutation check: temporarily change cmlt to cmgt (or drop the neg subtraction) and confirm make test fails, then restore. Record in findings.",
+  "Update README.md and docs/debugging.md: kernel description, ternary encoding, why the user's snippet was corrected (vzr, sadalp/saddw shapes, arm_control), CPACR note, caches/MMU off note (NEON throughput will be low until MMU+caches are enabled, not done here), required SD files bootcode.bin/start.elf/fixup.dat.",
+  "Commit with conventional messages (feat: ... / docs: ...). Do not push."
+ ],
+ "acceptance_criteria": [
+  "`make test` exits 0 and prints SELFTEST PASS under QEMU raspi3b",
+  "Self-test covers int8 -128 and 16-bit overflow cases",
+  "Mutating the kernel makes `make test` fail",
+  "No `mul`/`mla`/`smull` instructions in src/ternary.S (grep -E '\\b(mul|mla|smull|smlal|sdot)\\b' returns nothing)",
+  "Work committed in git"
+ ],
+ "verification": [
+  "make clean && make && make test",
+  "git status --porcelain is empty"
+ ],
+ "blocked_reason": null,
+ "findings": "src/ternary.S has ternary_dot_i8 and ternary_dot_packed2 (x2 = groups of 64 elements; codes 00=0,01=+1,11=-1). main.S self-test has 15 cases x 2 kernels, all PASS; make test exits 0 (tests/run-selftest.sh polls QEMU output up to 20s then kills it). Mutations (cmlt->cmgt, sub->add) both made make test fail (rc 2), then restored. No mul/mla/smull/sdot in ternary.S. Docs updated. Needs PATH export for qemu."
+}

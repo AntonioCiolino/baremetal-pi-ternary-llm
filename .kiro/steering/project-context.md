@@ -49,7 +49,7 @@ The user supplied conceptual material, a NEON ternary dot-product snippet and a 
 - Toolchain: `aarch64-none-elf-gcc` if present, else clang + ld.lld + llvm-objcopy.
 - GitHub `main` (AntonioCiolino/baremetal-pi-ternary-llm) is the source of truth. Pull before working and push after.
 - Committing directly to `main` is allowed, except CI workflow files, which go through a PR. The user prefers `main` as the branch name.
-- The `.agents/` directory (subagent plans and reviews) is local to the cloud environment and not in git. Its content is summarized above.
+- The `.agents/` directory (subagent plans and reviews) is tracked in git. Feature files are at `.agents/tasks/<task-id>/features/FEAT-*.json` (tasks: `task-ternary-neon-kernel`, `task-ternary-hardening`).
 - Only `.kiro/steering/` is tracked. `.kiro/settings/` is environment-specific.
 
 ## Notes

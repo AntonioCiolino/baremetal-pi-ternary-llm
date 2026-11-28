@@ -1,0 +1,17 @@
+{
+ "task_id": "task-ternary-hardening",
+ "task_description": "Fix buffer over-read of packed kernel, document alignment/padding, test weight domain, init SCTLR_EL1, enable MMU and caches with identity map",
+ "status": "completed",
+ "feature_order": [
+  "FEAT-001",
+  "FEAT-002"
+ ],
+ "blocked_reason": null,
+ "verification": {
+  "build": "pass",
+  "tests": "pass",
+  "test_quality": "pass",
+  "docker_build": "skipped",
+  "summary": "make test SELFTEST PASS (119 PASS lines); 4 mutation checks fail as expected; review APPROVED with 5 non-blocking notes"
+ }
+}

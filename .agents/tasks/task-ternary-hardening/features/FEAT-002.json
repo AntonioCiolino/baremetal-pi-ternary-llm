@@ -1,0 +1,29 @@
+{
+ "id": "FEAT-002",
+ "type": "feat",
+ "description": "Kernel never reads past the end: packed kernel takes nblocks and has a tail path. Add tail/guard-page tests, arbitrary-weight and reserved-code tests, document alignment and padding. Depends on FEAT-001 (needs MMU and guard arena). Addresses 1, 2a, 2b, 2c.",
+ "status": "completed",
+ "steps": [
+  "src/ternary.S: change ternary_dot_packed2 to (act x0, packed x1, nblocks x2 = elements/16). Main loop over nblocks>>2 groups as now; tail of nblocks&3 blocks: load one packed q (16 bytes, a full padded group, pad fields 00) and, for block k < tail, ldr q 16 act bytes and ACCUM_CODE; never touch act bytes beyond nblocks*16. i8 kernel already exact. Keep v8-v15 untouched, nblocks 0 returns 0 without any loads.",
+  "Rewrite the header comment: exact semantics, packed stream size ceil(nblocks/4)*16 bytes with pad code 00 (value 0) required for the last group, act read exactly nblocks*16 bytes, alignment (any alignment is legal in Normal memory with SCTLR_EL1.A=0 as set by boot; recommend 16, and 64 for cache-line efficiency; pointers must NOT point to Device memory or unaligned faults), registers clobbered.",
+  "src/main.S: update packed call to pass nblocks (x24) directly; pack_w groups = (nblocks+3)/4 still. Make ACT_SZ/PACK_SZ multiples of 64 and .balign 64 buffers.",
+  "src/main.S weight kinds: add kind 4 = random arbitrary int8 bytes (full -128..127 incl. zero; reference uses sign) and kind 5 = kind 3 weights packed, then a pass that turns random 00 fields in the packed buffer into reserved code 10 (per byte b: nz=(b|b>>1)&0x55; zf=~nz&0x55; b|=(rand&zf)<<1). Add cases arbitrary_w_64blk, arbitrary_w_17blk, reserved_code_64blk, reserved_code_17blk (both kernels checked against the sign-based reference).",
+  "src/main.S guard tests: for nblocks in 1..9 (and 64+3), random data: copy act into the guard arena so it ends exactly at __guard_end - 4096 (the unmapped last page), run both kernels with the i8 weights/packed weights in normal buffers; then place the i8 weights buffer and packed buffer so they end exactly at the guard page (packed length ceil(nblocks/4)*16) with act in normal memory; also one variant ending at guard-3 (unaligned pointers). Compare to reference; a stray over-read faults into fault_handler and prints EXCEPTION and SELFTEST FAIL. Name the cases e.g. guard_act_Nblk.",
+  "Mutation checks (git stash or edit then revert each): (1) packed tail loads 64 act bytes (ld1 4 regs) -> make test must fail via EXCEPTION; (2) i8 kernel mask cmgt/cmlt replaced so only +1/-1 exact bytes count -> arbitrary_w case must fail; (3) packed -1 mask via bit 1 test instead of code 11 -> reserved_code case must fail; (4) existing: cmlt->cmgt and final sub->add still fail. Record each result in findings. Leave the tree with no mutation applied.",
+  "Docs: README.md update kernel section (new signature, padding rules, alignment, pad code 00, no over-read), replace 'Caches and MMU are off' note with description of the identity map, memory attributes, RAM_END and gpu_mem relation, and the .model section / .incbin example for embedding ~25 MB weights (100M params x 2 bit), memory budget vs 512MB. docs/debugging.md line ~43 update; note QEMU cannot show cache speedups and the first real-hardware check (confirm bits M,C,I via UART print). Mention MMU on real hardware is untested. No em dashes.",
+  "git commit in logical commits (feat: mmu..., feat: kernel tail ..., docs: ...) with conventional prefixes. Do not push."
+ ],
+ "acceptance_criteria": [
+  "make test prints SELFTEST PASS with guard_*, arbitrary_w_* and reserved_code_* cases for both kernels",
+  "Mutation 1-3 each make make test exit nonzero",
+  "ternary.S header documents alignment, packed size, pad code, no over-read",
+  "README and docs/debugging.md no longer say caches/MMU are off",
+  "git log shows new commits, working tree clean"
+ ],
+ "verification": [
+  "export PATH=/projects/sandbox/.tools/bin-path:$PATH; make clean && make && make test",
+  "re-run the four mutations and confirm failure"
+ ],
+ "blocked_reason": null,
+ "findings": "make test: SELFTEST PASS, 80 guard lines (act/w/unal variants x nblocks 1-9,67 x 2 kernels), arbitrary_w_*, reserved_code_*. Mutations (all reverted, tree clean): (1) tail ld1 4 regs -> EXCEPTION esr=96000007 far=003ff000, rc=2; (2) i8 masks exact +/-1 only -> arbitrary_w_64blk/17blk i8 FAIL, rc=2; (3) packed -1 via bit1 test (cmtst) -> reserved_code_* packed FAIL, rc=2; (4a) cmlt->cmgt 57 FAIL, (4b) sub->add 108 FAIL, rc=2. Notes: 0x55 is not a valid 32-bit logical immediate, used a register. README/debugging.md updated; MMU on real hardware untested."
+}

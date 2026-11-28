@@ -1,0 +1,11 @@
+{
+ "task_id": "task-ternary-neon-kernel",
+ "task_description": "Pi Zero 2 W bare-metal: verified-correct NEON ternary dot-product kernel with QEMU self-test, plus boot changes (NEON enable, EL handling, main call). Correct the bugs in the user's pasted snippet.",
+ "status": "completed",
+ "feature_order": [
+  "FEAT-001",
+  "FEAT-002",
+  "FEAT-003"
+ ],
+ "blocked_reason": null
+}
