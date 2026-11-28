@@ -39,7 +39,7 @@ The user supplied conceptual material, a NEON ternary dot-product snippet and a 
 - Reference for design: github.com/alesha-pro/llm.asm (MIT, x86-64, Qwen3-0.6B Q8 in pure assembly, bare-metal OS variant loads the model as a Multiboot module). Design reference only, nothing portable.
 
 ## Open items
-- Model load address is `0x00800000` (MODEL_BASE), up to 256 MB (MODEL_MAX); read-only up to the file's end rounded to 2 MB, heap/KV above that up to RAM_END (bitnet: heap 0x0DC00000, 276 MiB free, KV 157 MB at ctx 2048).
+- Model load address is `0x00800000` (MODEL_BASE), up to 336 MB (MODEL_MAX, raised for TriLM 830M); read-only up to the file's end rounded to 2 MB, heap/KV above that up to RAM_END (bitnet: heap 0x0DC00000, 276 MiB free, KV 157 MB at ctx 2048; TriLM 830M 327,863,488 bytes: heap 0x14200000, 174 MiB free, KV 78,336 B/token, 160 MB at ctx 2048, high-water 0x1DB6DF00, no clamp needed, greedy 5/6, QEMU 0.19 tok/s, in-between model viable under QEMU, hardware unverified).
 - `gpu_mem=16` and `RAM_END` = 496 MB are untried on hardware. Fallback: `gpu_mem=32`, `GPU_MEM_MB=32`.
 - Real-hardware boot has never been tried. QEMU raspi3b is the only emulator in use.
 - Next step: the model layer (weight format, layers, tokenizer). Target is a 0.6B ternary model in 512 MB; the model choice is TBD.
