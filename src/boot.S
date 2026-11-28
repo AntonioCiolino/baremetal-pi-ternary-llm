@@ -17,10 +17,35 @@
 
 .section .text.boot
 .global _start
+.global uart_init
+.global uart_puts
+.global uart_putc
+.global uart_put_hex32
+.global uart_put_dec
 _start:
     mrs     x0, mpidr_el1
     and     x0, x0, #3
     cbnz    x0, park
+
+    // Drop to EL1 if entered at EL2 (QEMU raspi3b and Pi firmware do this).
+    mrs     x0, CurrentEL
+    lsr     x0, x0, #2
+    cmp     x0, #2
+    b.ne    8f
+    mov     x0, #(1 << 31)      // HCR_EL2.RW: EL1 is AArch64
+    msr     hcr_el2, x0
+    mov     x0, #0x33FF         // CPTR_EL2: RES1 bits set, TFP=0 (no FP/NEON trap)
+    msr     cptr_el2, x0
+    mov     x0, #0x3C5          // SPSR_EL2: EL1h, DAIF masked
+    msr     spsr_el2, x0
+    adr     x0, 8f
+    msr     elr_el2, x0
+    eret
+8:
+    // Enable FP/NEON at EL1 (CPACR_EL1.FPEN = 0b11).
+    mov     x0, #(3 << 20)
+    msr     cpacr_el1, x0
+    isb
 
     ldr     x0, =__stack_top
     mov     sp, x0
@@ -33,8 +58,7 @@ _start:
     b       1b
 2:
     bl      uart_init
-    adr     x0, msg
-    bl      uart_puts
+    bl      main
 park:
     wfe
     b       park
@@ -93,5 +117,55 @@ uart_puts:
     b       5b
 7:  ret
 
-.section .rodata
-msg: .asciz "Hello from bare-metal Pi Zero 2 W\r\n"
+// w0 = character
+uart_putc:
+    ldr     x1, =UART0_FR
+    ldr     x2, =UART0_DR
+9:  ldr     w3, [x1]
+    tbnz    w3, #5, 9b          // wait while TXFF
+    str     w0, [x2]
+    ret
+
+// w0 = value, prints 8 hex digits
+uart_put_hex32:
+    mov     x5, x30
+    mov     w4, w0
+    mov     w6, #28
+10: lsr     w0, w4, w6
+    and     w0, w0, #0xF
+    cmp     w0, #10
+    b.lo    11f
+    add     w0, w0, #('a' - '0' - 10)
+11: add     w0, w0, #'0'
+    bl      uart_putc
+    subs    w6, w6, #4
+    b.ge    10b
+    ret     x5
+
+// w0 = signed 32-bit value, prints decimal
+uart_put_dec:
+    mov     x5, x30
+    sxtw    x4, w0
+    cmp     x4, #0
+    b.ge    12f
+    mov     w0, #'-'
+    bl      uart_putc
+    neg     x4, x4
+12: sub     sp, sp, #16
+    mov     x6, #0              // digit count
+    mov     x7, #10
+13: udiv    x8, x4, x7
+    msub    x9, x8, x7, x4      // x4 % 10
+    add     x10, sp, x6
+    strb    w9, [x10]
+    add     x6, x6, #1
+    mov     x4, x8
+    cbnz    x4, 13b
+14: sub     x6, x6, #1
+    add     x10, sp, x6
+    ldrb    w0, [x10]
+    add     w0, w0, #'0'
+    bl      uart_putc
+    cbnz    x6, 14b
+    add     sp, sp, #16
+    ret     x5
