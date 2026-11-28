@@ -1,0 +1,904 @@
+// Generic transformer engine. Every dimension comes from model_state (filled by model_load
+// from the file header and tensor table); nothing about a particular model is a constant
+// here. The order of operations follows docs/model-notes.md and tools/ref_engine.py:
+//
+//   x = embedding[tok] (int8 row * row scale)
+//   per layer:  n = rmsnorm(x, attn_norm)
+//               q, k, v = BitLinear(n)       (act_bits 8: int8 per-token activations and
+//                                             ternary_matvec; act_bits 0: float activations
+//                                             and ternary_matvec_f32)
+//               RoPE (NEOX split halves, host table) on q and k
+//               K, V -> int8 cache, one absmax scale per token and per kv head
+//               attention over 0..pos: score = (q . k_int8) / k_scale / sqrt(head_dim),
+//               softmax, out = sum p_t * v_int8 / v_scale. GQA: head h uses kv head
+//               h / (n_heads / n_kv_heads); MHA when equal.
+//               sub-LN (flag) before o; x += o(...)
+//               n = rmsnorm(x, ffn_norm); h = silu(gate(n)) * up(n) (gated) or silu(up(n))
+//               sub-LN (flag) before down; x += down(h)
+//   logits = head (int8 rows, tied = embedding) . rmsnorm(x, final_norm), times row scale.
+//
+// Memory: engine_init carves everything from the heap, which starts at the first 2MB block
+// above the model (heap_start from mmu.S, or above the model's real end when a model is
+// loaded higher), up to RAM_END. Bump allocation, 64-byte aligned, nothing else allocates.
+// If the int8 KV cache for the header ctx_len does not fit, the engine context is clamped
+// to what fits and "ENGINE ctx clamped" is printed.
+//
+// API
+//   engine_init(x0 = model_state) -> w0 0 ok, 1 unusable model (dims/tensors/rope table),
+//                                       2 out of memory. Needs a loaded model.
+//   engine_reset()   position and sampler state to 0, engine not ready (model_unload
+//                    calls it). Clobbers x3-x5 only.
+//   engine_forward(w0 = token, w1 = pos) -> x0 = logits (vocab floats), 0 on error
+//                    (not ready, pos >= ctx, token >= vocab). Sets model_state.S_POS.
+//   engine_argmax()  -> x0 = greedy token (first maximum, ties to the lowest id)
+//   engine_debug(w0) bit0: print x statistics after layer 0, bit1: after every layer
+//   engine_info()    -> x0 = engine_state (read-only use: E_* below)
+//
+// Build-time mutation hooks for tests/run-llmtests.sh (never set in normal builds):
+//   -DENGINE_MUTATE=1 RoPE pairs (2i, 2i+1) instead of (i, i + hd/2)
+//   -DENGINE_MUTATE=2 drop the attention residual (x = o(...) instead of x += o(...))
+#include "model.inc"
+.equ E_READY,   0
+.equ E_L,       8
+.equ E_H,       16
+.equ E_F,       24
+.equ E_NH,      32
+.equ E_NKV,     40
+.equ E_HD,      48
+.equ E_V,       56
+.equ E_CTX,     64              // engine context (header ctx_len, or clamped)
+.equ E_QD,      72              // n_heads * head_dim
+.equ E_KVD,     80              // n_kv_heads * head_dim
+.equ E_FLAGS,   88
+.equ E_ACTB,    96
+.equ E_EPS,     104             // f32
+.equ E_SQRTHD,  108             // f32 sqrt(head_dim)
+.equ E_LTAB,    112             // [n_layers][16] tensor entry pointers, by role
+.equ E_X,       120
+.equ E_XB,      128
+.equ E_Q,       136
+.equ E_K,       144
+.equ E_VB,      152
+.equ E_ATT,     160
+.equ E_HB,      168
+.equ E_HB2,     176
+.equ E_TMP,     184
+.equ E_XQ,      192
+.equ E_SC,      200
+.equ E_LOG,     208
+.equ E_KQ,      216             // int8 K [n_layers][ctx][kv_dim]
+.equ E_VQ,      224             // int8 V [n_layers][ctx][kv_dim]
+.equ E_KS,      232             // f32 K scales [n_layers][ctx][n_kv_heads]
+.equ E_VS,      240             // f32 V scales
+.equ E_HBASE,   248
+.equ E_HEND,    256
+.equ E_COS,     264
+.equ E_SIN,     272
+.equ E_EMB,     280
+.equ E_HEAD,    288
+.equ E_FNORM,   296
+.equ E_GRP,     304
+.equ E_DBG,     312
+.equ E_MBASE,   320
+.equ E_ASC,     328             // f32 activation scale of the last prep_act
+.equ E_AIN,     336             // float activation pointer (act_bits 0)
+.equ E_HCTX,    344             // header ctx_len
+.equ E_SYM,     352             // dims by symbol: 1, H, QD, KVD, F, V
+.equ E_KVSZ,    400
+.equ E_SIZE,    448
+.global engine_init
+.global engine_reset
+.global engine_forward
+.global engine_argmax
+.global engine_debug
+.global engine_info
+.section .text
+// Data pointer of tensor entry xe: xd = model base + offset. xt is a temp.
+.macro TDATA xd, xe, xt
+    ldr     \xd, [\xe, #T_OFF]
+    ldr     \xt, [x19, #E_MBASE]
+    add     \xd, \xd, \xt
+.endm
+// Bump allocation of x0 bytes at x21 into engine_state field \off (x20 = engine_state).
+.macro ALLOC off
+    str     x21, [x20, #\off]
+    add     x21, x21, x0
+    add     x21, x21, #63
+    and     x21, x21, #-64
+.endm
+engine_info:
+    ldr     x0, =engine_state
+    ret
+engine_debug:
+    ldr     x1, =engine_state
+    str     x0, [x1, #E_DBG]
+    ret
+engine_reset:
+    ldr     x3, =model_state
+    str     xzr, [x3, #S_POS]
+    str     xzr, [x3, #S_RNG]
+    ldr     x3, =engine_state
+    mov     x4, #(E_SIZE / 16)
+1:  stp     xzr, xzr, [x3], #16
+    subs    x4, x4, #1
+    b.ne    1b
+    ret
+engine_argmax:
+    ldr     x2, =engine_state
+    ldr     x0, [x2, #E_LOG]
+    ldr     x1, [x2, #E_V]
+    b       argmax_f32
+// chk(x8 = entry, w1 = type, x2 = row symbol, x3 = col symbol) -> w0 0 ok / 1 bad.
+// Checks type, shape, row stride and that the data covers rows * stride. Uses x20.
+chk:
+    ldr     w4, [x8, #T_TYPE]
+    cmp     w4, w1
+    b.ne    8f
+    add     x6, x20, #E_SYM
+    ldr     x2, [x6, x2, lsl #3]
+    ldr     x3, [x6, x3, lsl #3]
+    ldr     w4, [x8, #T_ROWS]
+    cmp     x4, x2
+    b.ne    8f
+    ldr     w5, [x8, #T_COLS]
+    cmp     x5, x3
+    b.ne    8f
+    ldr     x7, [x8, #T_BYTES]
+    ldr     w6, [x8, #T_STRIDE]
+    cmp     w1, #TT_TERN2
+    b.ne    2f
+    lsr     x2, x5, #4
+    add     x2, x2, #3
+    lsr     x2, x2, #2
+    lsl     x2, x2, #4
+    add     x2, x2, #63
+    and     x2, x2, #-64
+    cmp     x6, x2
+    b.ne    8f
+    b       3f
+2:  cmp     w1, #TT_INT8
+    b.ne    4f
+    cmp     x6, x5
+    b.lo    8f
+    ldr     x2, [x8, #T_RSCALE]
+    cbz     x2, 8f
+3:  mul     x4, x4, x6
+    cmp     x7, x4
+    b.lo    8f
+    mov     w0, #0
+    ret
+4:  lsl     x5, x5, #2              // F32 vector
+    cmp     x7, x5
+    b.lo    8f
+    mov     w0, #0
+    ret
+8:  mov     w0, #1
+    ret
+engine_init:
+    stp     x29, x30, [sp, #-96]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    stp     x27, x28, [sp, #80]
+    mov     x19, x0
+    bl      engine_reset
+    ldr     x20, =engine_state
+    ldr     w0, [x19, #S_LOADED]
+    cbz     w0, 91f
+    ldr     w0, [x19, #S_LAYERS]
+    str     x0, [x20, #E_L]
+    ldr     w0, [x19, #S_HIDDEN]
+    str     x0, [x20, #E_H]
+    ldr     w0, [x19, #S_FFN]
+    str     x0, [x20, #E_F]
+    ldr     w0, [x19, #S_HEADS]
+    str     x0, [x20, #E_NH]
+    ldr     w0, [x19, #S_KVHEADS]
+    str     x0, [x20, #E_NKV]
+    ldr     w0, [x19, #S_HEADDIM]
+    str     x0, [x20, #E_HD]
+    ldr     w0, [x19, #S_VOCAB]
+    str     x0, [x20, #E_V]
+    ldr     w0, [x19, #S_CTX]
+    str     x0, [x20, #E_HCTX]
+    ldr     w0, [x19, #S_FLAGS]
+    str     x0, [x20, #E_FLAGS]
+    ldr     w0, [x19, #S_ACTBITS]
+    str     x0, [x20, #E_ACTB]
+    cmp     w0, #8
+    b.eq    1f
+    cbnz    w0, 91f
+1:  ldr     w0, [x19, #S_EPS]
+    str     w0, [x20, #E_EPS]
+    ldr     x0, [x19, #S_BASE]
+    str     x0, [x20, #E_MBASE]
+    ldr     x1, [x20, #E_NH]
+    ldr     x2, [x20, #E_NKV]
+    ldr     x3, [x20, #E_HD]
+    mul     x4, x1, x3
+    str     x4, [x20, #E_QD]
+    mul     x5, x2, x3
+    str     x5, [x20, #E_KVD]
+    udiv    x6, x1, x2
+    str     x6, [x20, #E_GRP]
+    ucvtf   s0, x3
+    fsqrt   s0, s0
+    str     s0, [x20, #E_SQRTHD]
+    ldr     x0, [x20, #E_H]
+    ldr     x1, [x20, #E_F]
+    orr     x2, x0, x1
+    orr     x2, x2, x4
+    tst     x2, #15                 // hidden, ffn and q dim must be multiples of 16
+    b.ne    91f
+    mov     x2, #1
+    str     x2, [x20, #E_SYM]
+    str     x0, [x20, #E_SYM + 8]
+    str     x4, [x20, #E_SYM + 16]
+    str     x5, [x20, #E_SYM + 24]
+    str     x1, [x20, #E_SYM + 32]
+    ldr     x0, [x20, #E_V]
+    str     x0, [x20, #E_SYM + 40]
+    // Global tensors.
+    ldr     x8, [x19, #S_EMBD]
+    cbz     x8, 91f
+    mov     w1, #TT_INT8
+    mov     x2, #5
+    mov     x3, #1
+    bl      chk
+    cbnz    w0, 91f
+    str     x8, [x20, #E_EMB]
+    ldr     x0, [x20, #E_FLAGS]
+    tbnz    x0, #0, 2f              // tied: head = embedding
+    ldr     x8, [x19, #S_OUT]
+    cbz     x8, 91f
+    mov     w1, #TT_INT8
+    mov     x2, #5
+    mov     x3, #1
+    bl      chk
+    cbnz    w0, 91f
+2:  str     x8, [x20, #E_HEAD]
+    ldr     x8, [x19, #S_FNORM]
+    cbz     x8, 91f
+    mov     w1, #TT_F32
+    mov     x2, #0
+    mov     x3, #1
+    bl      chk
+    cbnz    w0, 91f
+    str     x8, [x20, #E_FNORM]
+    // RoPE table: cos block then sin block, each [ctx_len][head_dim/2] f32.
+    ldr     x0, [x19, #S_ROPE]
+    cbz     x0, 91f
+    ldr     x1, [x19, #S_ROPESZ]
+    ldr     x2, [x20, #E_HCTX]
+    ldr     x3, [x20, #E_HD]
+    mul     x2, x2, x3
+    lsl     x4, x2, #2
+    cmp     x1, x4
+    b.lo    91f
+    str     x0, [x20, #E_COS]
+    add     x0, x0, x2, lsl #1
+    str     x0, [x20, #E_SIN]
+    // Heap base: heap_start, or above the model if it was loaded higher.
+    ldr     x0, =heap_start
+    ldr     x21, [x0]
+    ldr     x1, [x19, #S_BASE]
+    ldr     x2, [x19, #S_SIZE]
+    add     x1, x1, x2
+    ldr     x2, =0x1FFFFF
+    add     x1, x1, x2
+    bic     x1, x1, x2
+    cmp     x1, x21
+    csel    x21, x1, x21, hi
+    str     x21, [x20, #E_HBASE]
+    // Per-layer tensor pointers.
+    ldr     x0, [x20, #E_L]
+    lsl     x0, x0, #7
+    mov     x22, x0
+    ALLOC   E_LTAB
+    ldr     x1, =RAM_END
+    cmp     x21, x1
+    b.hs    92f
+    ldr     x0, [x20, #E_LTAB]
+3:  stp     xzr, xzr, [x0], #16
+    subs    x22, x22, #16
+    b.ne    3b
+    ldr     w5, [x19, #S_NTENSORS]
+    ldr     x6, [x19, #S_TABLE]
+    ldr     x7, [x20, #E_LTAB]
+    ldr     x9, [x20, #E_L]
+4:  ldr     w0, [x6, #T_ID]
+    lsr     w1, w0, #8
+    and     w2, w0, #0xFF
+    cmp     x1, x9
+    b.hs    5f
+    cmp     w2, #R_ANORM
+    b.lo    5f
+    cmp     w2, #R_FSUBNORM
+    b.hi    5f
+    add     x3, x2, x1, lsl #4
+    str     x6, [x7, x3, lsl #3]
+5:  add     x6, x6, #T_SIZE_ENT
+    subs    w5, w5, #1
+    b.ne    4b
+    // Check every layer tensor the flags require.
+    mov     x22, #0                 // layer
+6:  adr     x23, req_tab
+    adr     x24, req_end
+7:  cmp     x23, x24
+    b.hs    9f
+    ldrb    w25, [x23]              // role
+    ldrb    w1, [x23, #1]           // type
+    ldrb    w2, [x23, #2]           // row symbol
+    ldrb    w3, [x23, #3]           // col symbol
+    ldrb    w4, [x23, #4]           // flag mask needed (0 = always)
+    add     x23, x23, #5
+    cbz     w4, 8f
+    ldr     x0, [x20, #E_FLAGS]
+    tst     x0, x4
+    b.eq    7b
+8:  ldr     x0, [x20, #E_LTAB]
+    add     x5, x25, x22, lsl #4
+    ldr     x8, [x0, x5, lsl #3]
+    cbz     x8, 91f
+    bl      chk
+    cbnz    w0, 91f
+    b       7b
+9:  add     x22, x22, #1
+    ldr     x0, [x20, #E_L]
+    cmp     x22, x0
+    b.lo    6b
+    // Activation scratch.
+    ldr     x22, [x20, #E_H]
+    ldr     x0, [x20, #E_QD]
+    cmp     x0, x22
+    csel    x22, x0, x22, hi
+    ldr     x0, [x20, #E_F]
+    cmp     x0, x22
+    csel    x22, x0, x22, hi        // x22 = max(hidden, q dim, ffn)
+    ldr     x0, [x20, #E_H]
+    lsl     x0, x0, #2
+    ALLOC   E_X
+    ldr     x0, [x20, #E_H]
+    lsl     x0, x0, #2
+    ALLOC   E_TMP
+    lsl     x0, x22, #2
+    ALLOC   E_XB
+    ldr     x0, [x20, #E_QD]
+    lsl     x0, x0, #2
+    ALLOC   E_Q
+    ldr     x0, [x20, #E_QD]
+    lsl     x0, x0, #2
+    ALLOC   E_ATT
+    ldr     x0, [x20, #E_KVD]
+    lsl     x0, x0, #2
+    ALLOC   E_K
+    ldr     x0, [x20, #E_KVD]
+    lsl     x0, x0, #2
+    ALLOC   E_VB
+    ldr     x0, [x20, #E_F]
+    lsl     x0, x0, #2
+    ALLOC   E_HB
+    ldr     x0, [x20, #E_F]
+    lsl     x0, x0, #2
+    ALLOC   E_HB2
+    mov     x0, x22
+    ALLOC   E_XQ
+    ldr     x0, [x20, #E_HCTX]
+    lsl     x0, x0, #2
+    ALLOC   E_SC
+    ldr     x0, [x20, #E_V]
+    lsl     x0, x0, #2
+    ALLOC   E_LOG
+    // KV cache: per token n_layers * (2 * kv_dim bytes + 2 * n_kv_heads * 4 bytes).
+    ldr     x0, =RAM_END
+    cmp     x21, x0
+    b.hs    92f
+    sub     x1, x0, x21
+    subs    x1, x1, #256            // alignment slack for the four arrays
+    b.ls    92f
+    ldr     x2, [x20, #E_KVD]
+    ldr     x3, [x20, #E_NKV]
+    lsl     x2, x2, #1
+    add     x2, x2, x3, lsl #3
+    ldr     x3, [x20, #E_L]
+    mul     x2, x2, x3
+    udiv    x3, x1, x2
+    ldr     x4, [x20, #E_HCTX]
+    cmp     x3, x4
+    csel    x24, x3, x4, lo         // engine ctx
+    cbz     x24, 92f
+    str     x24, [x20, #E_CTX]
+    b.hs    10f
+    adr     x0, m_clamp
+    bl      uart_puts
+10: mov     x23, x21                // KV start
+    ldr     x1, [x20, #E_L]
+    mul     x25, x1, x24            // n_layers * ctx
+    ldr     x0, [x20, #E_KVD]
+    mul     x0, x0, x25
+    ALLOC   E_KQ
+    ldr     x0, [x20, #E_KVD]
+    mul     x0, x0, x25
+    ALLOC   E_VQ
+    ldr     x0, [x20, #E_NKV]
+    mul     x0, x0, x25
+    lsl     x0, x0, #2
+    ALLOC   E_KS
+    ldr     x0, [x20, #E_NKV]
+    mul     x0, x0, x25
+    lsl     x0, x0, #2
+    ALLOC   E_VS
+    ldr     x0, =RAM_END
+    cmp     x21, x0
+    b.hi    92f
+    str     x21, [x20, #E_HEND]
+    sub     x0, x21, x23
+    str     x0, [x20, #E_KVSZ]
+    str     x23, [x19, #S_KV]
+    str     x0, [x19, #S_KVSZ]
+    ldr     x1, [x20, #E_HBASE]
+    str     x1, [x19, #S_SCRATCH]
+    sub     x0, x23, x1
+    str     x0, [x19, #S_SCRATCHSZ]
+    mov     x0, #1
+    str     x0, [x20, #E_READY]
+    mov     w0, #0
+    b       99f
+91: bl      engine_reset
+    mov     w0, #1
+    b       99f
+92: bl      engine_reset
+    mov     w0, #2
+99: ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x25, x26, [sp, #64]
+    ldp     x27, x28, [sp, #80]
+    ldp     x29, x30, [sp], #96
+    ret
+// prep_act(x0 = float input, x1 = n): act_bits 8 quantises into E_XQ and keeps the scale,
+// act_bits 0 keeps the float pointer. x19 = engine_state.
+prep_act:
+    ldr     x2, [x19, #E_ACTB]
+    cbnz    x2, 1f
+    str     x0, [x19, #E_AIN]
+    ret
+1:  stp     x29, x30, [sp, #-16]!
+    mov     x2, x1
+    ldr     x1, [x19, #E_XQ]
+    bl      quantize_act
+    str     s0, [x19, #E_ASC]
+    ldp     x29, x30, [sp], #16
+    ret
+// bitlin(x0 = ternary tensor entry, x1 = float out): out = W . act (from prep_act) * scale.
+bitlin:
+    ldr     w3, [x0, #T_ROWS]
+    ldr     w4, [x0, #T_COLS]
+    lsr     x4, x4, #4
+    ldr     s0, [x0, #T_SCALE]
+    mov     x2, x1
+    ldr     x5, [x0, #T_OFF]
+    ldr     x6, [x19, #E_MBASE]
+    add     x0, x5, x6
+    ldr     x6, [x19, #E_ACTB]
+    cbz     x6, 1f
+    ldr     x1, [x19, #E_XQ]
+    ldr     s1, [x19, #E_ASC]
+    b       ternary_matvec
+1:  ldr     x1, [x19, #E_AIN]
+    b       ternary_matvec_f32
+// zero_f32(x0 = ptr, x1 = n floats)
+zero_f32:
+    cbz     x1, 2f
+1:  str     wzr, [x0], #4
+    subs    x1, x1, #1
+    b.ne    1b
+2:  ret
+// rope(x0 = vector of heads, x1 = n heads) at position x20, in place.
+rope:
+    ldr     x2, [x19, #E_HD]
+    lsr     x3, x2, #1              // head_dim / 2
+    ldr     x4, [x19, #E_COS]
+    ldr     x5, [x19, #E_SIN]
+    mul     x6, x20, x3
+    add     x4, x4, x6, lsl #2
+    add     x5, x5, x6, lsl #2
+1:  mov     x7, #0
+2:
+#if defined(ENGINE_MUTATE) && ENGINE_MUTATE == 1
+    add     x8, x0, x7, lsl #3      // mutation: adjacent pairs
+    add     x9, x8, #4
+#else
+    add     x8, x0, x7, lsl #2
+    add     x9, x8, x3, lsl #2
+#endif
+    ldr     s0, [x8]
+    ldr     s1, [x9]
+    ldr     s2, [x4, x7, lsl #2]
+    ldr     s3, [x5, x7, lsl #2]
+    fmul    s4, s0, s2
+    fmul    s5, s1, s3
+    fsub    s4, s4, s5              // a1*cos - a2*sin
+    fmul    s6, s1, s2
+    fmul    s7, s0, s3
+    fadd    s6, s6, s7              // a2*cos + a1*sin
+    str     s4, [x8]
+    str     s6, [x9]
+    add     x7, x7, #1
+    cmp     x7, x3
+    b.lo    2b
+    add     x0, x0, x2, lsl #2
+    subs    x1, x1, #1
+    b.ne    1b
+    ret
+// norm(x0 = in, x1 = F32 norm entry, x2 = out, x3 = n)
+norm:
+    ldr     x4, [x1, #T_OFF]
+    ldr     x5, [x19, #E_MBASE]
+    add     x1, x4, x5
+    ldr     s0, [x19, #E_EPS]
+    b       rmsnorm
+// kv_store(x0 = float K or V of all kv heads, x1 = int8 cache base, x2 = scale base):
+// quantises each kv head of token row x25 (= layer * ctx + pos).
+kv_store:
+    stp     x29, x30, [sp, #-48]!
+    stp     x21, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    mov     x21, x0
+    ldr     x3, [x19, #E_KVD]
+    madd    x22, x25, x3, x1        // int8 row
+    ldr     x3, [x19, #E_NKV]
+    mul     x3, x25, x3
+    add     x23, x2, x3, lsl #2     // scale row
+    ldr     x24, [x19, #E_NKV]
+1:  mov     x0, x21
+    mov     x1, x22
+    ldr     x2, [x19, #E_HD]
+    bl      quantize_act
+    str     s0, [x23], #4
+    ldr     x2, [x19, #E_HD]
+    add     x21, x21, x2, lsl #2
+    add     x22, x22, x2
+    subs    x24, x24, #1
+    b.ne    1b
+    ldp     x21, x22, [sp, #16]
+    ldp     x23, x24, [sp, #32]
+    ldp     x29, x30, [sp], #48
+    ret
+// pr_stat(x0 = layer): "LLM l=<layer> p=<pos> sum=<f32 hex> ss=<f32 hex>" for x.
+pr_stat:
+    stp     x29, x30, [sp, #-32]!
+    stp     x21, x22, [sp, #16]
+    mov     x21, x0
+    adr     x0, m_l
+    bl      uart_puts
+    mov     w0, w21
+    bl      uart_put_dec
+    adr     x0, m_p
+    bl      uart_puts
+    mov     w0, w20
+    bl      uart_put_dec
+    adr     x0, m_sum
+    bl      uart_puts
+    ldr     x0, [x19, #E_X]
+    ldr     x1, [x19, #E_H]
+    movi    d0, #0
+1:  ldr     s1, [x0], #4
+    fadd    s0, s0, s1
+    subs    x1, x1, #1
+    b.ne    1b
+    fmov    w0, s0
+    bl      uart_put_hex32
+    adr     x0, m_ss
+    bl      uart_puts
+    ldr     x0, [x19, #E_X]
+    mov     x1, x0
+    ldr     x2, [x19, #E_H]
+    bl      dot_f32
+    fmov    w0, s0
+    bl      uart_put_hex32
+    adr     x0, m_nl
+    bl      uart_puts
+    ldp     x21, x22, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
+engine_forward:
+    stp     x29, x30, [sp, #-96]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    stp     x27, x28, [sp, #80]
+    ldr     x19, =engine_state
+    uxtw    x21, w0                 // token (32-bit id from the caller)
+    uxtw    x20, w1                 // pos
+    ldr     x0, [x19, #E_READY]
+    cbz     x0, 90f
+    ldr     x1, [x19, #E_CTX]
+    cmp     x20, x1
+    b.hs    90f
+    ldr     x1, [x19, #E_V]
+    cmp     x21, x1
+    b.hs    90f
+    // x = embedding row * row scale.
+    ldr     x0, [x19, #E_X]
+    ldr     x1, [x19, #E_H]
+    bl      zero_f32
+    ldr     x9, [x19, #E_EMB]
+    TDATA   x1, x9, x10
+    ldr     w2, [x9, #T_STRIDE]
+    madd    x1, x21, x2, x1
+    ldr     x3, [x9, #T_RSCALE]
+    ldr     x4, [x19, #E_MBASE]
+    add     x3, x3, x4
+    ldr     s0, [x3, x21, lsl #2]
+    ldr     x0, [x19, #E_X]
+    ldr     x2, [x19, #E_H]
+    bl      axpy_i8
+    mov     x21, #0                 // layer
+20: ldr     x22, [x19, #E_LTAB]
+    add     x22, x22, x21, lsl #7   // this layer's 16 entry pointers
+    // Attention block.
+    ldr     x0, [x19, #E_X]
+    ldr     x1, [x22, #(R_ANORM * 8)]
+    ldr     x2, [x19, #E_XB]
+    ldr     x3, [x19, #E_H]
+    bl      norm
+    ldr     x0, [x19, #E_XB]
+    ldr     x1, [x19, #E_H]
+    bl      prep_act
+    ldr     x0, [x22, #(R_Q * 8)]
+    ldr     x1, [x19, #E_Q]
+    bl      bitlin
+    ldr     x0, [x22, #(R_K * 8)]
+    ldr     x1, [x19, #E_K]
+    bl      bitlin
+    ldr     x0, [x22, #(R_V * 8)]
+    ldr     x1, [x19, #E_VB]
+    bl      bitlin
+    ldr     x0, [x19, #E_Q]
+    ldr     x1, [x19, #E_NH]
+    bl      rope
+    ldr     x0, [x19, #E_K]
+    ldr     x1, [x19, #E_NKV]
+    bl      rope
+    ldr     x0, [x19, #E_CTX]
+    madd    x25, x21, x0, x20       // KV row = layer * ctx + pos
+    ldr     x0, [x19, #E_K]
+    ldr     x1, [x19, #E_KQ]
+    ldr     x2, [x19, #E_KS]
+    bl      kv_store
+    ldr     x0, [x19, #E_VB]
+    ldr     x1, [x19, #E_VQ]
+    ldr     x2, [x19, #E_VS]
+    bl      kv_store
+    mov     x23, #0                 // head
+30: ldr     x0, [x19, #E_GRP]
+    udiv    x24, x23, x0            // kv head
+    ldr     x0, [x19, #E_CTX]
+    mul     x1, x21, x0             // layer * ctx
+    ldr     x2, [x19, #E_KVD]
+    ldr     x3, [x19, #E_KQ]
+    madd    x26, x1, x2, x3
+    ldr     x2, [x19, #E_NKV]
+    lsl     x2, x2, #2
+    ldr     x3, [x19, #E_KS]
+    madd    x27, x1, x2, x3
+    ldr     x0, [x19, #E_HD]
+    lsl     x0, x0, #2
+    ldr     x1, [x19, #E_Q]
+    madd    x28, x23, x0, x1        // q of this head
+    mov     x25, #0                 // t
+31: ldr     x2, [x19, #E_KVD]
+    ldr     x3, [x19, #E_HD]
+    mul     x4, x24, x3
+    madd    x1, x25, x2, x26
+    add     x1, x1, x4
+    mov     x0, x28
+    mov     x2, x3
+    bl      dot_f32_i8
+    ldr     x2, [x19, #E_NKV]
+    madd    x3, x25, x2, x24
+    ldr     s1, [x27, x3, lsl #2]
+    fdiv    s0, s0, s1
+    ldr     s1, [x19, #E_SQRTHD]
+    fdiv    s0, s0, s1
+    ldr     x0, [x19, #E_SC]
+    str     s0, [x0, x25, lsl #2]
+    add     x25, x25, #1
+    cmp     x25, x20
+    b.ls    31b
+    ldr     x0, [x19, #E_SC]
+    add     x1, x20, #1
+    bl      softmax
+    ldr     x0, [x19, #E_CTX]
+    mul     x1, x21, x0
+    ldr     x2, [x19, #E_KVD]
+    ldr     x3, [x19, #E_VQ]
+    madd    x26, x1, x2, x3
+    ldr     x2, [x19, #E_NKV]
+    lsl     x2, x2, #2
+    ldr     x3, [x19, #E_VS]
+    madd    x27, x1, x2, x3
+    ldr     x0, [x19, #E_HD]
+    lsl     x0, x0, #2
+    ldr     x1, [x19, #E_ATT]
+    madd    x28, x23, x0, x1        // output of this head
+    mov     x0, x28
+    ldr     x1, [x19, #E_HD]
+    bl      zero_f32
+    mov     x25, #0
+32: ldr     x0, [x19, #E_SC]
+    ldr     s0, [x0, x25, lsl #2]
+    ldr     x2, [x19, #E_NKV]
+    madd    x3, x25, x2, x24
+    ldr     s1, [x27, x3, lsl #2]
+    fdiv    s0, s0, s1              // p_t / v_scale
+    ldr     x2, [x19, #E_KVD]
+    ldr     x3, [x19, #E_HD]
+    mul     x4, x24, x3
+    madd    x1, x25, x2, x26
+    add     x1, x1, x4
+    mov     x0, x28
+    mov     x2, x3
+    bl      axpy_i8
+    add     x25, x25, #1
+    cmp     x25, x20
+    b.ls    32b
+    add     x23, x23, #1
+    ldr     x0, [x19, #E_NH]
+    cmp     x23, x0
+    b.lo    30b
+    ldr     x0, [x19, #E_FLAGS]
+    tbz     x0, #1, 33f             // sub-LN before o
+    ldr     x0, [x19, #E_ATT]
+    ldr     x1, [x22, #(R_ASUBNORM * 8)]
+    mov     x2, x0
+    ldr     x3, [x19, #E_QD]
+    bl      norm
+33: ldr     x0, [x19, #E_ATT]
+    ldr     x1, [x19, #E_QD]
+    bl      prep_act
+    ldr     x0, [x22, #(R_O * 8)]
+    ldr     x1, [x19, #E_TMP]
+    bl      bitlin
+#if defined(ENGINE_MUTATE) && ENGINE_MUTATE == 2
+    ldr     x0, [x19, #E_X]         // mutation: no residual
+    bl      zero_f32_h
+#endif
+    ldr     x0, [x19, #E_X]
+    ldr     x1, [x19, #E_TMP]
+    mov     x2, x0
+    ldr     x3, [x19, #E_H]
+    bl      vec_add
+    // MLP block.
+    ldr     x0, [x19, #E_X]
+    ldr     x1, [x22, #(R_FFNNORM * 8)]
+    ldr     x2, [x19, #E_XB]
+    ldr     x3, [x19, #E_H]
+    bl      norm
+    ldr     x0, [x19, #E_XB]
+    ldr     x1, [x19, #E_H]
+    bl      prep_act
+    ldr     x0, [x22, #(R_UP * 8)]
+    ldr     x1, [x19, #E_HB2]
+    bl      bitlin
+    ldr     x23, [x19, #E_HB2]      // silu source: up, or gate when gated
+    ldr     x0, [x19, #E_FLAGS]
+    tbz     x0, #2, 40f
+    ldr     x0, [x22, #(R_GATE * 8)]
+    ldr     x1, [x19, #E_HB]
+    bl      bitlin
+    ldr     x23, [x19, #E_HB]
+40: ldr     x24, [x19, #E_HB]
+    ldr     x25, [x19, #E_F]
+41: ldr     s0, [x23], #4
+    bl      silu
+    str     s0, [x24], #4
+    subs    x25, x25, #1
+    b.ne    41b
+    ldr     x0, [x19, #E_FLAGS]
+    tbz     x0, #2, 42f
+    ldr     x0, [x19, #E_HB]
+    ldr     x1, [x19, #E_HB2]
+    mov     x2, x0
+    ldr     x3, [x19, #E_F]
+    bl      vec_mul                 // silu(gate) * up
+42: ldr     x0, [x19, #E_FLAGS]
+    tbz     x0, #1, 43f             // sub-LN before down
+    ldr     x0, [x19, #E_HB]
+    ldr     x1, [x22, #(R_FSUBNORM * 8)]
+    mov     x2, x0
+    ldr     x3, [x19, #E_F]
+    bl      norm
+43: ldr     x0, [x19, #E_HB]
+    ldr     x1, [x19, #E_F]
+    bl      prep_act
+    ldr     x0, [x22, #(R_DOWN * 8)]
+    ldr     x1, [x19, #E_TMP]
+    bl      bitlin
+    ldr     x0, [x19, #E_X]
+    ldr     x1, [x19, #E_TMP]
+    mov     x2, x0
+    ldr     x3, [x19, #E_H]
+    bl      vec_add
+    ldr     x0, [x19, #E_DBG]
+    tbnz    x0, #1, 44f
+    tbz     x0, #0, 45f
+    cbnz    x21, 45f
+44: mov     x0, x21
+    bl      pr_stat
+45: add     x21, x21, #1
+    ldr     x0, [x19, #E_L]
+    cmp     x21, x0
+    b.lo    20b
+    // Final norm and head.
+    ldr     x0, [x19, #E_X]
+    ldr     x1, [x19, #E_FNORM]
+    ldr     x2, [x19, #E_XB]
+    ldr     x3, [x19, #E_H]
+    bl      norm
+    ldr     x9, [x19, #E_HEAD]
+    TDATA   x25, x9, x10            // row pointer
+    ldr     w26, [x9, #T_STRIDE]
+    ldr     x27, [x9, #T_RSCALE]
+    ldr     x0, [x19, #E_MBASE]
+    add     x27, x27, x0            // row scales
+    ldr     x28, [x19, #E_LOG]
+    mov     x23, #0
+50: ldr     x0, [x19, #E_XB]
+    mov     x1, x25
+    ldr     x2, [x19, #E_H]
+    bl      dot_f32_i8
+    ldr     s1, [x27, x23, lsl #2]
+    fmul    s0, s0, s1
+    str     s0, [x28, x23, lsl #2]
+    add     x25, x25, x26
+    add     x23, x23, #1
+    ldr     x0, [x19, #E_V]
+    cmp     x23, x0
+    b.lo    50b
+    ldr     x0, =model_state
+    add     x1, x20, #1
+    str     x1, [x0, #S_POS]
+    mov     x0, x28
+    b       99f
+90: mov     x0, #0
+99: ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x25, x26, [sp, #64]
+    ldp     x27, x28, [sp, #80]
+    ldp     x29, x30, [sp], #96
+    ret
+#if defined(ENGINE_MUTATE) && ENGINE_MUTATE == 2
+zero_f32_h:
+    ldr     x1, [x19, #E_H]
+    b       zero_f32
+#endif
+.section .rodata
+// Layer tensors: role, type, row symbol, col symbol, flag mask that requires it (0 always).
+// Symbols index E_SYM: 0 one, 1 hidden, 2 q dim, 3 kv dim, 4 ffn, 5 vocab.
+req_tab:
+    .byte R_ANORM,    TT_F32,   0, 1, 0
+    .byte R_Q,        TT_TERN2, 2, 1, 0
+    .byte R_K,        TT_TERN2, 3, 1, 0
+    .byte R_V,        TT_TERN2, 3, 1, 0
+    .byte R_O,        TT_TERN2, 1, 2, 0
+    .byte R_FFNNORM,  TT_F32,   0, 1, 0
+    .byte R_UP,       TT_TERN2, 4, 1, 0
+    .byte R_DOWN,     TT_TERN2, 1, 4, 0
+    .byte R_GATE,     TT_TERN2, 4, 1, FLAG_GATED
+    .byte R_ASUBNORM, TT_F32,   0, 2, FLAG_SUBLN
+    .byte R_FSUBNORM, TT_F32,   0, 4, FLAG_SUBLN
+req_end:
+m_clamp: .asciz "ENGINE ctx clamped\r\n"
+m_l:     .asciz "LLM l="
+m_p:     .asciz " p="
+m_sum:   .asciz " sum="
+m_ss:    .asciz " ss="
+m_nl:    .asciz "\r\n"
+.section .bss
+.balign 64
+engine_state: .skip E_SIZE

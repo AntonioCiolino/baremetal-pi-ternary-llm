@@ -98,3 +98,21 @@ Greedy 16 tokens, 6 prompts (`tools/ref_prompts.txt`), files `tests/ref/<model>-
 | bitnet_b1_58-large | 2048 | 3 | 11.9997 | 12.0070 (+0.06%) | not run |
 
 Conclusion: an int8 KV cache costs no measurable perplexity (differences are within noise, 3 to 20 chunks only); int4 costs 0.4 to 0.9%. Design decision for the engine: int8 K and V with one scale per token and head. Memory: BitNet large 73.7 KB/token (151 MB at 2048), TriLM 61.4 KB/token (126 MB at 2048). Not checked: greedy-token agreement with int8 KV, and the effect of the int8 Q.K product (queries stay fp in this experiment).
+## 7. Engine results (FEAT-004, `src/engine.S`) [V under QEMU only]
+Setup: one kernel built with `-DLLM_JOB` (`build/llm/kernel8.img`, 22,597 bytes) runs every model; QEMU 11.1.3 `-M raspi3b` (TCG) on an Apple M2 Pro host, model at `MODEL_BASE` via the loader device, job file at `RAM_END - 64 KB`. Commands: `make test-llm`; `tests/run-llmtests.sh --real` (bitnet) and `tests/run-llmtests.sh --real $B/TriLM_560M.bin tests/ref/TriLM_560M-greedy.txt`. UART logs: `$B/logs/engine-<model>.txt`.
+- KV cache: int8 K (after RoPE) and V, one scale `127/max(absmax, 1e-5)` per token and kv head (quantize_act). Scores are `(q_f32 . k_int8) / s_k / sqrt(head_dim)` (float query, int8 key converted exactly; no int8 x int8 Q.K product), output `sum_t (p_t / s_v) * v_int8`. `tools/ref_engine.py` simulates exactly this (`--kvq 8`, default).
+- Greedy tokens, 6 fixed prompts x 16 tokens, against the fp32 HF reference (`tests/ref/*-greedy.txt`):
+  - bitnet_b1_58-large: **6/6 identical**, including "The quick brown fox" where llama.cpp I2_S diverges.
+  - TriLM 560M: **5/6**. "The quick brown fox" diverges at generated token 1: engine 85, reference 1641 (near tie). `tools/ref_engine.py` on the same packed file gives 85 too (18.567 vs 18.483), with int8 KV and with fp32 KV (18.576 vs 18.532), so the engine is not the cause and neither is the KV cache: the int8 per-row embedding/head of the packed file (the HF model has fp16 embedding and head) moves this near tie. llama.cpp TQ2_0 also diverges on this prompt.
+- Layer-0 check (first prompt, `LLM l=0` lines, sum and sum of squares of x after layer 0 per position): against `tools/ref_engine.py` on the same file the sum of squares agrees within 3.5e-7 (bitnet) and 7.0e-7 (TriLM) relative. Against the fp32 HF dumps (`$B/dumps/*-hf-layer0.npz`, `l_out-0`) within 0.05% to 0.75% (bitnet) and 0.08% to 0.47% (TriLM); that gap is the int8 embedding rows and fp32 latent weights in the HF reference, not the engine.
+- Tiny models (`make test-llm`): max |top-5 logit error| 2e-6 to 1.5e-5 against ref_engine with logits up to ~75 (tolerance 1e-4 * max|logit|). The RoPE-pairing and dropped-residual mutations are detected.
+- Speed under QEMU (TCG, not the Pi): bitnet_b1_58-large **1.73 tok/s** (int8 activations, ternary_matvec), TriLM 560M **0.29 tok/s** (float activations, `ternary_matvec_f32` with 16-lane masks, and a 50304 x 1280 float head). **Real-hardware speed is unmeasured.**
+- Memory (QEMU run, header ctx 2048 fits, no clamp):
+
+| model | file | heap start | heap free | KV bytes/token | KV at 2048 | scratch | heap high-water |
+|---|---|---|---|---|---|---|---|
+| bitnet_b1_58-large | 221,296,896 | 0x0DC00000 | 276 MiB | 76,800 | 157,286,400 | 229,440 | 157,515,840 |
+| TriLM 560M | 241,487,552 | 0x0F000000 | 256 MiB | 65,280 | 133,693,440 | 283,136 | 133,976,576 |
+
+  KV bytes/token = n_layers x (2 x kv_dim + 8 x n_kv_heads): bitnet 24 x (3072 + 128), TriLM 24 x (2560 + 160). The context clamp (`ENGINE ctx clamped`) is implemented but no test exercises it (a model that does not fit needs a RoPE table of ctx x head_dim x 4 bytes, too large for a quick test).
+- Embedding/head int8 vs 4-bit decision data: int8 with per-row scale costs bitnet nothing on the greedy check (6/6) and flips one near tie on TriLM (5/6). Sizes at int8: bitnet tied embedding 49.2 MB; TriLM embedding + head 128.8 MB (4-bit would halve these). 4-bit was not built or measured; given the TriLM near tie at int8, keep int8 unless memory forces otherwise.

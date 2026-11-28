@@ -232,7 +232,8 @@ model_load:
     ret
 
 // model_unload() clears model_state: hyperparameters, pointers, KV cache pointer and
-// contents (S_KV, S_KVSZ bytes), position and sampler state. Preserves x1, x2.
+// contents (S_KV, S_KVSZ bytes), position and sampler state, then engine_reset.
+// Preserves x1, x2.
 // Clobbers x3-x5.
 model_unload:
     ldr     x3, =model_state
@@ -246,7 +247,7 @@ model_unload:
 2:  .rept   (S_STATE_SZ / 16)
     stp     xzr, xzr, [x3], #16
     .endr
-    ret
+    b       engine_reset            // engine state too (clobbers x3-x5 only)
 
 // model_find_tensor(w0 = id) -> x0 table entry pointer, or 0. Needs a loaded model.
 // Clobbers x1-x3.

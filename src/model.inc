@@ -132,3 +132,6 @@
 .equ S_LOADED,    208
 .equ S_STATE_SZ,  256
 .equ HEAP_BASE,   (MODEL_BASE + MODEL_MAX)
+// GPU_MEM_MB must equal gpu_mem in boot/config.txt (tests/run-faulttests.sh checks it).
+.equ GPU_MEM_MB,  16
+.equ RAM_END,     ((512 - GPU_MEM_MB) << 20)

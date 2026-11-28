@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Host-only driver for tests/run-llmtests.sh: writes engine job files (src/llmjob.S format)
+and checks the UART output of the QEMU run.
+
+  llm_test.py job OUT.job SPEC            SPEC: records separated by ';'
+        load[:BASE]   seq:TOK,TOK,...:NGEN[:DBG]   unload
+  llm_test.py expect OUT.json MODEL[@BASE]... --tokens T,T.. --n N
+        reference (tools/ref_engine.py, int8 KV) for each model in job order
+  llm_test.py check EXPECT.json UART.txt [--tol 1e-4]
+        compare: every greedy token exact; top-5 ids must have reference logits within
+        tol * max|ref logits| of the engine value (so a near tie may swap ranks), the top-1
+        id must equal the reference argmax; logit sum within tol * sum|ref logits|.
+  llm_test.py real-job OUT.job REF.txt [--n N] [--prompts K] [--dbg D]
+  llm_test.py real-check REF.txt UART.txt [--prompts K] [--n N]
+        greedy tokens vs tests/ref/<model>-greedy.txt (gen_ids), per prompt.
+  llm_test.py l0 UART.txt DUMP.npz      layer-0 x sums vs the ref_hf dump (if present)"""
+import json, os, struct, sys
+import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+MAGIC = b"LLMJOB01"
+def write_job(path, recs):
+    body = b""
+    for r in recs:
+        if r[0] == "load":
+            body += struct.pack("<IQ", 1, r[1])
+        elif r[0] == "seq":
+            toks, ngen, dbg = r[1], r[2], r[3]
+            body += struct.pack("<IIII", 2, len(toks), ngen, dbg) + struct.pack(f"<{len(toks)}I", *toks)
+        elif r[0] == "unload":
+            body += struct.pack("<I", 3)
+    data = MAGIC + struct.pack("<II", len(recs), 16 + len(body)) + body
+    data += b"\0" * (-len(data) % 16)
+    assert len(data) <= 0x4000, "job too large"
+    open(path, "wb").write(data)
+def parse_spec(spec):
+    recs = []
+    for item in spec.split(";"):
+        f = item.split(":")
+        if f[0] == "load":
+            recs.append(("load", int(f[1], 0) if len(f) > 1 else 0))
+        elif f[0] == "seq":
+            recs.append(("seq", [int(t) for t in f[1].split(",")], int(f[2]),
+                         int(f[3]) if len(f) > 3 else 0))
+        elif f[0] == "unload":
+            recs.append(("unload",))
+    return recs
+def f32(h):
+    return struct.unpack("<f", struct.pack("<I", int(h, 16)))[0]
+def parse_uart(path):
+    """-> list of runs (one per SEQ): dict(top5=[(id, val)], sum, gen=[ids], ms, fwd), and
+    the list of ENGINE/LLM status lines."""
+    runs, status = [], []
+    for line in open(path, "rb").read().decode("latin-1").splitlines():
+        line = line.strip()
+        if line.startswith("LLM top5"):
+            runs.append(dict(top5=[(int(a), f32(b)) for a, b in (t.split(":") for t in line.split()[2:])]))
+        elif line.startswith("LLM sum="):
+            runs[-1]["sum"] = f32(line.split("=")[1])
+        elif line.startswith("LLM gen"):
+            runs[-1]["gen"] = [int(t) for t in line.split()[2:] if t.lstrip("-").isdigit()]
+        elif line.startswith("LLM time"):
+            kv = dict(t.split("=") for t in line.split()[2:])
+            runs[-1]["ms"], runs[-1]["fwd"] = int(kv["ms"]), int(kv["fwd"])
+        elif line.startswith(("ENGINE", "LLM load", "LLM unload", "LLM forward", "LLMJOB")):
+            status.append(line)
+    return runs, status
+def cmd_expect(out, models, tokens, n):
+    import ref_engine as re_
+    res = []
+    for spec in models:
+        path = spec.split("@")[0]
+        m = re_.Model(open(path, "rb").read())
+        logits, _ = re_.forward(m, tokens, 0)
+        _, gen = re_.forward(m, tokens, n)
+        res.append(dict(model=os.path.basename(path), logits=[float(v) for v in logits], gen=gen))
+    json.dump(res, open(out, "w"))
+def cmd_check(expect, uart, tol):
+    exp = json.load(open(expect))
+    runs, status = parse_uart(uart)
+    ok = True
+    def bad(msg):
+        nonlocal ok
+        ok = False
+        print("FAIL " + msg)
+    if not any(s == "LLMJOB END" for s in status):
+        bad("no LLMJOB END")
+    for s in status:
+        if "FAIL" in s:
+            bad(s)
+    if len(runs) != len(exp):
+        bad(f"{len(runs)} runs, want {len(exp)}")
+    for i, (r, e) in enumerate(zip(runs, exp)):
+        name = e["model"]
+        ref = np.array(e["logits"], np.float64)
+        atol = tol * np.max(np.abs(ref))
+        worst = 0.0
+        for j, (tid, val) in enumerate(r.get("top5", [])):
+            d = abs(ref[tid] - val)
+            worst = max(worst, d)
+            if d > atol:
+                bad(f"{name} top5[{j}] id {tid}: engine {val:.6g} ref {ref[tid]:.6g}")
+        if r["top5"][0][0] != int(np.argmax(ref)):
+            bad(f"{name} top1 {r['top5'][0][0]} != ref argmax {int(np.argmax(ref))}")
+        stol = tol * np.sum(np.abs(ref))
+        if abs(r.get("sum", 1e30) - ref.sum()) > stol:
+            bad(f"{name} logit sum {r.get('sum')} ref {ref.sum():.6g} (tol {stol:.3g})")
+        if r.get("gen") != e["gen"]:
+            bad(f"{name} greedy {r.get('gen')} != ref {e['gen']}")
+        if ok:
+            print(f"PASS {name}: top5 max |err| {worst:.3g} (tol {atol:.3g}), greedy {e['gen']}"
+                  f" ({r.get('ms')} ms, {r.get('fwd')} forwards)")
+    return 0 if ok else 1
+def load_ref(path, k):
+    recs = [json.loads(l) for l in open(path) if l.startswith("{")]
+    return recs[:k] if k else recs
+def cmd_real_job(out, ref, n, k, dbg):
+    recs = [("load", 0)]
+    for j, r in enumerate(load_ref(ref, k)):
+        recs.append(("seq", r["prompt_ids"], n, dbg if j == 0 else 0))
+    recs.append(("unload",))
+    write_job(out, recs)
+def cmd_real_check(ref, uart, k, n):
+    runs, status = parse_uart(uart)
+    for s in status:
+        print(s)
+    ok = any(s == "LLMJOB END" for s in status) and not any("FAIL" in s for s in status)
+    refs = load_ref(ref, k)
+    if len(runs) != len(refs):
+        print(f"FAIL {len(runs)} runs, want {len(refs)}")
+        ok = False
+    for r, e in zip(runs, refs):
+        want = e["gen_ids"][:n]
+        got = r.get("gen")
+        first = next((i for i, (a, b) in enumerate(zip(got or [], want)) if a != b), None)
+        tag = "PASS" if got == want else "FAIL"
+        if got != want:
+            ok = False
+        tps = r["fwd"] / (r["ms"] / 1000) if r.get("ms") else 0
+        print(f"{tag} {e['prompt']!r}: engine {got} ref {want}"
+              + (f" first diff at {first}" if first is not None else "")
+              + f" top5 {[(i, round(v, 4)) for i, v in r['top5']]}"
+              + f" ({r.get('ms')} ms, {r.get('fwd')} forwards, {tps:.3f} tok/s)")
+    return 0 if ok else 1
+def cmd_l0(uart, dump):
+    rows = []
+    for line in open(uart, "rb").read().decode("latin-1").splitlines():
+        if line.startswith("LLM l="):
+            f = dict(t.split("=") for t in line.split()[1:])
+            rows.append((int(f["l"]), int(f["p"]), f32(f["sum"]), f32(f["ss"])))
+    if not os.path.exists(dump):
+        print(f"no dump {dump}; engine layer stats only")
+        for r in rows:
+            print(r)
+        return 0
+    d = np.load(dump)
+    key = next((k for k in d.files if k.startswith("l_out")), None)
+    print("dump keys:", d.files)
+    if key is None:
+        return 0
+    ref = d[key].reshape(-1, d[key].shape[-1])
+    for l, p, s, ss in rows:
+        if l == 0 and p < len(ref):
+            rs, rss = float(ref[p].sum()), float((ref[p] ** 2).sum())
+            print(f"layer 0 pos {p}: sum engine {s:.5g} ref {rs:.5g} | sumsq engine {ss:.6g} ref {rss:.6g}"
+                  f" (rel {abs(ss - rss) / max(rss, 1e-30):.2e})")
+    return 0
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    def opt(name, default, conv=int):
+        if name in a:
+            i = a.index(name)
+            v = conv(a[i + 1])
+            del a[i:i + 2]
+            return v
+        return default
+    cmd = a.pop(0)
+    if cmd == "job":
+        write_job(a[0], parse_spec(a[1]))
+    elif cmd == "expect":
+        toks = [int(t) for t in opt("--tokens", "1", str).split(",")]
+        n = opt("--n", 8)
+        cmd_expect(a[0], a[1:], toks, n)
+    elif cmd == "check":
+        sys.exit(cmd_check(a[0], a[1], opt("--tol", 1e-4, float)))
+    elif cmd == "real-job":
+        n, k, dbg = opt("--n", 16), opt("--prompts", 0), opt("--dbg", 0)
+        cmd_real_job(a[0], a[1], n, k, dbg)
+    elif cmd == "real-check":
+        k, n = opt("--prompts", 0), opt("--n", 16)
+        sys.exit(cmd_real_check(a[0], a[1], k, n))
+    elif cmd == "l0":
+        sys.exit(cmd_l0(a[0], a[1]))

@@ -76,7 +76,8 @@ The packer writes global tensors first, then layers in order; the engine finds t
 
 ## RoPE table
 f32 cos block then sin block, each `[ctx_len][head_dim/2]` row-major, angle = pos * theta^(-2i/head_dim),
-NEOX pairing (element i with i + head_dim/2). Optional.
+NEOX pairing (element i with i + head_dim/2). Optional for `model_load`, required by the engine
+(`src/engine.S` has no sin/cos; `engine_init` fails without a table of at least ctx_len x head_dim x 4 bytes).
 
 ## Tokenizer blob
 u32 n_tokens, u32 n_merges, then six u32 offsets from the blob start: token offsets
@@ -94,7 +95,10 @@ rows and cols nonzero, offset 64-aligned, offset + size inside the file, row sca
 and RoPE blobs inside. `model_load` also needs the embedding and final norm, and the head when untied.
 `model_state` (.bss) then holds the parsed fields (S_* offsets), table/tokenizer/RoPE pointers,
 embedding/head/final-norm entry pointers, and reserved KV (S_KV = heap base), position and sampler
-fields that `model_unload` zeroes. KV and scratch sizes are computed by the engine from these fields.
+fields that `model_unload` zeroes. `engine_init` then sets S_KV/S_KVSZ (int8 KV cache) and
+S_SCRATCH/S_SCRATCHSZ, carved from the heap that starts at the first 2 MB block after the model
+file (`heap_start`, mmu.S) up to RAM_END. The engine also requires hidden, ffn and n_heads x head_dim
+to be multiples of 16 and checks every layer tensor's type, shape and row stride.
 
 ## Expressing another model
 Set the header fields and emit the tensors; nothing else changes. Examples: bitnet_b1_58-large is
@@ -103,9 +107,11 @@ tokenizer 0. TriLM_560M is 24 layers, hidden 1280, ffn 3072, 20/20 heads, head_d
 untied, no sub-LN, gated, act_bits 0, tokenizer 1, bos -1.
 
 ## Switching models
-Supported: reboot with a different `model.bin` on the SD card. Design note only (not implemented):
-load several small models at boot at different offsets and switch by calling `model_unload`, then
-`model_load(new_base)`; `model_load` clears KV, position and sampler state.
+Supported: reboot with a different `model.bin` on the SD card. Also works, tested under QEMU by
+`make test-llm` (model_switch: tiny-base at MODEL_BASE and tiny-odd at 16 MB in one run): several
+models loaded at boot at different offsets, switched with `model_unload`, `model_load(new_base)`,
+`engine_init`. The heap then starts above the highest loaded model's end; a second model must lie
+above the first model's heap use. The firmware path (one `initramfs` file) loads only one model.
 
 ## Scale conventions
 Per-tensor ternary scale is the value the host quantiser used: bitnet_b1_58-large `mean|W|` (checked

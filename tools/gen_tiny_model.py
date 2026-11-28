@@ -5,28 +5,36 @@ into build/).
   gen_tiny_model.py --all DIR      writes tiny-<variant>.bin for every variant
 base: 2 layers, hidden 64, ffn 128, 4 heads (MHA), head_dim 16, vocab 300, ctx 128, tied,
 sub-LN, gated, int8 activations. gqa: n_kv_heads 2. untied: separate int8 head.
-nosubln: no sub-LN norms, float activations (act_bits 0, like TriLM)."""
+nosubln: no sub-LN norms, float activations (act_bits 0, like TriLM).
+odd: other dimensions for the engine tests: 3 layers, hidden 80 (5 blocks of 16, not a
+multiple of 64), ffn 176 (11 blocks), 3 heads of head_dim 48 sharing 1 kv head (GQA 3:1),
+vocab 300, ctx 64, untied, sub-LN, int8 activations.
+oddf: the odd dimensions with float activations, tied, no sub-LN, ungated MLP."""
 import argparse, os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modelfile as mf
 
-VARIANTS = ("base", "gqa", "untied", "nosubln")
+VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf")
 
 
 def make(variant="base", seed=1):
     rng = np.random.default_rng(seed)
-    L, H, F, NH, HD, V, CTX = 2, 64, 128, 4, 16, 300, 128
-    NKV = 2 if variant == "gqa" else 4
-    flags = mf.FLAG_GATED
-    if variant != "untied":
+    if variant in ("odd", "oddf"):
+        L, H, F, NH, NKV, HD, V, CTX = 3, 80, 176, 3, 1, 48, 300, 64
+    else:
+        L, H, F, NH, HD, V, CTX = 2, 64, 128, 4, 16, 300, 128
+        NKV = 2 if variant == "gqa" else 4
+    flags = 0 if variant == "oddf" else mf.FLAG_GATED
+    if variant not in ("untied", "odd"):
         flags |= mf.FLAG_TIED
-    if variant != "nosubln":
+    if variant not in ("nosubln", "oddf"):
         flags |= mf.FLAG_SUBLN
+    fp = variant in ("nosubln", "oddf")
     cfg = dict(n_layers=L, hidden=H, ffn=F, n_heads=NH, n_kv_heads=NKV, head_dim=HD, vocab=V,
                ctx_len=CTX, rope_theta=10000.0, norm_eps=1e-5, flags=flags,
-               act_bits=0 if variant == "nosubln" else 8, act_kind=0,
-               tok_kind=1 if variant == "nosubln" else 0, bos=1, eos=2, unk=0)
+               act_bits=0 if fp else 8, act_kind=0,
+               tok_kind=1 if fp else 0, bos=1, eos=2, unk=0)
     w = mf.Writer(cfg)
 
     def tern(r, c):
@@ -54,7 +62,8 @@ def make(variant="base", seed=1):
             w.add_f32(l, mf.R_ASUBNORM, norm(qd))
         w.add_ternary(l, mf.R_O, tern(H, qd), 0.02 + 0.01 * rng.random())
         w.add_f32(l, mf.R_FFNNORM, norm(H))
-        w.add_ternary(l, mf.R_GATE, tern(F, H), 0.02 + 0.01 * rng.random())
+        if flags & mf.FLAG_GATED:
+            w.add_ternary(l, mf.R_GATE, tern(F, H), 0.02 + 0.01 * rng.random())
         w.add_ternary(l, mf.R_UP, tern(F, H), 0.02 + 0.01 * rng.random())
         if flags & mf.FLAG_SUBLN:
             w.add_f32(l, mf.R_FSUBNORM, norm(F))

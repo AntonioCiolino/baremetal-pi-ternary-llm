@@ -12,6 +12,8 @@
 //             sum by float rounding only; rel error <= 4e-7 for well-scaled inputs.
 //   dot_f32:  4 lane partial sums plus a scalar tail; rel error ~ n * 6e-8 worst case.
 //   vec_*:    one rounding per element (exact IEEE).
+//   dot_f32_i8, axpy_i8: float x int8 for the KV cache, embedding and head (int8 converted
+//             exactly to float, fmla accumulation).
 .global expf
 .global silu
 .global softmax
@@ -21,6 +23,8 @@
 .global vec_scale
 .global dot_f32
 .global argmax_f32
+.global dot_f32_i8
+.global axpy_i8
 .section .text
 // float expf(float x /*s0*/) -> s0. Clobbers v0-v5, w9, w10.
 expf:
@@ -246,3 +250,61 @@ argmax_f32:
     b       1b
 9:  mov     x0, x2
     ret
+// float dot_f32_i8(const float *a /*x0*/, const int8_t *b /*x1*/, uint64_t n /*x2*/) -> s0
+// Reads exactly n floats and n bytes (8-wide loop, scalar tail).
+dot_f32_i8:
+    movi    v0.4s, #0
+    movi    v6.4s, #0
+    lsr     x4, x2, #3
+    cbz     x4, 2f
+1:  ldr     d1, [x1], #8
+    sxtl    v1.8h, v1.8b
+    sxtl    v2.4s, v1.4h
+    sxtl2   v3.4s, v1.8h
+    scvtf   v2.4s, v2.4s
+    scvtf   v3.4s, v3.4s
+    ldp     q4, q5, [x0], #32
+    fmla    v0.4s, v4.4s, v2.4s
+    fmla    v6.4s, v5.4s, v3.4s
+    subs    x4, x4, #1
+    b.ne    1b
+2:  fadd    v0.4s, v0.4s, v6.4s
+    faddp   v0.4s, v0.4s, v0.4s
+    faddp   s0, v0.2s
+    and     x4, x2, #7
+    cbz     x4, 4f
+3:  ldr     s1, [x0], #4
+    ldrsb   w5, [x1], #1
+    scvtf   s2, w5
+    fmadd   s0, s1, s2, s0
+    subs    x4, x4, #1
+    b.ne    3b
+4:  ret
+// void axpy_i8(float *out /*x0*/, const int8_t *b /*x1*/, uint64_t n /*x2*/, float c /*s0*/)
+// out[i] += c * b[i]. Reads exactly n bytes.
+axpy_i8:
+    dup     v7.4s, v0.s[0]
+    lsr     x4, x2, #3
+    cbz     x4, 2f
+1:  ldr     d1, [x1], #8
+    sxtl    v1.8h, v1.8b
+    sxtl    v2.4s, v1.4h
+    sxtl2   v3.4s, v1.8h
+    scvtf   v2.4s, v2.4s
+    scvtf   v3.4s, v3.4s
+    ldp     q4, q5, [x0]
+    fmla    v4.4s, v2.4s, v7.4s
+    fmla    v5.4s, v3.4s, v7.4s
+    stp     q4, q5, [x0], #32
+    subs    x4, x4, #1
+    b.ne    1b
+2:  and     x4, x2, #7
+    cbz     x4, 4f
+3:  ldr     s1, [x0]
+    ldrsb   w5, [x1], #1
+    scvtf   s2, w5
+    fmadd   s1, s2, s0, s1
+    str     s1, [x0], #4
+    subs    x4, x4, #1
+    b.ne    3b
+4:  ret

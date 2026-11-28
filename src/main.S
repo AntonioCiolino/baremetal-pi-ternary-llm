@@ -28,6 +28,11 @@ main:
     adr     x0, neon_ok
     bl      uart_puts
     bl      model_report
+#ifdef LLM_JOB
+    bl      llm_job                 // engine test mode (llmjob.S), no self-test
+    mov     x21, x0
+    b       verdict
+#endif
 #ifdef FAULT_TEST
     bl      fault_test              // never returns: ends in an exception (see faulttest.S)
 #endif
@@ -168,6 +173,7 @@ main:
     add     x21, x21, x0
     bl      llm_tests               // matvec and float library (llmtests.S)
     add     x21, x21, x0
+verdict:
     cbnz    x21, 10f
     adr     x0, selftest_pass
     bl      uart_puts

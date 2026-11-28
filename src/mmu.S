@@ -8,9 +8,11 @@
 //   .rodata                         4KB pages, read-only, no execute
 //   .data                           4KB pages, read-write, no execute
 //   rest of the first 2MB           unmapped
-//   model (file at MODEL_BASE, or    2MB blocks, read-only, no execute
-//     linked .model, 2MB aligned)
-//   other RAM up to RAM_END         2MB blocks, read-write, no execute (heap, KV cache)
+//   model (file at MODEL_BASE, or    2MB blocks, read-only, no execute. File mode: up to
+//     linked .model, 2MB aligned)    the header total size rounded up to 2MB (the whole
+//                                   MODEL_MAX window if no valid header)
+//   other RAM up to RAM_END         2MB blocks, read-write, no execute (heap, KV cache;
+//                                   heap_start = first 2MB block after the model)
 //   .bss + page tables + stack      4KB pages, read-write, no execute; the page below the
 //                                   stack (__stack_guard) is invalid, so overflow faults
 //   guard arena (from link.ld)      4KB pages, read-write, last page invalid
@@ -23,8 +25,7 @@
 // and ARM gets 512MB - gpu_mem. GPU_MEM_MB must equal gpu_mem in boot/config.txt
 // (tests/run-faulttests.sh checks this). QEMU raspi3b has more RAM, only this much is mapped.
 #include "model.inc"
-.equ GPU_MEM_MB,  16
-.equ RAM_END,     ((512 - GPU_MEM_MB) << 20)
+// GPU_MEM_MB and RAM_END live in model.inc (the engine sizes its heap from RAM_END).
 .equ PERI_START,  0x3F000000
 .equ LOCAL_START, 0x40000000
 
@@ -50,6 +51,7 @@
 .equ D_DEVICE_BLK, ((1 << 10) | (2 << 8) | (0 << 2) | 1 | (3 << 53))
 
 .global mmu_init
+.global heap_start
 
 .section .text
 mmu_init:
@@ -107,12 +109,34 @@ mmu_init:
     ldr     x0, =__model_start
     ldr     x1, =__model_end
 #else
+    // Read-only only up to the real end of the file: the header (read here with the MMU
+    // and caches off) gives the total size. If there is no plausible header (bad magic,
+    // size below 256 or above MODEL_MAX) the whole MODEL_MAX window stays read-only.
     ldr     x0, =MODEL_BASE
     ldr     x1, =(MODEL_BASE + MODEL_MAX)
+    ldr     x4, [x0]
+    ldr     x5, =MODEL_MAGIC
+    cmp     x4, x5
+    b.ne    15f
+    ldr     x4, [x0, #H_TOTAL]
+    cmp     x4, #MODEL_HDR_SIZE
+    b.lo    15f
+    ldr     x5, =MODEL_MAX
+    cmp     x4, x5
+    b.hi    15f
+    add     x1, x0, x4
+15:
 #endif
     ldr     x4, =0x1FFFFF
     add     x1, x1, x4
     bic     x1, x1, x4
+    ldr     x4, =heap_start
+#ifdef MODEL_LINKED
+    ldr     x5, =__guard_end        // everything above the guard arena is free RAM
+    str     x5, [x4]
+#else
+    str     x1, [x4]                // heap starts at the first 2MB block after the model
+#endif
     ldr     x2, =D_RO_BLK
 13: cmp     x0, x1
     b.hs    14f
@@ -224,6 +248,10 @@ map_pages:
     b       1b
 2:  ret
 .section .bss
+// First free RAM address above the model (2MB aligned), set by mmu_init. The engine
+// carves its KV cache and scratch from heap_start up to RAM_END.
+.balign 8
+heap_start: .skip 8
 .balign 4096
 l1_table: .skip 4096
 .balign 4096

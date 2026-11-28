@@ -44,6 +44,8 @@ test-faults:
 	tests/run-faulttests.sh
 test-model:
 	tests/run-modeltests.sh
+test-llm:
+	tests/run-llmtests.sh
 
 run: all
 	scripts/run-qemu.sh
@@ -54,4 +56,4 @@ debug: all
 clean:
 	rm -f $(BUILD)/*.o $(BUILD)/*.elf $(BUILD)/*.img $(BUILD)/*.map
 
-.PHONY: all run debug test test-faults test-model clean
+.PHONY: all run debug test test-faults test-model test-llm clean

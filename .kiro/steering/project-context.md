@@ -16,6 +16,7 @@ Done and tested under QEMU only. Nothing has run on real hardware.
 - Exception vectors (`vectors.S`) print ESR and full 64-bit FAR and ELR, then `SELFTEST FAIL`.
 - Kernels (`ternary.S`): `ternary_dot_i8` and `ternary_dot_packed2`. Packed codes: 00=0, 01=+1, 11=-1, 10 reserved (counts as 0). Both take `nblocks` = elements/16, handle the tail without over-reading, and use no multiply instructions. Packed stream size is `ceil(nblocks/4)*16` bytes with `00` padding.
 - Tests: `make test` or `./build.sh test` runs a QEMU self-test. Expect 175 PASS lines (121 kernel + 54 matvec/quantiser/float-library cases from `src/llmtests.S`) and `SELFTEST PASS`. It includes guard-page over-read tests, including `nblocks == 0`. `make test-faults` runs 8 negative tests for the memory protections plus a `gpu_mem` consistency check. Mutation checks (e.g. `cmlt` to `cmgt`, dropping the final subtraction) make it fail.
+- Engine (`engine.S`, FEAT-004): generic forward pass driven only by the header/tensor table; int8 KV cache (K after RoPE and V, one scale per token and kv head), runtime-sized from the heap that starts at the first 2 MB block after the model file (`heap_start`; mmu.S maps the model RO only up to its real end); greedy `engine_argmax`. `make test-llm` (`tests/run-llmtests.sh`, kernel built with `-DLLM_JOB`, job file at RAM_END-64KB): 6 tiny variants + model switch + 2 mutation checks vs `tools/ref_engine.py`. `tests/run-llmtests.sh --real`: bitnet_b1_58-large 6/6 greedy prompts identical to the fp32 reference, 1.73 tok/s under QEMU; TriLM 560M (same binary) 5/6, 0.29 tok/s, the miss is a near tie moved by the int8 embedding/head (ref_engine on the packed file agrees with the engine). Details: docs/model-notes.md section 7.
 
 ## Design decisions and fixes to the original snippet
 The user supplied conceptual material, a NEON ternary dot-product snippet and a `start.s`. Corrections made:
@@ -35,7 +36,7 @@ The user supplied conceptual material, a NEON ternary dot-product snippet and a 
 - Reference for design: github.com/alesha-pro/llm.asm (MIT, x86-64, Qwen3-0.6B Q8 in pure assembly, bare-metal OS variant loads the model as a Multiboot module). Design reference only, nothing portable.
 
 ## Open items
-- Model load address is `0x00800000` (MODEL_BASE), 256 MB read-only window; heap/KV above `0x10800000`. Tensor table in the header is TBD with the weight format.
+- Model load address is `0x00800000` (MODEL_BASE), up to 256 MB (MODEL_MAX); read-only up to the file's end rounded to 2 MB, heap/KV above that up to RAM_END (bitnet: heap 0x0DC00000, 276 MiB free, KV 157 MB at ctx 2048).
 - `gpu_mem=16` and `RAM_END` = 496 MB are untried on hardware. Fallback: `gpu_mem=32`, `GPU_MEM_MB=32`.
 - Real-hardware boot has never been tried. QEMU raspi3b is the only emulator in use.
 - Next step: the model layer (weight format, layers, tokenizer). Target is a 0.6B ternary model in 512 MB; the model choice is TBD.

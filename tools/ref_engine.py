@@ -9,7 +9,11 @@ Prints the last-position logits summary and the greedy continuation. Rules (docs
  - sub-LN norms before o_proj and down_proj when flag bit1; gated MLP silu(gate)*up (bit2).
  - RoPE NEOX split halves from the file's cos/sin table (or computed if absent).
  - int8 embedding/head: row * per-row f32 scale. Tied head reuses the embedding.
- - Attention scores / sqrt(head_dim), softmax in fp32, GQA by head grouping."""
+ - Attention scores / sqrt(head_dim), softmax in fp32, GQA by head grouping.
+ - KV cache (kv_bits 8, the engine's format): K after RoPE and V quantised per token and
+   per kv head, s = 127/max(absmax, 1e-5), round half away, clamp; score =
+   (q . k_int8) / s_k / sqrt(head_dim), out = sum_t (p_t / s_v) * v_int8 (src/engine.S).
+   kv_bits 0 keeps them in fp32."""
 import argparse, os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -75,7 +79,13 @@ def silu(x):
     return x / (np.float32(1.0) + np.exp(-x))
 
 
-def forward(m, tokens, n_gen):
+def kv_quant(a):
+    """a (NKV, HD) -> int8 codes as float32, scale (NKV,) as the engine's quantize_act."""
+    amax = np.maximum(np.max(np.abs(a), 1), np.float32(1e-5)).astype(np.float32)
+    s = (np.float32(127.0) / amax).astype(np.float32)
+    q = np.clip(rha((a * s[:, None]).astype(np.float32)), -128, 127).astype(np.float32)
+    return q, s
+def forward(m, tokens, n_gen, kv_bits=8, hook=None):
     c = m.cfg
     L, HD, NH, NKV = c["n_layers"], c["head_dim"], c["n_heads"], c["n_kv_heads"]
     grp = NH // NKV
@@ -103,14 +113,27 @@ def forward(m, tokens, n_gen):
                 a1, a2 = a[:, :h2], a[:, h2:]
                 return np.concatenate([a1 * cs - a2 * sn, a2 * cs + a1 * sn], 1).astype(np.float32)
             q, k = rope(q), rope(k)
-            K[l].append(k)
-            V[l].append(v)
-            Ks, Vs = np.stack(K[l]), np.stack(V[l])  # (T, NKV, HD)
+            sq = np.float32(np.sqrt(HD))
             att = np.zeros((NH, HD), np.float32)
-            for h in range(NH):
-                sc = (Ks[:, h // grp] @ q[h]) / np.float32(np.sqrt(HD))
-                sc = np.exp(sc - sc.max())
-                att[h] = (sc / sc.sum()) @ Vs[:, h // grp]
+            if kv_bits == 8:
+                K[l].append(kv_quant(k))
+                V[l].append(kv_quant(v))
+                Kq = np.stack([e[0] for e in K[l]]); Ksc = np.stack([e[1] for e in K[l]])
+                Vq = np.stack([e[0] for e in V[l]]); Vsc = np.stack([e[1] for e in V[l]])
+                for h in range(NH):
+                    g = h // grp
+                    sc = ((Kq[:, g] @ q[h]) / Ksc[:, g] / sq).astype(np.float32)
+                    sc = np.exp(sc - sc.max())
+                    p = (sc / sc.sum()).astype(np.float32)
+                    att[h] = (p / Vsc[:, g]) @ Vq[:, g]
+            else:
+                K[l].append(k)
+                V[l].append(v)
+                Ks, Vs = np.stack(K[l]), np.stack(V[l])  # (T, NKV, HD)
+                for h in range(NH):
+                    sc = (Ks[:, h // grp] @ q[h]) / sq
+                    sc = np.exp(sc - sc.max())
+                    att[h] = (sc / sc.sum()) @ Vs[:, h // grp]
             a = att.reshape(-1)
             if c["flags"] & mf.FLAG_SUBLN:
                 a = rms(a, m.f32(l, mf.R_ASUBNORM), eps)
@@ -124,6 +147,8 @@ def forward(m, tokens, n_gen):
             if c["flags"] & mf.FLAG_SUBLN:
                 up = rms(up, m.f32(l, mf.R_FSUBNORM), eps)
             x = x + bitlinear(m, l, mf.R_DOWN, up)
+            if hook:
+                hook(l, pos, x)
         pos += 1
         if pos < len(seq):
             continue
@@ -140,9 +165,10 @@ if __name__ == "__main__":
     ap.add_argument("model")
     ap.add_argument("--tokens", type=int, nargs="+", required=True)
     ap.add_argument("--n", type=int, default=8)
+    ap.add_argument("--kvq", type=int, default=8, choices=(0, 8), help="KV cache bits (8 = engine)")
     a = ap.parse_args()
     m = Model(open(a.model, "rb").read())
-    logits, out = forward(m, a.tokens, a.n)
+    logits, out = forward(m, a.tokens, a.n, a.kvq)
     top = np.argsort(-logits)[:5]
     print("logits(after last generated token) top5:", [(int(i), float(f"{logits[i]:.6g}")) for i in top])
     print("greedy:", out)

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds one kernel per forbidden access (src/faulttest.S), runs it under QEMU raspi3b and
 # checks the exception syndrome and fault address. Also checks that GPU_MEM_MB in
-# src/mmu.S matches gpu_mem in boot/config.txt. Exits 0 only if every case behaves.
+# src/model.inc matches gpu_mem in boot/config.txt. Exits 0 only if every case behaves.
 cd "$(dirname "$0")/.." || exit 1
 rc=0
 fail() { echo "FAIL: $1" >&2; rc=1; }
@@ -43,8 +43,8 @@ run_case 5 stack_overflow  96000047 00000000002
 run_case 6 null_read       96000007 0000000000000000
 run_case 7 unmapped_gap    96000006 000000001f000000
 run_case 8 write_model     9600004e 0000000000800000
-gpu=$(sed -n 's/^\.equ GPU_MEM_MB, *\([0-9]*\).*/\1/p' src/mmu.S)
+gpu=$(sed -n 's/^\.equ GPU_MEM_MB, *\([0-9]*\).*/\1/p' src/model.inc)
 cfg=$(sed -n 's/^gpu_mem=\([0-9]*\).*/\1/p' boot/config.txt)
 if [ -n "$gpu" ] && [ "$gpu" = "$cfg" ]; then echo "PASS gpu_mem $cfg MB matches RAM_END"
-else fail "GPU_MEM_MB in mmu.S ('$gpu') != gpu_mem in config.txt ('$cfg')"; fi
+else fail "GPU_MEM_MB in model.inc ('$gpu') != gpu_mem in config.txt ('$cfg')"; fi
 exit $rc
