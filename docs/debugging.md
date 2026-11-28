@@ -21,3 +21,9 @@ Run: `make run`. GDB: `make debug` (QEMU `-s -S`, then `target remote :1234`).
 
 ## SD card boot files (FAT32 boot partition)
 `bootcode.bin`, `start.elf`, `fixup.dat` (from the [raspberrypi/firmware](https://github.com/raspberrypi/firmware/tree/master/boot) repo), plus `config.txt` (see `boot/config.txt`) and `kernel8.img` (from `make`). The `.dtb` file is optional with `disable_commandline_tags=1` but the firmware still loads `bcm2710-rpi-zero-2-w.dtb` if present.
+
+## Build hosts
+The project builds on Linux (cloud instance) or on an Apple Silicon Mac.
+- macOS (M2): `brew install qemu llvm lld` and, for gdb, `brew install aarch64-elf-gdb` (use it instead of `gdb-multiarch`; edit `scripts/debug-gdb.sh`) or `brew install --cask gcc-arm-embedded` is NOT suitable (32-bit). For an AArch64 GCC: `brew install aarch64-elf-gcc`. The Makefile prefers `aarch64-none-elf-gcc`, so with Homebrew's `aarch64-elf-*` either use clang (default fallback, needs `llvm`/`lld` on PATH) or pass `CC=aarch64-elf-gcc LD=aarch64-elf-ld OBJCOPY=aarch64-elf-objcopy`.
+- QEMU's raspi machines run under TCG emulation on both hosts. Apple's hypervisor acceleration does not apply to them.
+- Linux: `apt install qemu-system-arm gdb-multiarch clang lld llvm`.
