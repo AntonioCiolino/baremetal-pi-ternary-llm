@@ -87,3 +87,14 @@ Greedy 16 tokens, 6 prompts (`tools/ref_prompts.txt`), files `tests/ref/<model>-
 - Activation quantiser `quantize_act`: `s = 127 / max(absmax, 1e-5)`, `round half away from zero` (FCVTAS, the llama.cpp rule and `tools/ref_engine.py`), saturate to [-128, 127]. The earlier plan text said round-half-even (frintn/fcvtns); FCVTAS was chosen to match section 1 and ref_engine. Differs from torch only on exact .5 ties. Returned scale is the multiplier (x_q = round(x * s)); `ternary_matvec` computes `float(dot) * (wscale / s)`.
 - `ternary_matvec` stride: `ceil(ceil(nblocks/4)*16 / 64) * 64`; only `ceil(nblocks/4)*16` bytes of each row are read. `int8_matvec`: `float(dot) * rowscale[r] / s`, int32 accumulation with smull/sadalp, scalar tail, reads exactly `cols` bytes per row.
 - Float library tolerances (tested against host double results rounded to f32): expf rel <= 2e-7 on [-87.3, 88], 0 below -87.3; silu, softmax, rmsnorm <= 4e-7; dot_f32 <= 1e-6 on positive data; vec_mul/add/scale exact. rmsnorm uses fsqrt + fdiv. RoPE stays a host table (no sincos in assembly).
+
+## KV cache precision experiment (host, fp32 reference)
+`tools/ref_hf.py ppl --kvq N` quantises K (after RoPE) and V to N bits per token and per head (absmax, round half away from zero) and dequantises before attention, simulating an N-bit KV cache. Wikitext-2 test, second half of each window scored, same windows for every row. Logs: `$B/logs/kvq/`.
+
+| model | window | chunks | fp32 KV | int8 KV | int4 KV |
+|---|---|---|---|---|---|
+| bitnet_b1_58-large | 512 | 20 | 13.1670 | 13.1715 (+0.03%) | 13.2229 (+0.4%) |
+| TriLM 560M | 512 | 20 | 20.1369 | 20.1338 (-0.02%) | 20.3250 (+0.9%) |
+| bitnet_b1_58-large | 2048 | 3 | 11.9997 | 12.0070 (+0.06%) | not run |
+
+Conclusion: an int8 KV cache costs no measurable perplexity (differences are within noise, 3 to 20 chunks only); int4 costs 0.4 to 0.9%. Design decision for the engine: int8 K and V with one scale per token and head. Memory: BitNet large 73.7 KB/token (151 MB at 2048), TriLM 61.4 KB/token (126 MB at 2048). Not checked: greedy-token agreement with int8 KV, and the effect of the int8 Q.K product (queries stay fp in this experiment).

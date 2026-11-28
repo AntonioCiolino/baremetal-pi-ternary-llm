@@ -36,7 +36,19 @@ def act_quant(x, bits=8):
     return q.clamp(-qp - 1, qp), s
 
 
+def kv_quant(x, bits):
+    """Simulate a quantised KV cache: per token and per head absmax, round half away
+    from zero, then dequantise. x [T, heads, hd]. bits=0 leaves x unchanged."""
+    if not bits:
+        return x
+    qp = 2 ** (bits - 1) - 1
+    amax = x.abs().amax(-1, keepdim=True)
+    s = torch.where(amax > 0, qp / amax, torch.ones_like(amax))
+    y = x * s
+    q = (torch.sign(y) * torch.floor(y.abs() + 0.5)).clamp(-qp - 1, qp)
+    return q / s
 class Model:
+    kvq = 0   # KV cache bits for the experiment (--kvq); 0 = unquantised
     def __init__(self, d):
         self.cfg = json.load(open(os.path.join(d, "config.json")))
         c = self.cfg
@@ -101,6 +113,7 @@ class Model:
             v = self.lin(p + "self_attn.v_proj.weight", h).view(T, self.nkv, self.hd)
             q, k = self.rope(q, pos), self.rope(k, pos)
             if il == 0: tr("Qcur", q); tr("Kcur", k); tr("Vcur", v)
+            k, v = kv_quant(k, self.kvq), kv_quant(v, self.kvq)
             rep = self.nh // self.nkv
             kk, vv = k.repeat_interleave(rep, 1), v.repeat_interleave(rep, 1)
             sc = torch.einsum("thd,shd->hts", q, kk) / math.sqrt(self.hd)
@@ -152,7 +165,9 @@ def main():
     ap.add_argument("--text")
     ap.add_argument("--ctx", type=int, default=512)
     ap.add_argument("--chunks", type=int, default=50)
+    ap.add_argument("--kvq", type=int, default=0, help="simulate an N-bit KV cache (0 = off)")
     a = ap.parse_args()
+    Model.kvq = a.kvq
     m, tok = Model(a.model), load_tok(a.model)
     print(f"# kind={m.kind} L={m.L} H={m.H} heads={m.nh}/{m.nkv} hd={m.hd} eps={m.eps} theta={m.theta} tied={m.tied}")
     if a.mode == "greedy":
