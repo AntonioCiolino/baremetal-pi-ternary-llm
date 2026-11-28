@@ -45,7 +45,9 @@ The user supplied conceptual material, a NEON ternary dot-product snippet and a 
 - Model load address is `0x00800000` (MODEL_BASE), up to 464 MiB (MODEL_MAX, raised for Falcon; was 336 MB for TriLM 830M); read-only up to the file's end rounded to 2 MB, heap/KV above that up to RAM_END (bitnet: heap 0x0DC00000, 276 MiB free, KV 157 MB at ctx 2048; TriLM 830M 327,863,488 bytes: heap 0x14200000, 174 MiB free, KV 78,336 B/token, 160 MB at ctx 2048, high-water 0x1DB6DF00, no clamp needed, greedy 5/6, QEMU 0.19 tok/s, in-between model viable under QEMU, hardware unverified).
 - `gpu_mem=16` and `RAM_END` = 496 MB are untried on hardware. Fallback: `gpu_mem=32`, `GPU_MEM_MB=32`.
 - Real-hardware boot has never been tried. QEMU raspi3b is the only emulator in use.
-- Next step: 4-core engine (see Decisions).
+- Firmware file-size limit for `initramfs` is unknown (files are 221 to 453 MB). If one large file is rejected, split it (packer option, e.g. 128 MB pieces) and list them comma-separated: `initramfs m1.bin,m2.bin,... 0x00800000`. Newer firmware concatenates multiple ramfs files in memory, so the kernel sees one contiguous file and needs no change. This helps only if the limit is per file. Paging from SD at run time is not an option for inference (each token reads the whole model) and needs an SD driver.
+- Serial bridge for hardware bring-up: an ESP32-C6 running a USB-serial to UART forwarding sketch (3.3 V, no level shifting): GND to Pi pin 6, ESP TX to Pi pin 10 (GPIO15 RX), ESP RX to Pi pin 8 (GPIO14 TX), 115200 8N1.
+- Next step: QEMU test-speed rework (docs/testing-notes.md) and the 4-core engine, then the deferred real-model checks in the slow tier.
 
 ## Layout
 - `src/` (also `engine.S`, `fmath.S`, `matvec.S`, `tokenizer.S`, `chat.S`, `model.S`): `boot.S`, `mmu.S`, `vectors.S`, `ternary.S`, `main.S` (self-test)
