@@ -39,3 +39,42 @@ quantize_i2_s; verify against the real file, do not trust this note blindly):
 - Multiplies are not zero everywhere: only the ternary weight x activation products are
   multiply-free. Scales, activation quantisation, norms, RoPE, attention (Q.K and P.V),
   SwiGLU gate product, and an int8 embedding/head need multiplies (A53: smlal, no sdot).
+
+## KV cache: int8, decided with measurements (added after FEAT-003)
+Decision: store K (after RoPE) and V as int8 with one scale per token and per head
+(absmax, round half away from zero). Do not build an fp16 KV cache.
+Proof (host fp32 reference, tools/ref_hf.py ppl --kvq N, committed a61d97c; table and
+logs in docs/model-notes.md and /Volumes/FastDisk/ai/bitnet-baremetal/logs/kvq/):
+- bitnet_b1_58-large, ctx 512, 20 chunks: fp32 KV 13.1670, int8 13.1715 (+0.03%), int4 13.2229 (+0.4%)
+- TriLM 560M, ctx 512, 20 chunks: fp32 KV 20.1369, int8 20.1338 (-0.02%), int4 20.3250 (+0.9%)
+- bitnet_b1_58-large, ctx 2048, 3 chunks: fp32 KV 11.9997, int8 12.0070 (+0.06%)
+Sizes: BitNet large 73.7 KB/token (151 MB at 2048), TriLM 61.4 KB/token (126 MB at 2048);
+fp16 would be 302 MB / 252 MB and does not fit.
+Heap: start it right after the real end of the model (header total size, rounded up to
+2 MB), not at MODEL_BASE + MODEL_MAX. With the 221 MB BitNet file that leaves about
+267 MB of heap (TriLM 241 MB file: about 247 MB), enough for the int8 KV cache at the
+full 2048 context plus scratch. mmu.S must then map the model region read-only only up to
+the real file end (read the header size before the MMU is on) and the rest as RW heap;
+keep make test-faults and make test-model green (update the fault test addresses).
+Not yet verified (FEAT-005 must check): greedy-token agreement with int8 KV, and the effect
+of doing Q.K as an int8 x int8 product (queries stay fp in the host experiment). If int8 Q.K
+or int8 KV changes the greedy tokens on the reference prompts, record it and report.
+Memory traffic note: each generated token reads the whole KV cache (151 MB at full
+context for BitNet), on top of about 220 MB of weights, so a practical default context of
+1024 is reasonable until speed is measured.
+
+## Third check model: TriLM 830M (added after FEAT-003)
+After FEAT-005 (one layer verified), include SpectraSuite/TriLM_830M_Unpacked as a third
+model in the end-to-end work (FEAT-006 and the converge loop), next to bitnet_b1_58-large
+and TriLM 560M. Config (read from HF): Llama, 24 layers, hidden 1536, MLP 4096, 24 heads
+MHA (no GQA), vocab 50304, untied embedding/head, context 2048, rope theta 10000.
+Estimates (not measured): 679M ternary weights = 170 MB packed, embedding + head 155 MB at
+int8 (77 MB at int4), so about 325 MB model file at int8; KV 73.7 KB/token int8 (151 MB at
+2048). That is 476 MB at full context, tight; 1024 context is safer. Per-token read about
+250 MB. Steps: download to /Volumes/FastDisk/ai/bitnet-baremetal/hf/, convert to a ternary
+GGUF the same way as TriLM 560M, capture greedy tokens and perplexity, pack with the
+FEAT-002 packer, check the heap/KV fit under the real memory map, and run it through the
+same engine with no code changes. If the engine needs a code change for 830M, that is a bug
+in the generic design; record it. TriLM 1.1B (hidden 1792, MLP 5120, 28 heads, ~424 MB at
+int8 embedding, ~333 MB at int4) is NOT in scope now; only note whether the packer/engine
+could take an int4 embedding later.
