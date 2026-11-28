@@ -24,6 +24,8 @@ Run: `make run`. GDB: `make debug` (QEMU `-s -S`, then `target remote :1234`).
 
 ## Build hosts
 The project builds on Linux (cloud instance) or on an Apple Silicon Mac.
-- macOS (M2): `brew install qemu llvm lld` and, for gdb, `brew install aarch64-elf-gdb` (use it instead of `gdb-multiarch`; edit `scripts/debug-gdb.sh`) or `brew install --cask gcc-arm-embedded` is NOT suitable (32-bit). For an AArch64 GCC: `brew install aarch64-elf-gcc`. The Makefile prefers `aarch64-none-elf-gcc`, so with Homebrew's `aarch64-elf-*` either use clang (default fallback, needs `llvm`/`lld` on PATH) or pass `CC=aarch64-elf-gcc LD=aarch64-elf-ld OBJCOPY=aarch64-elf-objcopy`.
+- macOS (M2, unverified, not tested on a Mac): `brew install qemu llvm lld`. Clang and `ld.lld` build AArch64 targets, so no GCC is needed. Homebrew's `llvm` and `lld` are keg-only. The Makefile adds `$(brew --prefix llvm)/bin` and `$(brew --prefix lld)/bin` to PATH when `brew` is available. If the build still cannot find them, run `export PATH="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"`. If your llvm bundles `ld.lld` or `llvm-objcopy` elsewhere, check with `which ld.lld llvm-objcopy`.
+- macOS optional GNU toolchain (unverified): an `aarch64-elf` GCC from a tap, for example `brew install --cask gcc-aarch64-embedded`. The cask name may differ. Do not use `gcc-arm-embedded`, which is the 32-bit ARM toolchain. The Makefile looks for `aarch64-none-elf-gcc`, so with `aarch64-elf-*` tools pass `CC=aarch64-elf-gcc LD=aarch64-elf-ld OBJCOPY=aarch64-elf-objcopy`.
+- macOS gdb (unverified): `brew install aarch64-elf-gdb`, used in place of `gdb-multiarch` (edit `scripts/debug-gdb.sh`).
 - QEMU's raspi machines run under TCG emulation on both hosts. Apple's hypervisor acceleration does not apply to them.
 - Linux: `apt install qemu-system-arm gdb-multiarch clang lld llvm`.

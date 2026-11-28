@@ -12,6 +12,11 @@ ifneq ($(shell command -v aarch64-none-elf-gcc 2>/dev/null),)
   LD      := aarch64-none-elf-ld
   OBJCOPY := aarch64-none-elf-objcopy
 else
+  # Homebrew's llvm and lld are keg-only and not on PATH by default. Add them if found.
+  BREW_DIRS := $(foreach f,llvm lld,$(shell brew --prefix $(f) 2>/dev/null))
+  ifneq ($(strip $(BREW_DIRS)),)
+    export PATH := $(subst $(eval) ,:,$(strip $(addsuffix /bin,$(BREW_DIRS)))):$(PATH)
+  endif
   CC      := clang
   CFLAGS  := --target=aarch64-none-elf -mcpu=cortex-a53 -ffreestanding -nostdlib
   LD      := ld.lld
