@@ -27,7 +27,7 @@ Sizes and padding:
 
 ## Memory map, MMU and caches (`src/mmu.S`)
 `mmu_init` builds an identity map before enabling the MMU, D-cache and I-cache (`SCTLR_EL1` M, C, I set, A clear):
-- `0` to `RAM_END` (`0x1C000000`, 448 MB): Normal, write-back cacheable, inner shareable (MAIR index 1). `RAM_END` is a constant in `mmu.S`. The Zero 2 W has 512 MB shared with the GPU, and `gpu_mem` in `boot/config.txt` sets the split, so RAM_END must stay at or below `512 MB - gpu_mem`. Raise or lower it together with `gpu_mem`. The area from `RAM_END` to `0x3F000000` is unmapped and faults.
+- `0` to `RAM_END` (`0x1C000000`, 448 MB): Normal, write-back cacheable, inner shareable (MAIR index 1). `RAM_END` is a constant in `mmu.S`. The Zero 2 W has 512 MB shared with the GPU, and the `gpu_mem` setting sets the split (`boot/config.txt` does not set it yet, so the firmware default applies), so RAM_END must stay at or below `512 MB - gpu_mem`. Raise or lower it together with `gpu_mem`. The area from `RAM_END` to `0x3F000000` is unmapped and faults.
 - `0x3F000000` to `0x40000000` (peripherals) and `0x40000000` (ARM local peripherals, 1 GB block): Device-nGnRnE (MAIR index 0).
 - A 2 MB guard arena (`__guard_start` to `__guard_end`, NOLOAD) is mapped with 4 KB pages and the last page is invalid, so the self-test can place buffers right before it and catch over-reads.
 - `vectors.S` installs `VBAR_EL1`. Any exception prints `EXCEPTION esr= far= elr=` and `SELFTEST FAIL`, then parks.
