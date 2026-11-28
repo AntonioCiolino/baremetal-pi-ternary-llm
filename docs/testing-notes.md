@@ -62,6 +62,7 @@ Coverage table (every check at 40e2e9f, tier now):
 | engine mutations 1, 2, 3 | default |
 | chat tiny-base, tiny-nosubln, tiny-smallctx reset, tiny-odd penalty, NOPEN mutation | default |
 | chat tiny-instruct, tiny-instructsmall reset, NOTMPL mutation, no-model skip | default |
+| chat cap (tiny-instruct, `--maxgen-i 3`), CAPNOSTOP mutation, tie-margin replay selftest | default |
 | tokenizer bitnet_b1_58-large, TriLM_560M, TriLM_830M (39/39), Falcon-E-1B-Instruct (74/74) | slow (`--slow`, also `--tok`) |
 | `--real` greedy on each real model | slow (`--slow`, also `--real`) |
 | `--chat` real turns, sentence-stop mutation (continuation models) | slow (`--slow`, also `--chat`) |
@@ -84,3 +85,9 @@ The default is multi-threaded TCG (one host thread per vCPU), which is where the
 
 ## TODO (deferred by user decision, falcon-e-1b-instruct converge pass)
 Slow real-model checks not rerun in this pass; run them with `make test-llm-real` (the tiered process has landed): TriLM 560M/830M `--real` (expect 5/6 each), bitnet `--real` (6/6) and `--chat`, Falcon `--real` and long `--chat`. Run them after the tiered test process lands.
+
+## Prompt-loop fixes (stage C)
+
+- Instruct cap: when an instruct reply reaches `CHAT_MAXGEN_I` without a stop, `src/chat.S` (label `75:`) now feeds the stop id (`<|im_end|>`, when the model has one) and lists it in `CHAT gen`, so the context ends as after a natural stop; the next turn's template separator supplies the newline. `-DCHAT_CAPNOSTOP` restores the old behaviour (mutation). Test: tiny-instruct with `--maxgen-i 3` (3 turns, each gen = 3 tokens + stop) plus the mutation kernel, which must disagree. Continuation models are unchanged.
+- Near ties on real models: `tools/chat_test.py --tie-margin M` (default 0 = exact, used by every tiny check) replays the kernel's own tokens through `ref_engine`. A kernel token is accepted if it is the reference argmax (after the 1.1 repetition penalty), or if the reference top-2 logit gap is below M and the token is the runner-up; the replay then continues from the kernel's token. Each tolerated divergence prints `NEARTIE turn T step S margin X`. Stop rules (eos, stop id, sentence stop, cap) are re-evaluated on the kernel's tokens; a reply that ends or continues where the rules say otherwise fails unless the same tie rule covers it. `tests/run-llmtests.sh --chat` and the slow tier pass `--tie-margin ${CHAT_TIE_MARGIN:-0.1}` for real models only. `chat_test.py selftest-tie` (host only, in the default tier) checks a synthetic divergence of 0.04: accepted with M=0.1, rejected with M=0.
+- Choice of M = 0.1 logits: tiny models show max |logit error| 2e-6 to 1.5e-5 against `ref_engine` (logits to ~75), and on Falcon the observed kernel-vs-simulation flip had a gap of 0.042 (so the engine deviated by at least 0.021 there); Falcon layer sums agree to 1.9e-3..1.9e-2 in late layers. 0.1 is 2.4x the largest gap seen to flip. A direct per-logit maximum deviation on a real model was not measured in this stage; if the first real run (stage D) shows a flip above 0.1, raise `CHAT_TIE_MARGIN` only with that measurement.

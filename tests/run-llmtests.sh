@@ -122,7 +122,7 @@ real_chat() { # MODEL.bin -> prints PASS/FAIL lines; returns non-zero on failure
         # tokens; the sentence-stop mutation does not apply.
         "$PY" tools/chat_test.py "$MODEL" $CK \
             --turns "What is the capital of France?|What is its population?" \
-            --maxgen-i 24 --timeout ${CHAT_TIMEOUT:-7200} || r=1
+            --maxgen-i 24 --tie-margin ${CHAT_TIE_MARGIN:-0.1} --timeout ${CHAT_TIMEOUT:-7200} || r=1
         return $r
     fi
     # Sentence stop on a real model: " Paris." then the next token starts a new word, so the
@@ -132,7 +132,7 @@ real_chat() { # MODEL.bin -> prints PASS/FAIL lines; returns non-zero on failure
     # first sentence runs past 16 tokens), so it is skipped otherwise.
     "$PY" tools/chat_test.py "$MODEL" $CK \
         --turns "The capital of France is|/clear|The capital of Italy is" \
-        --maxgen 16 --timeout ${CHAT_TIMEOUT:-7200} || r=1
+        --maxgen 16 --tie-margin ${CHAT_TIE_MARGIN:-0.1} --timeout ${CHAT_TIMEOUT:-7200} || r=1
     if "$PY" tools/chat_test.py stop-matters "$MODEL" --turns "The capital of France is" --maxgen 16 >/dev/null; then
         if "$PY" tools/chat_test.py "$MODEL" build/chat-t-nostop/kernel8.img --turns "The capital of France is" \
             --maxgen 16 --timeout ${CHAT_TIMEOUT:-7200} >/dev/null; then
@@ -378,6 +378,14 @@ g_chat_cap() {
         echo "PASS chat cap mutation detected"
     fi
 }
+# Host-only check of the near-tie replay used for real models (chat_test.py --tie-margin).
+g_tie() {
+    if "$PY" tools/chat_test.py selftest-tie >"$T/tie.txt" 2>&1; then
+        echo "PASS chat tie-margin replay selftest"
+    else
+        cat "$T/tie.txt"; fail "chat tie-margin replay selftest"
+    fi
+}
 # Without a model the chat loop must not start: the self-test finishes, then nothing follows.
 g_nomodel() {
     out=$T/chat-nomodel.txt
@@ -397,7 +405,7 @@ g_nomodel() {
         fail "chat without a model"
     fi
 }
-GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-instructsmall chat-notmpl chat-cap nomodel"
+GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-instructsmall chat-notmpl chat-cap tie nomodel"
 pids=""
 for g in $GROUPS_ORDER; do
     case $g in
@@ -417,6 +425,7 @@ for g in $GROUPS_ORDER; do
         chat-instructsmall) f=g_chat_instructsmall ;;
         chat-notmpl) f=g_chat_notmpl ;;
         chat-cap) f=g_chat_cap ;;
+        tie) f=g_tie ;;
         nomodel) f=g_nomodel ;;
     esac
     # shellcheck disable=SC2086

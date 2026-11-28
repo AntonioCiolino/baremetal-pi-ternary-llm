@@ -2,6 +2,10 @@
 """Host-only driver for the chat test (tests/run-llmtests.sh, FEAT-006).
   chat_test.py MODEL.bin KERNEL.img --turns "text1|text2|..." [--maxgen N] [--timeout S]
   chat_test.py is-instruct MODEL.bin               (host only, exit 0 for an instruct model)
+  chat_test.py selftest-tie                       (host only: the --tie-margin replay on a synthetic trace)
+  --tie-margin M  (real models) replay the kernel's tokens: accept a divergence from the reference
+              only when its top-2 logit gap is < M and the kernel token is the runner-up (prints
+              NEARTIE lines); default 0 = exact comparison with the simulation.
   chat_test.py stop-matters MODEL.bin --turns ... --maxgen N   (host only, exit 0 if the
               sentence stop changes the reply, 2 if not)
               [--model-addr 0x00800000] [--expect-reset] [--greedy-ref REF.txt]
@@ -142,6 +146,136 @@ def simulate_instruct(m, bt, turns, maxgen_i, pen=True):
             feed(stop)
         out.append(dict(prompt=ids, gen=gen, reply=reply, pos=len(seq), ctx=ctx))
     return out, resets
+class RealEnv:
+    """Adapter of a packed model file for follow(): ids, template and an incremental session."""
+    def __init__(self, path):
+        buf = open(path, "rb").read()
+        self.m, self.bt = re_.Model(buf), rt.BlobTok(buf)
+        c = self.m.cfg
+        self.ctx, self.eos, self.bos = c["ctx_len"], c["eos"], self.bt.bos
+        self.instruct = bool(c.get("chat_kind"))
+        self.stop = c["stop"] if self.instruct else -1
+        self.tmpl = [x.decode() for x in c["tmpl"]] if self.instruct else ["", "", ""]
+    def encode(self, text): return self.bt.encode(text)
+    def decode(self, t): return decode_tok(self.bt, t)
+    def session(self): return re_.Session(self.m)
+def follow(env, turns, kernel, maxgen, maxgen_i, margin, pen=True, stop=True):
+    """Replay the kernel's own tokens through the reference (src/chat.S reply rules). `kernel` is
+    one dict(gen=[ids]) per turn in `turns` that is not /clear. At
+    each generated step the kernel token must be the reference argmax, or, when the reference
+    top-2 gap is below `margin`, one of the top-2. The reference then continues from the kernel's
+    choice. A kernel reply that ends where the rules would not is accepted under the same tie
+    rule. Returns (exp list as simulate(), resets, neartie lines, errors)."""
+    ctx, eos, stp = env.ctx, env.eos, env.stop
+    prefix, suffix, sep = env.tmpl
+    seq, resets, out, ties, errs = [], 0, [], [], []
+    ss = env.session()
+    x = None
+    def feed(t):
+        nonlocal seq, resets, ss, x
+        if len(seq) >= ctx:
+            seq, ss = [], env.session()
+            resets += 1
+        seq.append(t)
+        x = ss.step(t)
+    cap = maxgen_i if env.instruct else maxgen
+    ti = 0
+    for turn, text in enumerate(turns):
+        if text == "/clear":
+            seq, ss = [], env.session()
+            out.append(dict(clear=True, pos=0, ctx=ctx))
+            continue
+        kg = kernel[ti]["gen"]; ti += 1
+        ids = env.encode((sep if seq else "") + prefix + text + suffix) if env.instruct else env.encode(text)
+        if seq and env.bos >= 0 and ids and ids[0] == env.bos:
+            ids = ids[1:]
+        for t in ids:
+            feed(t)
+        gen, reply, i = [], b"", 0
+        printed, pend = 0, False
+        def ends(t):                        # would token t end the reply (not fed, not in gen)?
+            if t == eos:
+                return True
+            if env.instruct or not stop:
+                return False
+            d = env.decode(t)
+            return bool(d) and ((printed and b"\n" in d) or (pend and d[:1] == b" "))
+        while len(gen) < cap:
+            lg = np.array(ss.logits(x), dtype=np.float32)
+            if pen:
+                penalize(lg, seq)
+            o = np.argsort(-lg, kind="stable")[:2]
+            t1, t2 = int(o[0]), int(o[1])
+            gap = float(lg[t1] - lg[t2])
+            k = kg[i] if i < len(kg) else None
+            if k is None:                   # the kernel ended the reply here
+                if ends(t1):
+                    break
+                if gap < margin and ends(t2):
+                    ties.append(f"NEARTIE turn {turn} step {len(gen)} margin {gap:.4f}")
+                    break
+                errs.append(f"turn {turn} step {len(gen)}: kernel ended the reply, reference continues with {t1} (gap {gap:.4f})")
+                break
+            if k != t1:
+                if gap < margin and k == t2:
+                    ties.append(f"NEARTIE turn {turn} step {len(gen)} margin {gap:.4f}")
+                else:
+                    errs.append(f"turn {turn} step {len(gen)}: kernel token {k}, reference {t1}/{t2} gap {gap:.4f}")
+                    break
+            i += 1
+            gen.append(k)
+            if env.instruct:
+                if k == stp:
+                    feed(k)
+                    break
+                reply += env.decode(k)
+                feed(k)
+                continue
+            if k == eos or ends(k):         # the kernel would not have emitted it
+                errs.append(f"turn {turn} step {len(gen) - 1}: kernel token {k} should end the reply")
+                break
+            d = env.decode(k)
+            reply += d
+            if d:
+                printed += sum(1 for c in d if c > 0x20)
+                pend = d[-1:] in (b".", b"!", b"?")
+            feed(k)
+        else:
+            if env.instruct and stp >= 0 and (not gen or gen[-1] != stp):
+                if i < len(kg) and kg[i] == stp:
+                    i += 1
+                    gen.append(stp)
+                    feed(stp)
+                else:
+                    errs.append(f"turn {turn}: cap reached, the stop id was not fed")
+        if i != len(kg):
+            errs.append(f"turn {turn}: kernel gen has {len(kg)} tokens, replay consumed {i}")
+        out.append(dict(prompt=ids, gen=gen, reply=reply, pos=len(seq), ctx=ctx))
+        if errs:
+            break
+    return out, resets, ties, errs
+def selftest_tie():
+    """Host-only: synthetic 6-token model whose logits depend on the last token. After token 1 the
+    reference prefers 2 over 3 by 0.04; the 'kernel' picks 3. Margin 0.1 accepts, margin 0 rejects."""
+    table = {0: [0, 9, 1, 0, 0, 0], 1: [0, 0, 5.00, 4.96, 0, 0], 2: [0, 0, 0, 0, 9, 0], 3: [0, 0, 0, 0, 9, 0],
+             4: [9, 0, 0, 0, 0, 0]}
+    class S:
+        def step(self, t): return t
+        def logits(self, x): return table[x]
+    class E:
+        ctx, eos, bos, instruct, stop, tmpl = 64, 5, -1, False, -1, ["", "", ""]
+        def encode(self, text): return [0]
+        def decode(self, t): return b"x"
+        def session(self): return S()
+    kern = [dict(gen=[1, 3, 4])]        # reference argmax would be 1, 2, 4
+    res = {}
+    for m in (0.1, 0.0):
+        _, _, ties, errs = follow(E(), ["a"], kern, 3, 3, m)
+        res[m] = (len(ties), len(errs))
+    print("selftest-tie: margin 0.1 ->", res[0.1], "margin 0 ->", res[0.0], "(neartie, errors)")
+    ok = res[0.1] == (1, 0) and res[0.0][1] >= 1
+    print("PASS selftest-tie" if ok else "FAIL selftest-tie")
+    return 0 if ok else 1
 def is_instruct(path):
     return bool(re_.Model(open(path, "rb").read()).cfg.get("chat_kind"))
 def main():
@@ -154,6 +288,7 @@ def main():
     maxgen = opt("--maxgen", 8, int)
     global MAXGEN_I
     MAXGEN_I = opt("--maxgen-i", MAXGEN_I, int)
+    margin = opt("--tie-margin", 0.0, float)   # > 0: replay the kernel's tokens, accept near ties (real models)
     timeout = opt("--timeout", 120, float)
     addr = opt("--model-addr", "0x00800000", str)
     flags = {}
@@ -164,6 +299,8 @@ def main():
     want_reset = flags["--expect-reset"]
     if a[0] == "is-instruct":                   # host only: exit 0 when the model is an instruct model
         return 0 if is_instruct(a[1]) else 1
+    if a[0] == "selftest-tie":
+        return selftest_tie()
     if a[0] == "stop-matters":                  # host only: does the stop rule change the reply?
         e1, _ = simulate(a[1], turns, maxgen)
         e2, _ = simulate(a[1], turns, maxgen, stop=False)
@@ -171,7 +308,10 @@ def main():
         print("stop rule does not change the reply" if same else "stop rule changes the reply")
         return 2 if same else 0
     model, kernel = a[0], a[1]
-    exp, nres = simulate(model, turns, maxgen, pen=not flags["--nopen"], stop=not flags["--nostop"])
+    if margin <= 0:
+        exp, nres = simulate(model, turns, maxgen, pen=not flags["--nopen"], stop=not flags["--nostop"])
+    else:
+        exp = nres = None
     import struct, tempfile                     # CHATCFG1 block: caps read by CHAT_TRACE kernels (src/chat.S)
     cfg = tempfile.NamedTemporaryFile(prefix="chatcfg", suffix=".bin", delete=False)
     cfg.write(b"CHATCFG1" + struct.pack("<II", maxgen, MAXGEN_I)); cfg.close()
@@ -213,6 +353,19 @@ def main():
         p.kill(); p.wait()
         os.unlink(cfg.name)
     txt = got
+    if exp is None:                             # --tie-margin: replay the kernel's tokens
+        kern = [dict(gen=[int(x) for x in g.split()]) for g in re.findall(rb"\r\nCHAT gen:([ 0-9]*)\r\n", txt)]
+        if len(kern) != sum(1 for t in turns if t != "/clear"):
+            bad(f"{len(kern)} gen traces, want {sum(1 for t in turns if t != '/clear')}")
+            return 1
+        exp, nres, ties, errs = follow(RealEnv(model), turns, kern, maxgen, MAXGEN_I, margin,
+                                       pen=not flags["--nopen"], stop=not flags["--nostop"])
+        for t in ties:
+            print(t)
+        for e in errs:
+            bad(e)
+        if errs:
+            return 1
     if not re.search(rb"\r\nctx=0/%d\r\n" % exp[0]["ctx"], txt):
         bad(f"no initial ctx=0/{exp[0]['ctx']}")
     parts = txt.split(b"\r\n> ")[1:]            # one chunk per turn (echo, reply, trace, ctx)
