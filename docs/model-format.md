@@ -1,0 +1,112 @@
+# Model file format v2
+
+One file, little endian, produced on the host by `tools/pack_model.py` (real models) or
+`tools/gen_tiny_model.py` (tests). The Pi code (`src/model.S`) reads every dimension from it
+at runtime; no model dimension is an assembly constant. Constants and offsets are named in
+`src/model.inc`; the Python mirror is `tools/modelfile.py`.
+
+Layout: header (256 bytes) | tensor table (`n_tensors` x 64 bytes) | tensor data, row scales,
+tokenizer blob, RoPE table. Every block starts 64-byte aligned and is zero padded to a
+multiple of 64 bytes. The total file size is a multiple of 64.
+
+## Header
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u64 | magic `"TERNLLM\0"` |
+| 8 | u32 | version = 2 |
+| 12 | u32 | header size = 256 |
+| 16 | u64 | total file size |
+| 24 | u32 | n_layers |
+| 28 | u32 | hidden |
+| 32 | u32 | ffn (intermediate size) |
+| 36 | u32 | n_heads |
+| 40 | u32 | n_kv_heads (n_heads % n_kv_heads == 0; GQA when smaller) |
+| 44 | u32 | head_dim (even; need not equal hidden / n_heads) |
+| 48 | u32 | vocab |
+| 52 | u32 | ctx_len |
+| 56 | f32 | rope_theta |
+| 60 | f32 | norm_eps |
+| 64 | u32 | flags: bit0 tied embeddings (head = embedding), bit1 sub-LN norms present, bit2 gated MLP |
+| 68 | u32 | act_bits: 8 = int8 per-token absmax activations before every ternary matmul, 0 = float activations |
+| 72 | u32 | activation kind: 0 = SiLU (gate*up when gated) |
+| 76 | u32 | tokenizer kind: 0 = SentencePiece (Llama), 1 = byte-level BPE |
+| 80 | u32 | n_tensors |
+| 84 | i32 | bos id (-1 = none, do not prepend) |
+| 88 | i32 | eos id |
+| 92 | i32 | unk id |
+| 96 | u32 | reserved |
+| 104 | u64 | tensor table offset (64-aligned) |
+| 112 | u64 | tokenizer blob offset (0 = none) |
+| 120 | u64 | tokenizer blob size |
+| 128 | u64 | RoPE table offset (0 = none, engine computes it) |
+| 136 | u64 | RoPE table size |
+| 144..255 | | reserved, zero |
+
+## Tensor table entry (64 bytes)
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u32 | id = (layer << 8) \| role. Layer 0xFFFF for global tensors |
+| 4 | u32 | type (below) |
+| 8 | u32 | rows (output features) |
+| 12 | u32 | cols (input features) |
+| 16 | u64 | data offset (64-aligned) |
+| 24 | u64 | data size in bytes, including padding (multiple of 64) |
+| 32 | f32 | per-tensor scale (ternary: the weight magnitude s; 0 otherwise) |
+| 36 | u32 | row stride in bytes |
+| 40 | u64 | offset of per-row f32 scales (0 = none); rows x 4 bytes |
+| 48..63 | | reserved |
+
+Types: **0 TERN2** 2-bit ternary, codes 00=0, 01=+1, 11=-1 (10 reserved, reads as 0 in the
+kernel, never written). 64 weights per 16 bytes, laid out as in `src/ternary.S`: weight i of
+16-weight block k (k = 0..3) of a group is in bits [2k+1:2k] of byte i. Each row has
+`ceil(cols/64)` groups, zero padded, and the row stride is that size rounded up to 64 bytes.
+The kernel is called per row with `nblocks = cols/16`. Effective weight = code x per-tensor scale.
+**1 INT8** signed bytes, row stride = cols rounded up to 64, effective value = q x per-row scale
+(row scale array at the row-scale offset). **2 F32** a vector (rows 1, cols n). **3 F16** reserved
+for later, accepted by the validator, unused by the packer.
+
+Roles: 0 token embedding, 1 output head (absent when tied), 2 final norm, 3 attention
+norm, 4 q, 5 k, 6 v, 7 o, 8 FFN norm, 9 gate (absent when not gated), 10 up, 11 down,
+12 attention sub-norm (before o), 13 FFN sub-norm (before down; absent without flag bit1).
+Embedding and head are INT8 with row scales (`max|row|/127`). Norms are F32. q/k/v/o/gate/up/down
+are TERN2. Shapes: q is (n_heads*head_dim, hidden), k and v (n_kv_heads*head_dim, hidden),
+o (hidden, n_heads*head_dim), gate and up (ffn, hidden), down (hidden, ffn), embedding (vocab, hidden).
+The packer writes global tensors first, then layers in order; the engine finds tensors with
+`model_find_tensor(id)` (linear search) or by walking the table, and should cache the pointers.
+
+## RoPE table
+f32 cos block then sin block, each `[ctx_len][head_dim/2]` row-major, angle = pos * theta^(-2i/head_dim),
+NEOX pairing (element i with i + head_dim/2). Optional.
+
+## Tokenizer blob
+u32 n_tokens, u32 n_merges, then six u32 offsets from the blob start: token offsets
+(u32[n_tokens+1], into the string pool), token strings, scores (f32[n_tokens]), types
+(u8[n_tokens], llama.cpp token_type), merge offsets (u32[n_merges+1]), merge strings (`"left right"`).
+Each part is 4-byte aligned. Strings are the GGUF strings (UTF-8; SentencePiece pieces use U+2581,
+the BPE vocab uses the GPT-2 byte-to-unicode mapping). FEAT-005 may extend this; the blob is
+opaque to `model.S`.
+
+## Validation (`model_check`, run by `model_locate` and `model_load`)
+Magic, version 2, header size 256, total size >= 256, multiple of 64 and not above the window;
+layers, hidden, ffn, vocab, ctx, n_heads, n_kv_heads, head_dim, n_tensors nonzero; n_heads %
+n_kv_heads == 0; head_dim even; table 64-aligned and inside the file; for every tensor: type <= 3,
+rows and cols nonzero, offset 64-aligned, offset + size inside the file, row scales inside; tokenizer
+and RoPE blobs inside. `model_load` also needs the embedding and final norm, and the head when untied.
+`model_state` (.bss) then holds the parsed fields (S_* offsets), table/tokenizer/RoPE pointers,
+embedding/head/final-norm entry pointers, and reserved KV (S_KV = heap base), position and sampler
+fields that `model_unload` zeroes. KV and scratch sizes are computed by the engine from these fields.
+
+## Expressing another model
+Set the header fields and emit the tensors; nothing else changes. Examples: bitnet_b1_58-large is
+24 layers, hidden 1536, ffn 4096, 16/16 heads, head_dim 96, vocab 32002, tied, sub-LN, gated, act_bits 8,
+tokenizer 0. TriLM_560M is 24 layers, hidden 1280, ffn 3072, 20/20 heads, head_dim 64, vocab 50304,
+untied, no sub-LN, gated, act_bits 0, tokenizer 1, bos -1.
+
+## Switching models
+Supported: reboot with a different `model.bin` on the SD card. Design note only (not implemented):
+load several small models at boot at different offsets and switch by calling `model_unload`, then
+`model_load(new_base)`; `model_load` clears KV, position and sampler state.
+
+## Scale conventions
+Per-tensor ternary scale is the value the host quantiser used: bitnet_b1_58-large `mean|W|` (checked
+equal to the GGUF I2_S scale to float32 rounding), TriLM `max|W|` (weights are exactly {-s, 0, +s}).
