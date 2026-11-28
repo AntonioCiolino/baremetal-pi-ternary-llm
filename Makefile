@@ -37,6 +37,9 @@ $(BUILD)/kernel8.img: $(BUILD)/kernel8.elf
 $(BUILD):
 	mkdir -p $@
 
+test: all
+	tests/run-selftest.sh
+
 run: all
 	scripts/run-qemu.sh
 
@@ -46,4 +49,4 @@ debug: all
 clean:
 	rm -f $(BUILD)/*.o $(BUILD)/*.elf $(BUILD)/*.img $(BUILD)/*.map
 
-.PHONY: all run debug clean
+.PHONY: all run debug test clean
