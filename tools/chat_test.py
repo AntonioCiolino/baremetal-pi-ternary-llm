@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Host-only driver for the chat test (tests/run-llmtests.sh, FEAT-006).
   chat_test.py MODEL.bin KERNEL.img --turns "text1|text2|..." [--maxgen N] [--timeout S]
+  chat_test.py stop-matters MODEL.bin --turns ... --maxgen N   (host only, exit 0 if the
+              sentence stop changes the reply, 2 if not)
               [--model-addr 0x00800000] [--expect-reset] [--greedy-ref REF.txt]
 Runs the kernel (built with -DCHAT_TRACE -DCHAT_MAXGEN=N) under QEMU raspi3b with the model at
 the load address and the UART on pipes. Waits for the "> " prompt, types one line per turn,
@@ -102,6 +104,12 @@ def main():
         if flags[f]:
             a.remove(f)
     want_reset = flags["--expect-reset"]
+    if a[0] == "stop-matters":                  # host only: does the stop rule change the reply?
+        e1, _ = simulate(a[1], turns, maxgen)
+        e2, _ = simulate(a[1], turns, maxgen, stop=False)
+        same = [e.get("gen") for e in e1] == [e.get("gen") for e in e2]
+        print("stop rule does not change the reply" if same else "stop rule changes the reply")
+        return 2 if same else 0
     model, kernel = a[0], a[1]
     exp, nres = simulate(model, turns, maxgen, pen=not flags["--nopen"], stop=not flags["--nostop"])
     p = subprocess.Popen(["qemu-system-aarch64", "-M", "raspi3b", "-kernel", kernel, "-device",

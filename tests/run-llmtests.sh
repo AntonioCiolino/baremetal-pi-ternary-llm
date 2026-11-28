@@ -86,17 +86,23 @@ if [ "$1" = "--chat" ]; then
     if [ ! -f "$MODEL" ]; then echo "SKIP: $MODEL not found"; exit 0; fi
     # Sentence stop on a real model: " Paris." then the next token starts a new word, so the
     # reply ends after 2 tokens of the 16 allowed; then /clear and a second question. A kernel
-    # built with -DCHAT_NOSTOP must disagree with the simulation (mutation check).
+    # built with -DCHAT_NOSTOP must disagree with the simulation (mutation check). The check
+    # only means something when the stop rule changes this model's reply (on TriLM 830M the
+    # first sentence runs past 16 tokens), so it is skipped otherwise.
     chat_build 16
     "$PY" tools/chat_test.py "$MODEL" build/chat16/kernel8.img \
         --turns "The capital of France is|/clear|The capital of Italy is" \
         --maxgen 16 --timeout ${CHAT_TIMEOUT:-7200} || rc=1
-    chat_build 16 -DCHAT_NOSTOP -nostop
-    if "$PY" tools/chat_test.py "$MODEL" build/chat16-nostop/kernel8.img --turns "The capital of France is" \
-        --maxgen 16 --timeout ${CHAT_TIMEOUT:-7200} >/dev/null; then
-        echo "FAIL: CHAT_NOSTOP kernel matched the sentence-stop simulation" >&2; rc=1
+    if "$PY" tools/chat_test.py stop-matters "$MODEL" --turns "The capital of France is" --maxgen 16 >/dev/null; then
+        chat_build 16 -DCHAT_NOSTOP -nostop
+        if "$PY" tools/chat_test.py "$MODEL" build/chat16-nostop/kernel8.img --turns "The capital of France is" \
+            --maxgen 16 --timeout ${CHAT_TIMEOUT:-7200} >/dev/null; then
+            echo "FAIL: CHAT_NOSTOP kernel matched the sentence-stop simulation" >&2; rc=1
+        else
+            echo "PASS chat sentence-stop mutation detected"
+        fi
     else
-        echo "PASS chat sentence-stop mutation detected"
+        echo "SKIP chat sentence-stop mutation: the stop rule does not change this model's reply"
     fi
     exit $rc
 fi
