@@ -31,6 +31,7 @@
 // It ends when the argmax equals the eos id (neither printed nor fed) or the stop id H_STOP
 // (<|im_end|>: not printed, but fed, so the context ends with it as in the chat template; the
 // separator of the next turn supplies the '\n'), or after CHAT_MAXGEN_I (default 256) tokens.
+// When the cap is reached instead, the stop id is fed and listed too (-DCHAT_CAPNOSTOP: not).
 // "CHAT gen:" lists the generated ids including that stop id. A context-full reset in the
 // middle of an instruct turn drops everything before it, including the BOS and the first
 // '<|im_start|>' of an earlier turn; the turn continues at position 0.
@@ -421,7 +422,7 @@ chat_main:
 #else
     cmp     x25, #CHAT_MAXGEN_I
 #endif
-    b.hs    20b
+    b.hs    75f
 #ifndef CHAT_NOPEN
     bl      chat_penalize
 #endif
@@ -459,6 +460,22 @@ chat_main:
     bl      chat_feed
     cbnz    x0, 71b
     b       80b
+    // cap reached without a stop: feed the stop id (when the model has one) so the context ends
+    // as after a natural stop; the next turn's separator supplies the '\n'. -DCHAT_CAPNOSTOP
+    // (mutation test) keeps the old behaviour.
+75:
+#ifndef CHAT_CAPNOSTOP
+    ldr     x1, =chat_stop
+    ldrsw   x2, [x1]
+    tbnz    x2, #63, 20b            // no stop id
+    mov     w24, w2
+    str     w24, [x28, x25, lsl #2]
+    add     x25, x25, #1
+    mov     w0, w24
+    bl      chat_feed
+    cbz     x0, 80b
+#endif
+    b       20b
 90: adr     x0, m_loadfail
     bl      uart_puts
     b       99f

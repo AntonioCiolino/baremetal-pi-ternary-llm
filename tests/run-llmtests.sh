@@ -213,7 +213,8 @@ build_all "build/llm|-DLLM_JOB" "build/llm-1c|-DLLM_JOB -DSINGLE_CORE" \
     "build/llm-mut1|-DLLM_JOB -DENGINE_MUTATE=1" "build/llm-mut2|-DLLM_JOB -DENGINE_MUTATE=2" \
     "build/llm-mut3|-DLLM_JOB -DENGINE_MUTATE=3" \
     "build/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "build/chat-t-nopen|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOPEN" \
-    "build/chat-t-notmpl|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOTMPL" "build/chat-full|-DCHAT_TRACE"
+    "build/chat-t-notmpl|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOTMPL" "build/chat-full|-DCHAT_TRACE" \
+    "build/chat-t-capnostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_CAPNOSTOP"
 "$PY" tools/gen_tiny_model.py --all "$T" || fail "gen_tiny_model.py"
 TOK=1,17,42,99,250,3,7
 NG=8
@@ -363,6 +364,20 @@ g_chat_notmpl() {
         echo "PASS chat template mutation detected"
     fi
 }
+# Cap handling: with --maxgen-i 3 the turns hit the cap, the stop id is fed anyway, and the next
+# turn must match the simulation; the -DCHAT_CAPNOSTOP kernel (old behaviour) must not.
+g_chat_cap() {
+    if ct chat-cap.txt tiny-instruct "the world|in a|hello in" $CK --maxgen 8 --maxgen-i 3; then
+        echo "PASS chat cap"
+    else
+        cat "$T/chat-cap.txt"; fail "chat cap"
+    fi
+    if ct chat-cap-mut.txt tiny-instruct "the world|in a|hello in" build/chat-t-capnostop/kernel8.img --maxgen 8 --maxgen-i 3; then
+        fail "CHAT_CAPNOSTOP kernel matched the simulation (cap not tested)"
+    else
+        echo "PASS chat cap mutation detected"
+    fi
+}
 # Without a model the chat loop must not start: the self-test finishes, then nothing follows.
 g_nomodel() {
     out=$T/chat-nomodel.txt
@@ -382,7 +397,7 @@ g_nomodel() {
         fail "chat without a model"
     fi
 }
-GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-instructsmall chat-notmpl nomodel"
+GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-instructsmall chat-notmpl chat-cap nomodel"
 pids=""
 for g in $GROUPS_ORDER; do
     case $g in
@@ -401,6 +416,7 @@ for g in $GROUPS_ORDER; do
         chat-instruct) f=g_chat_instruct ;;
         chat-instructsmall) f=g_chat_instructsmall ;;
         chat-notmpl) f=g_chat_notmpl ;;
+        chat-cap) f=g_chat_cap ;;
         nomodel) f=g_nomodel ;;
     esac
     # shellcheck disable=SC2086

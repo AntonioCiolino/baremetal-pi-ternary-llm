@@ -137,6 +137,9 @@ def simulate_instruct(m, bt, turns, maxgen_i, pen=True):
                 break
             reply += decode_tok(bt, t)
             feed(t)
+        if len(gen) == maxgen_i and (not gen or gen[-1] != stop) and stop >= 0:
+            gen.append(stop)                    # cap reached: the stop id is fed too (src/chat.S 75:)
+            feed(stop)
         out.append(dict(prompt=ids, gen=gen, reply=reply, pos=len(seq), ctx=ctx))
     return out, resets
 def is_instruct(path):
