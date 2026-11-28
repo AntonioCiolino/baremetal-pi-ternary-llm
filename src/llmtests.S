@@ -47,6 +47,8 @@ llm_tests:
     add     x21, x21, x0
     bl      t_int4
     add     x21, x21, x0
+    bl      t_smp
+    add     x21, x21, x0
     mov     x0, x21
     ldr     x21, [sp, #32]
     ldp     x19, x20, [sp, #16]
@@ -737,6 +739,102 @@ llt_fcmp:
     b       1b
 8:  mov     x0, #0
     ret
+// t_smp: smp_run over a 1000-float add (out = a + b, split by smp_range) must equal the
+// serial sum bit for bit, and every share's smp_rows counter must grow. Four cores in the
+// default build; -DSINGLE_CORE runs the same four shares on core 0.
+.equ SMP_N, 1000
+t_smp:
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    ldr     x19, =smp_a
+    ldr     x20, =smp_b
+    mov     x2, #0
+1:  scvtf   s0, w2
+    fmov    s1, #0.375
+    fmul    s1, s0, s1
+    fmov    s2, #-1.25
+    fadd    s2, s0, s2
+    str     s1, [x19, x2, lsl #2]
+    fmul    s2, s2, s2
+    str     s2, [x20, x2, lsl #2]
+    add     x2, x2, #1
+    cmp     x2, #SMP_N
+    b.lo    1b
+    ldr     x21, =smp_rows
+    ldr     x22, =smp_before
+    mov     x2, #0
+2:  lsl     x4, x2, #6
+    ldr     x3, [x21, x4]
+    str     x3, [x22, x2, lsl #3]
+    add     x2, x2, #1
+    cmp     x2, #4
+    b.lo    2b
+    adr     x0, smp_add_job
+    mov     x1, x19
+    mov     x2, x20
+    ldr     x3, =smp_out
+    mov     x4, #SMP_N
+    bl      smp_run
+    ldr     x3, =smp_out
+    mov     x0, #0                  // bad = 0
+    mov     x2, #0
+3:  ldr     s1, [x19, x2, lsl #2]
+    ldr     s2, [x20, x2, lsl #2]
+    fadd    s1, s1, s2
+    fmov    w4, s1
+    ldr     w5, [x3, x2, lsl #2]
+    cmp     w4, w5
+    b.eq    4f
+    ldr     x6, =llt_bad
+    stp     w5, w4, [x6]
+    add     x0, x2, #1
+    b       6f
+4:  add     x2, x2, #1
+    cmp     x2, #SMP_N
+    b.lo    3b
+    mov     x2, #0
+5:  lsl     x4, x2, #6
+    ldr     x3, [x21, x4]
+    ldr     x4, [x22, x2, lsl #3]
+    cmp     x3, x4
+    b.hi    7f
+    ldr     x6, =llt_bad            // counter of share x2 did not grow
+    stp     w3, w4, [x6]
+    add     x0, x2, #(SMP_N + 1)
+    b       6f
+7:  add     x2, x2, #1
+    cmp     x2, #4
+    b.lo    5b
+6:  adr     x1, n_smp
+    bl      llt_result
+    ldp     x21, x22, [sp, #32]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #48
+    ret
+// smp_add_job(x0 = core, x1 = a, x2 = b, x3 = out, x4 = n): out[i] = a[i] + b[i] on this share.
+smp_add_job:
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    mov     x19, x1
+    mov     x20, x2
+    mov     x21, x3
+    mov     x1, x0
+    mov     x0, x4
+    bl      smp_range
+1:  cmp     x0, x1
+    b.hs    2f
+    ldr     s0, [x19, x0, lsl #2]
+    ldr     s1, [x20, x0, lsl #2]
+    fadd    s0, s0, s1
+    str     s0, [x21, x0, lsl #2]
+    add     x0, x0, #1
+    b       1b
+2:  ldp     x21, x22, [sp, #32]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #48
+    ret
 // llt_result(x0 = bad (0 = ok, else index + 1), x1 = name) -> x0 = 1 on failure.
 llt_result:
     stp     x29, x30, [sp, #-32]!
@@ -1048,6 +1146,7 @@ n_vec_mul:   .asciz "vec_mul_7"
 n_vec_add:   .asciz "vec_add_7"
 n_vec_scale: .asciz "vec_scale_7"
 n_dot_f32:   .asciz "dot_f32_13"
+n_smp:       .asciz "smp_run_add_1000_four_shares"
 n_argmax_tie: .asciz "argmax_first_of_tie"
 n_argmax_neg: .asciz "argmax_all_negative"
 n_argmax_1:  .asciz "argmax_n1"
@@ -1118,6 +1217,11 @@ mv_want: .skip 64
 llt_tmp: .skip 256
 llt_bad: .skip 16
 llt_rng: .skip 8
+.balign 64
+smp_a:   .skip 4000
+smp_b:   .skip 4000
+smp_out: .skip 4000
+smp_before: .skip 32
 i4_row:  .skip 128
 i4_act:  .skip 528
 i4_out:  .skip 528

@@ -418,6 +418,9 @@ engine_init:
     ALLOC   E_XQ
     ldr     x0, [x20, #E_HCTX]
     lsl     x0, x0, #2
+    add     x0, x0, #63
+    and     x0, x0, #-64
+    lsl     x0, x0, #2              // attention scores: one ctx-float buffer per core
     ALLOC   E_SC
     ldr     x0, [x20, #E_V]
     lsl     x0, x0, #2
@@ -511,21 +514,27 @@ prep_act:
     ret
 // bitlin(x0 = ternary tensor entry, x1 = float out): out = W . act (from prep_act) * scale.
 bitlin:
-    ldr     w3, [x0, #T_ROWS]
-    ldr     w4, [x0, #T_COLS]
-    lsr     x4, x4, #4
-    ldr     s0, [x0, #T_SCALE]
-    mov     x2, x1
-    ldr     x5, [x0, #T_OFF]
-    ldr     x6, [x19, #E_MBASE]
-    add     x0, x5, x6
-    ldr     x6, [x19, #E_ACTB]
-    cbz     x6, 1f
-    ldr     x1, [x19, #E_XQ]
-    ldr     s1, [x19, #E_ASC]
-    b       ternary_matvec
-1:  ldr     x1, [x19, #E_AIN]
-    b       ternary_matvec_f32
+    stp     x29, x30, [sp, #-16]!
+    ldr     w4, [x0, #T_ROWS]
+    ldr     w5, [x0, #T_COLS]
+    lsr     x5, x5, #4
+    ldr     w6, [x0, #T_SCALE]      // f32 weight scale (bits)
+    mov     x3, x1
+    ldr     x7, [x0, #T_OFF]
+    ldr     x8, [x19, #E_MBASE]
+    add     x1, x7, x8
+    ldr     x9, [x19, #E_ACTB]
+    cbz     x9, 1f
+    ldr     x2, [x19, #E_XQ]
+    ldr     w9, [x19, #E_ASC]
+    orr     x6, x6, x9, lsl #32
+    adr     x0, tmv_job
+    b       2f
+1:  ldr     x2, [x19, #E_AIN]
+    adr     x0, tmvf_job
+2:  bl      smp_run
+    ldp     x29, x30, [sp], #16
+    ret
 // zero_f32(x0 = ptr, x1 = n floats)
 zero_f32:
     cbz     x1, 2f
@@ -729,83 +738,10 @@ engine_forward:
     ldr     x1, [x19, #E_VQ]
     ldr     x2, [x19, #E_VS]
     bl      kv_store
-    mov     x23, #0                 // head
-30: ldr     x0, [x19, #E_GRP]
-    udiv    x24, x23, x0            // kv head
-    ldr     x0, [x19, #E_CTX]
-    mul     x1, x21, x0             // layer * ctx
-    ldr     x2, [x19, #E_KVD]
-    ldr     x3, [x19, #E_KQ]
-    madd    x26, x1, x2, x3
-    ldr     x2, [x19, #E_NKV]
-    lsl     x2, x2, #2
-    ldr     x3, [x19, #E_KS]
-    madd    x27, x1, x2, x3
-    ldr     x0, [x19, #E_HD]
-    lsl     x0, x0, #2
-    ldr     x1, [x19, #E_Q]
-    madd    x28, x23, x0, x1        // q of this head
-    mov     x25, #0                 // t
-31: ldr     x2, [x19, #E_KVD]
-    ldr     x3, [x19, #E_HD]
-    mul     x4, x24, x3
-    madd    x1, x25, x2, x26
-    add     x1, x1, x4
-    mov     x0, x28
-    mov     x2, x3
-    bl      dot_f32_i8
-    ldr     x2, [x19, #E_NKV]
-    madd    x3, x25, x2, x24
-    ldr     s1, [x27, x3, lsl #2]
-    fdiv    s0, s0, s1
-    ldr     s1, [x19, #E_SQRTHD]
-    fdiv    s0, s0, s1
-    ldr     x0, [x19, #E_SC]
-    str     s0, [x0, x25, lsl #2]
-    add     x25, x25, #1
-    cmp     x25, x20
-    b.ls    31b
-    ldr     x0, [x19, #E_SC]
-    add     x1, x20, #1
-    bl      softmax
-    ldr     x0, [x19, #E_CTX]
-    mul     x1, x21, x0
-    ldr     x2, [x19, #E_KVD]
-    ldr     x3, [x19, #E_VQ]
-    madd    x26, x1, x2, x3
-    ldr     x2, [x19, #E_NKV]
-    lsl     x2, x2, #2
-    ldr     x3, [x19, #E_VS]
-    madd    x27, x1, x2, x3
-    ldr     x0, [x19, #E_HD]
-    lsl     x0, x0, #2
-    ldr     x1, [x19, #E_ATT]
-    madd    x28, x23, x0, x1        // output of this head
-    mov     x0, x28
-    ldr     x1, [x19, #E_HD]
-    bl      zero_f32
-    mov     x25, #0
-32: ldr     x0, [x19, #E_SC]
-    ldr     s0, [x0, x25, lsl #2]
-    ldr     x2, [x19, #E_NKV]
-    madd    x3, x25, x2, x24
-    ldr     s1, [x27, x3, lsl #2]
-    fdiv    s0, s0, s1              // p_t / v_scale
-    ldr     x2, [x19, #E_KVD]
-    ldr     x3, [x19, #E_HD]
-    mul     x4, x24, x3
-    madd    x1, x25, x2, x26
-    add     x1, x1, x4
-    mov     x0, x28
-    mov     x2, x3
-    bl      axpy_i8
-    add     x25, x25, #1
-    cmp     x25, x20
-    b.ls    32b
-    add     x23, x23, #1
-    ldr     x0, [x19, #E_NH]
-    cmp     x23, x0
-    b.lo    30b
+    adr     x0, attn_job
+    mov     x1, x21
+    mov     x2, x20
+    bl      smp_run
     ldr     x0, [x19, #E_FLAGS]
     tbz     x0, #1, 33f             // sub-LN before o
     ldr     x0, [x19, #E_ATT]
@@ -895,14 +831,157 @@ engine_forward:
     ldr     x2, [x19, #E_XB]
     ldr     x3, [x19, #E_H]
     bl      norm
+    adr     x0, head_job
+    bl      smp_run
+
+    ldr     x0, =model_state
+    add     x1, x20, #1
+    str     x1, [x0, #S_POS]
+    ldr     x0, [x19, #E_LOG]
+    b       99f
+90: mov     x0, #0
+99: ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x25, x26, [sp, #64]
+    ldp     x27, x28, [sp, #80]
+    ldp     x29, x30, [sp], #96
+    ret
+// attn_job(x0 = core, x1 = layer, x2 = pos): attention for this core's contiguous range of
+// heads. Each head reads the shared K/V cache and q, writes only its own slice of E_ATT and
+// uses this core's score buffer (E_SC + core * stride, stride = ctx floats rounded to 64 B).
+attn_job:
+    stp     x29, x30, [sp, #-112]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    stp     x27, x28, [sp, #80]
+    ldr     x19, =engine_state
+    mov     x21, x1                 // layer
+    mov     x20, x2                 // pos
+    mov     x24, x0                 // core
+    ldr     x0, [x19, #E_NH]
+    mov     x1, x24
+    bl      smp_range
+    mov     x23, x0                 // first head
+    str     x1, [sp, #96]           // end head
+    ldr     x2, [x19, #E_HCTX]
+    lsl     x2, x2, #2
+    add     x2, x2, #63
+    and     x2, x2, #-64
+    ldr     x3, [x19, #E_SC]
+    madd    x22, x24, x2, x3        // this core's score buffer
+    cmp     x23, x1
+    b.hs    34f
+30: ldr     x0, [x19, #E_GRP]
+    udiv    x24, x23, x0            // kv head
+    ldr     x0, [x19, #E_CTX]
+    mul     x1, x21, x0             // layer * ctx
+    ldr     x2, [x19, #E_KVD]
+    ldr     x3, [x19, #E_KQ]
+    madd    x26, x1, x2, x3
+    ldr     x2, [x19, #E_NKV]
+    lsl     x2, x2, #2
+    ldr     x3, [x19, #E_KS]
+    madd    x27, x1, x2, x3
+    ldr     x0, [x19, #E_HD]
+    lsl     x0, x0, #2
+    ldr     x1, [x19, #E_Q]
+    madd    x28, x23, x0, x1        // q of this head
+    mov     x25, #0                 // t
+31: ldr     x2, [x19, #E_KVD]
+    ldr     x3, [x19, #E_HD]
+    mul     x4, x24, x3
+    madd    x1, x25, x2, x26
+    add     x1, x1, x4
+    mov     x0, x28
+    mov     x2, x3
+    bl      dot_f32_i8
+    ldr     x2, [x19, #E_NKV]
+    madd    x3, x25, x2, x24
+    ldr     s1, [x27, x3, lsl #2]
+    fdiv    s0, s0, s1
+    ldr     s1, [x19, #E_SQRTHD]
+    fdiv    s0, s0, s1
+    mov     x0, x22
+    str     s0, [x0, x25, lsl #2]
+    add     x25, x25, #1
+    cmp     x25, x20
+    b.ls    31b
+    mov     x0, x22
+    add     x1, x20, #1
+    bl      softmax
+    ldr     x0, [x19, #E_CTX]
+    mul     x1, x21, x0
+    ldr     x2, [x19, #E_KVD]
+    ldr     x3, [x19, #E_VQ]
+    madd    x26, x1, x2, x3
+    ldr     x2, [x19, #E_NKV]
+    lsl     x2, x2, #2
+    ldr     x3, [x19, #E_VS]
+    madd    x27, x1, x2, x3
+    ldr     x0, [x19, #E_HD]
+    lsl     x0, x0, #2
+    ldr     x1, [x19, #E_ATT]
+    madd    x28, x23, x0, x1        // output of this head
+    mov     x0, x28
+    ldr     x1, [x19, #E_HD]
+    bl      zero_f32
+    mov     x25, #0
+32: mov     x0, x22
+    ldr     s0, [x0, x25, lsl #2]
+    ldr     x2, [x19, #E_NKV]
+    madd    x3, x25, x2, x24
+    ldr     s1, [x27, x3, lsl #2]
+    fdiv    s0, s0, s1              // p_t / v_scale
+    ldr     x2, [x19, #E_KVD]
+    ldr     x3, [x19, #E_HD]
+    mul     x4, x24, x3
+    madd    x1, x25, x2, x26
+    add     x1, x1, x4
+    mov     x0, x28
+    mov     x2, x3
+    bl      axpy_i8
+    add     x25, x25, #1
+    cmp     x25, x20
+    b.ls    32b
+    add     x23, x23, #1
+    ldr     x0, [sp, #96]
+    cmp     x23, x0
+    b.lo    30b
+34: ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x25, x26, [sp, #64]
+    ldp     x27, x28, [sp, #80]
+    ldp     x29, x30, [sp], #112
+    ret
+// head_job(x0 = core): logits for this core's range of vocabulary rows (INT8 or INT4 head)
+// from the final-normed x in E_XB. Writes only its slice of E_LOG.
+head_job:
+    stp     x29, x30, [sp, #-96]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    stp     x27, x28, [sp, #80]
+    ldr     x19, =engine_state
+    mov     x1, x0
+    ldr     x0, [x19, #E_V]
+    bl      smp_range
+    mov     x23, x0                 // row
+    mov     x20, x1                 // end row
+    cmp     x23, x20
+    b.hs    59f
     ldr     x9, [x19, #E_HEAD]
-    TDATA   x25, x9, x10            // row pointer
+    TDATA   x25, x9, x10
     ldr     w26, [x9, #T_STRIDE]
+    madd    x25, x23, x26, x25      // row pointer of the first row
     ldr     x27, [x9, #T_RSCALE]
     ldr     x0, [x19, #E_MBASE]
     add     x27, x27, x0            // row scales
     ldr     x28, [x19, #E_LOG]
-    mov     x23, #0
     ldr     x0, [x19, #E_HEAD4]
     cbnz    x0, 55f
 50: ldr     x0, [x19, #E_XB]
@@ -914,16 +993,16 @@ engine_forward:
     str     s0, [x28, x23, lsl #2]
     add     x25, x25, x26
     add     x23, x23, #1
-    ldr     x0, [x19, #E_V]
-    cmp     x23, x0
+    cmp     x23, x20
     b.lo    50b
-    b       57f
+    b       59f
 55: ldr     w24, [x9, #T_GROUP]     // INT4 head: scales of row r start at r * ceil(H/group)
     ldr     x2, [x19, #E_H]
     add     x22, x2, x24
     sub     x22, x22, #1
     udiv    x22, x22, x24
     lsl     x22, x22, #2            // scale bytes per row
+    madd    x27, x23, x22, x27
 56: ldr     x0, [x19, #E_XB]
     mov     x1, x25
     ldr     x2, [x19, #E_H]
@@ -934,17 +1013,9 @@ engine_forward:
     add     x25, x25, x26
     add     x27, x27, x22
     add     x23, x23, #1
-    ldr     x0, [x19, #E_V]
-    cmp     x23, x0
+    cmp     x23, x20
     b.lo    56b
-57:
-    ldr     x0, =model_state
-    add     x1, x20, #1
-    str     x1, [x0, #S_POS]
-    mov     x0, x28
-    b       99f
-90: mov     x0, #0
-99: ldp     x19, x20, [sp, #16]
+59: ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
     ldp     x23, x24, [sp, #48]
     ldp     x25, x26, [sp, #64]

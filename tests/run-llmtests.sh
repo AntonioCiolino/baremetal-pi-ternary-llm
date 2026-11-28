@@ -7,6 +7,10 @@
 #             not, int8 or float activations, head_dim 16 and 48, hidden 80 = 5 blocks),
 #             a model switch test (load A, run, unload, load B with other dims at another
 #             base, run) and mutation checks (RoPE pairing, dropped residual) that must fail.
+#             Four cores (src/smp.S): every tiny engine job, the switch and the clamp job also run
+#             on a -DSINGLE_CORE kernel (build/llm-1c); outputs must match byte for byte apart
+#             from 'LLM time', with four non-zero 'LLM smp rows=' counters ('PASS smp 1c==4c').
+#             -DSMP_MUTATE (drops the last row of every chunk) must fail both comparisons.
 #   --real [MODEL.bin REF.txt] [--n N] [--prompts K]
 #             a packed real model against tests/ref/<model>-greedy.txt (default
 #             bitnet_b1_58-large). Skipped with a message if the model file is absent.
@@ -204,7 +208,8 @@ if [ "$1" = "--slow" ]; then
 fi
 # ---- Default tier: tiny models only. Independent groups run as background QEMU jobs; their
 # output goes to $T/res-<group>.txt and is printed in a fixed order afterwards.
-build_all "build/llm|-DLLM_JOB" "build/llm-tokmut|-DLLM_JOB -DTOK_MUTATE" \
+build_all "build/llm|-DLLM_JOB" "build/llm-1c|-DLLM_JOB -DSINGLE_CORE" \
+    "build/llm-smpmut|-DLLM_JOB -DSMP_MUTATE" "build/llm-tokmut|-DLLM_JOB -DTOK_MUTATE" \
     "build/llm-mut1|-DLLM_JOB -DENGINE_MUTATE=1" "build/llm-mut2|-DLLM_JOB -DENGINE_MUTATE=2" \
     "build/llm-mut3|-DLLM_JOB -DENGINE_MUTATE=3" \
     "build/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "build/chat-t-nopen|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOPEN" \
@@ -216,11 +221,23 @@ NG=8
 "$PY" tools/llm_test.py job "$T/switch.job" \
     "load;seq:$TOK:$NG;unload;load:0x01000000;seq:$TOK:$NG;unload"
 "$PY" tools/llm_test.py job "$T/clamp.job" "load:0x1EC00000;seq:$TOK:$NG;unload"
+K1=build/llm-1c/kernel8.img
+# Four cores vs -DSINGLE_CORE (same partition, run one share after another on core 0): the two
+# UART logs must be byte-identical apart from 'LLM time', and each core's row counter non-zero.
+same_1c() { # name out-4c out-1c
+    if "$PY" tools/llm_test.py same-output "$2" "$3" && "$PY" tools/llm_test.py smp-check "$2" >/dev/null; then
+        echo "PASS smp 1c==4c $1"
+    else
+        fail "smp 1c==4c $1"
+    fi
+}
 g_engine() { # variant
     v=$1
     "$PY" tools/llm_test.py expect "$T/exp-$v.json" "$T/tiny-$v.bin" --tokens $TOK --n $NG
     run_job $K "$T/seq.job" "$T/out-$v.txt" 20 "$T/tiny-$v.bin@0x00800000"
     "$PY" tools/llm_test.py check "$T/exp-$v.json" "$T/out-$v.txt" || fail "tiny-$v"
+    run_job $K1 "$T/seq.job" "$T/out1c-$v.txt" 20 "$T/tiny-$v.bin@0x00800000"
+    same_1c "tiny-$v" "$T/out-$v.txt" "$T/out1c-$v.txt"
 }
 # Model switch: tiny-base at MODEL_BASE, then tiny-odd (other dims) at 16MB, same run.
 g_switch() {
@@ -230,6 +247,22 @@ g_switch() {
         echo "PASS model_switch"
     else
         fail "model_switch"
+    fi
+    run_job $K1 "$T/switch.job" "$T/out1c-switch.txt" 20 "$T/tiny-base.bin@0x00800000" "$T/tiny-odd.bin@0x01000000"
+    same_1c switch "$T/out-switch.txt" "$T/out1c-switch.txt"
+}
+# Partition mutation (-DSMP_MUTATE: smp_range drops the last row of every chunk): both the
+# reference comparison and the 1c/4c comparison must fail.
+g_smpmut() {
+    "$PY" tools/llm_test.py expect "$T/exp-smpmut.json" "$T/tiny-base.bin" --tokens $TOK --n $NG
+    run_job build/llm-smpmut/kernel8.img "$T/seq.job" "$T/out-smpmut.txt" 20 "$T/tiny-base.bin@0x00800000"
+    run_job $K1 "$T/seq.job" "$T/out1c-smpmut.txt" 20 "$T/tiny-base.bin@0x00800000"
+    if "$PY" tools/llm_test.py check "$T/exp-smpmut.json" "$T/out-smpmut.txt" >/dev/null; then
+        fail "smp partition mutation not detected by the reference check"
+    elif "$PY" tools/llm_test.py same-output "$T/out-smpmut.txt" "$T/out1c-smpmut.txt" >/dev/null; then
+        fail "smp partition mutation not detected by the 1c/4c check"
+    else
+        echo "PASS smp partition mutation detected"
     fi
 }
 # Engine ctx clamp (FEAT-004 path 'ENGINE ctx clamped'): tiny-bigctx has header ctx 16384 and is
@@ -246,6 +279,8 @@ g_clamp() {
     else
         fail "ctx_clamp"
     fi
+    run_job $K1 "$T/clamp.job" "$T/out1c-clamp.txt" 30 "$T/tiny-bigctx.bin@0x1EC00000"
+    same_1c tiny-bigctx "$T/out-clamp.txt" "$T/out1c-clamp.txt"
 }
 # Tokenizer (FEAT-005): tiny SentencePiece (tiny-base) and byte-level BPE (tiny-nosubln); kind 2
 # (Falcon pre-tokeniser) tiny-falcon against the Python four-stage implementation on the Falcon
@@ -347,12 +382,13 @@ g_nomodel() {
         fail "chat without a model"
     fi
 }
-GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-instructsmall chat-notmpl nomodel"
+GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-instructsmall chat-notmpl nomodel"
 pids=""
 for g in $GROUPS_ORDER; do
     case $g in
         engine-*) f="g_engine ${g#engine-}" ;;
         switch) f=g_switch ;;
+        smpmut) f=g_smpmut ;;
         clamp) f=g_clamp ;;
         tok-base) f="g_tok base $PROMPTS" ;;
         tok-nosubln) f="g_tok nosubln $PROMPTS" ;;

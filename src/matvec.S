@@ -25,6 +25,12 @@
 //   ascale, dot in int32 using widening multiplies (smull/sadalp). Reads exactly cols
 //   bytes per row (a scalar tail handles cols % 16), so a row never over-reads.
 //
+// Row-split jobs for smp_run (smp.S), kernels above unchanged. Each share computes rows
+// [lo, hi) = smp_range(rows, core) with the same kernel, so the result is bit-identical to
+// one call over all rows.
+//   tmv_job(core, w, act, out, rows, nblocks, scales) scales = f32 wscale | f32 ascale << 32
+//   tmvf_job(core, w, act, out, rows, nblocks, scales) scales = f32 wscale
+//
 // void ternary_matvec_f32(const uint8_t *w /*x0*/, const float *act /*x1*/, float *out /*x2*/,
 //                         uint64_t rows /*x3*/, uint64_t nblocks /*x4*/, float wscale /*s0*/);
 //   Float activations (act_bits 0 models such as TriLM): out[r] = wscale * sum_i w_ri * act[i].
@@ -35,6 +41,8 @@
 .global quantize_act
 .global int8_matvec
 .global ternary_matvec_f32
+.global tmv_job
+.global tmvf_job
 .section .text
 ternary_matvec:
     cbz     x3, 9f
@@ -232,3 +240,46 @@ ternary_matvec_f32:
     subs    x3, x3, #1
     b.ne    1b
 9:  ret
+// tmv_job / tmvf_job: x0 = core, x1 = w, x2 = act, x3 = out, x4 = rows, x5 = nblocks, x6 = scales.
+tmv_job:
+    mov     x7, #1
+    b       1f
+tmvf_job:
+    mov     x7, #0
+1:  stp     x29, x30, [sp, #-64]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    mov     x19, x1
+    mov     x20, x2
+    mov     x21, x3
+    mov     x22, x5
+    mov     x23, x6
+    mov     x24, x7
+    mov     x1, x0
+    mov     x0, x4
+    bl      smp_range
+    sub     x3, x1, x0              // rows in this share
+    cbz     x3, 2f
+    add     x4, x22, #3
+    lsr     x4, x4, #2
+    lsl     x4, x4, #4
+    add     x4, x4, #63
+    and     x4, x4, #-64            // row stride
+    madd    x19, x0, x4, x19        // w + lo * stride
+    add     x2, x21, x0, lsl #2     // out + lo * 4
+    mov     x0, x19
+    mov     x1, x20
+    mov     x4, x22
+    fmov    s0, w23
+    lsr     x5, x23, #32
+    fmov    s1, w5
+    cbz     x24, 3f
+    bl      ternary_matvec
+    b       2f
+3:  bl      ternary_matvec_f32
+2:  ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x29, x30, [sp], #64
+    ret

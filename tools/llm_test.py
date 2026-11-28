@@ -245,6 +245,38 @@ def cmd_clamp_check(uart, hdr_ctx, per_tok, ram_end):
     if not ok:
         print("FAIL clamp numbers")
     return 0 if ok else 1
+def cmd_same_output(a, b):
+    """1-core vs 4-core identity: the two UART logs must be byte-identical except the 'LLM time'
+    lines (wall time). Needs at least one SEQ in each."""
+    def lines(p):
+        return [l for l in open(p, "rb").read().split(b"\n") if not l.startswith(b"LLM time")]
+    la, lb = lines(a), lines(b)
+    if not any(l.startswith(b"LLM gen") for l in la):
+        print(f"FAIL {a}: no LLM gen line")
+        return 1
+    if la != lb:
+        for i, (x, y) in enumerate(zip(la, lb)):
+            if x != y:
+                print(f"FAIL line {i}: {x[:100]!r} != {y[:100]!r}")
+                break
+        else:
+            print(f"FAIL {len(la)} vs {len(lb)} lines")
+        return 1
+    return 0
+def cmd_smp_check(uart):
+    """Every 'LLM smp rows=a,b,c,d' line has four non-zero per-core counters."""
+    rows = [l.split("=")[1].strip() for l in open(uart, "rb").read().decode("latin-1").splitlines()
+            if l.startswith("LLM smp rows=")]
+    if not rows:
+        print("FAIL no 'LLM smp rows=' line")
+        return 1
+    for r in rows:
+        c = [int(x) for x in r.split(",")]
+        if len(c) != 4 or min(c) <= 0:
+            print(f"FAIL smp rows {r}")
+            return 1
+    print(f"smp rows {rows[-1]}")
+    return 0
 if __name__ == "__main__":
     a = sys.argv[1:]
     def opt(name, default, conv=int):
@@ -277,5 +309,9 @@ if __name__ == "__main__":
         sys.exit(cmd_tok_check(a[0], a[1]))
     elif cmd == "clamp-check":
         sys.exit(cmd_clamp_check(a[0], int(a[1]), int(a[2]), int(a[3], 0)))
+    elif cmd == "same-output":
+        sys.exit(cmd_same_output(a[0], a[1]))
+    elif cmd == "smp-check":
+        sys.exit(cmd_smp_check(a[0]))
     elif cmd == "l0":
         sys.exit(cmd_l0(a[0], a[1]))

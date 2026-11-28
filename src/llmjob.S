@@ -14,6 +14,7 @@
 //   ENGINE ok ctx=<dec> kv=<hex64> heap=<hex64> used=<hex64> | ENGINE FAIL <code>
 //   LLM top5 <id>:<f32 hex> x5        LLM sum=<f32 hex>
 //   LLM gen <id> ...                  LLM time ms=<dec> fwd=<dec>
+//   LLM smp rows=<a>,<b>,<c>,<d>      rows (and heads) each core's share computed so far
 //   LLM unload ok                     LLMJOB END
 //   TOK n=<dec> ids: <id> ...         TOK dec <len> <hex bytes>      TOK FAIL <code>
 // The job is copied into .bss first: the engine heap may reach RAM_END.
@@ -188,6 +189,21 @@ llm_job:
     mov     w0, w24
     bl      uart_put_dec
     adr     x0, m_nl
+    bl      uart_puts
+    adr     x0, m_smp
+    bl      uart_puts
+    mov     x26, #0
+35: ldr     x0, =smp_rows
+    lsl     x1, x26, #6
+    ldr     x0, [x0, x1]
+    bl      uart_put_dec
+    add     x26, x26, #1
+    cmp     x26, #4
+    b.hs    36f
+    mov     w0, #','
+    bl      uart_putc
+    b       35b
+36: adr     x0, m_nl
     bl      uart_puts
     b       10b
 39: adr     x0, m_ffail
@@ -381,6 +397,7 @@ m_gen:    .asciz "LLM gen"
 m_full:   .asciz " ctxfull"
 m_time:   .asciz "LLM time ms="
 m_fwd:    .asciz " fwd="
+m_smp:    .asciz "LLM smp rows="
 m_ffail:  .asciz "LLM forward FAIL\r\n"
 m_tn:     .asciz "TOK n="
 m_tids:   .asciz " ids:"
