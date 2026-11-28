@@ -9,8 +9,14 @@ the formulas in docs/model-notes.md. Modes: greedy (default), --dump, --ppl.
   ref_hf.py --model DIR ppl    --text wiki.test.raw --ctx 512 --chunks 50
 
 Kinds (auto-detected): 'bitnet' (bitnet_b1_58-large: sub-LN, int8 act quant,
-ternary weights re-quantised from latent fp32 with mean|w|) and 'trilm'
-(Llama, fp16 act, weights already ternary * per-tensor scale).
+ternary weights re-quantised from latent fp32 with mean|w|), 'trilm'
+(Llama, fp16 act, weights already ternary * per-tensor scale) and 'falcon'
+(Falcon-E-1B-Instruct, config is_bitnet_config: Llama, no sub-LN, int8 per-token act quant,
+ternary codes x per-tensor scale from the packed U8 checkpoint (main revision) or from the
+bf16 revision, untied bf16 lm_head).
+  ref_hf.py --model DIR chat --prompts tools/ref_chat_prompts.txt -n 48 [--pen 1.1]
+      chat template, greedy until <|im_end|> (228) / eos (11); --pen as src/chat.S.
+  --embq int8|int4g64|int4g128|int4g32   fake-quantise embedding and head (host study).
 """
 import argparse, json, math, os
 import numpy as np
@@ -48,12 +54,18 @@ def kv_quant(x, bits):
     q = (torch.sign(y) * torch.floor(y.abs() + 0.5)).clamp(-qp - 1, qp)
     return q / s
 class Model:
+    embq = ""  # embedding/head fake quantisation (--embq)
     kvq = 0   # KV cache bits for the experiment (--kvq); 0 = unquantised
     def __init__(self, d):
         self.cfg = json.load(open(os.path.join(d, "config.json")))
         c = self.cfg
         self.f = safe_open(os.path.join(d, "model.safetensors"), "pt")
-        self.kind = "bitnet" if "model.layers.0.self_attn.inner_attn_ln.weight" in self.f.keys() else "trilm"
+        keys = set(self.f.keys())
+        self.packed = "model.layers.0.self_attn.q_proj.weight_scale" in keys
+        if c.get("is_bitnet_config") and "model.layers.0.self_attn.inner_attn_ln.weight" not in keys:
+            self.kind = "falcon"
+        else:
+            self.kind = "bitnet" if "model.layers.0.self_attn.inner_attn_ln.weight" in keys else "trilm"
         self.L = c["num_hidden_layers"]
         self.H = c["hidden_size"]
         self.nh = c["num_attention_heads"]
@@ -66,6 +78,9 @@ class Model:
         self.cache = {}
         self.emb = self.t("model.embed_tokens.weight")
         self.head = self.emb if self.tied else self.t("lm_head.weight")
+        if self.embq:
+            self.emb = fake_quant_rows(self.emb, self.embq)
+            self.head = self.emb if self.tied else fake_quant_rows(self.head, self.embq)
         self.nrm = self.t("model.norm.weight")
         inv = 1.0 / (self.theta ** (torch.arange(0, self.hd, 2).float() / self.hd))
         self.inv = inv
@@ -76,6 +91,12 @@ class Model:
     def lin(self, name, x):
         """BitLinear / ternary linear. x [T, in] float."""
         if name not in self.cache:
+            if self.kind == "falcon" and self.packed:
+                w, s = unpack_falcon(self.f.get_tensor(name)), 1.0 / float(self.f.get_tensor(name + "_scale").float())
+                self.cache[name] = (w.contiguous(), s)
+                w, s = self.cache[name]
+                q, a = act_quant(x, self.abits)
+                return (q @ w.t()) / a * s
             w = self.t(name)
             if self.kind == "bitnet":
                 s = w.abs().mean().clamp(min=1e-5)
@@ -85,7 +106,7 @@ class Model:
                 w = (w / s).round()
             self.cache[name] = (w.contiguous(), s)
         w, s = self.cache[name]
-        if self.kind == "bitnet":
+        if self.kind in ("bitnet", "falcon"):
             q, a = act_quant(x, self.abits)
             return (q @ w.t()) / a * s   # int-valued dot, then rescale (== HF quant_input @ quant_weight.T)
         return (x @ w.t()) * s
@@ -99,7 +120,7 @@ class Model:
         rot = torch.cat([-x[..., h:], x[..., :h]], -1)
         return x * cos + rot * sin
 
-    def forward(self, ids, trace=None):
+    def forward(self, ids, trace=None, last=False):
         T = len(ids)
         pos = torch.arange(T)
         x = self.emb[torch.tensor(ids)]
@@ -141,9 +162,32 @@ class Model:
             if il == 0: tr("l_out", x)
         x = rms(x, self.nrm, self.eps)
         tr("result_norm", x, -1)
+        if last:
+            x = x[-1:]
         return x @ self.head.t()
 
 
+def unpack_falcon(p):
+    """transformers bitnet layout: U8 [out/4, in]; 2-bit field i of a byte is output row
+    i*(out/4)+r, value (field - 1)."""
+    n = p.shape[0]
+    out = torch.zeros((4 * n, p.shape[1]))
+    for i in range(4):
+        out[i * n:(i + 1) * n] = ((p >> (2 * i)) & 3).float() - 1
+    return out
+def fake_quant_rows(w, spec):
+    """Round-trip an [rows, cols] matrix through int8 per row or symmetric int4 [-7,7]
+    with one f32 scale per `group` columns (scale = max|group| / 7)."""
+    if spec == "int8":
+        s = w.abs().amax(1, keepdim=True) / 127
+        s = torch.where(s > 0, s, torch.ones_like(s))
+        return (w / s).round().clamp(-127, 127) * s
+    g = int(spec.split("g")[1])
+    r, c = w.shape
+    v = w.view(r, c // g, g)
+    s = v.abs().amax(-1, keepdim=True) / 7
+    s = torch.where(s > 0, s, torch.ones_like(s))
+    return ((v / s).round().clamp(-7, 7) * s).view(r, c)
 def load_tok(d):
     from transformers import AutoTokenizer
     return AutoTokenizer.from_pretrained(d)
@@ -157,7 +201,7 @@ def encode(tok, text):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
-    ap.add_argument("mode", choices=["greedy", "dump", "ppl"])
+    ap.add_argument("mode", choices=["greedy", "dump", "ppl", "chat"])
     ap.add_argument("--prompts")
     ap.add_argument("--prompt")
     ap.add_argument("-n", type=int, default=16)
@@ -166,8 +210,11 @@ def main():
     ap.add_argument("--ctx", type=int, default=512)
     ap.add_argument("--chunks", type=int, default=50)
     ap.add_argument("--kvq", type=int, default=0, help="simulate an N-bit KV cache (0 = off)")
+    ap.add_argument("--embq", default="", help="int8 | int4g32 | int4g64 | int4g128")
+    ap.add_argument("--pen", type=float, default=0.0, help="chat: repetition penalty over the last 64 tokens (0 = off)")
     a = ap.parse_args()
     Model.kvq = a.kvq
+    Model.embq = a.embq
     m, tok = Model(a.model), load_tok(a.model)
     print(f"# kind={m.kind} L={m.L} H={m.H} heads={m.nh}/{m.nkv} hd={m.hd} eps={m.eps} theta={m.theta} tied={m.tied}")
     if a.mode == "greedy":
@@ -176,9 +223,26 @@ def main():
             ids = encode(tok, line)
             n0 = len(ids)
             for _ in range(a.n):
-                ids.append(int(m.forward(ids)[-1].argmax()))
+                ids.append(int(m.forward(ids, last=True)[-1].argmax()))
             print(json.dumps({"prompt": line, "prompt_ids": ids[:n0], "gen_ids": ids[n0:],
                               "gen_text": tok.decode(ids[n0:])}))
+    elif a.mode == "chat":
+        for line in open(a.prompts).read().splitlines():
+            if not line: continue
+            text = tok.apply_chat_template([{"role": "user", "content": line}],
+                                           add_generation_prompt=True, tokenize=False)
+            ids = tok(text)["input_ids"]
+            n0 = len(ids)
+            for _ in range(a.n):
+                lg = m.forward(ids, last=True)[-1].clone()
+                if a.pen:   # src/chat.S: distinct tokens of the last 64 context tokens
+                    for t in set(ids[-64:]):
+                        lg[t] = lg[t] * a.pen if lg[t] <= 0 else lg[t] / a.pen
+                t = int(lg.argmax())
+                if t in (228, 11): break
+                ids.append(t)
+            print(json.dumps({"question": line, "prompt_ids": ids[:n0], "gen_ids": ids[n0:],
+                              "gen_text": tok.decode(ids[n0:])}), flush=True)
     elif a.mode == "dump":
         ids = encode(tok, a.prompt)
         tr = {}

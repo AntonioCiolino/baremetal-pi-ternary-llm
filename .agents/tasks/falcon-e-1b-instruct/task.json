@@ -1,0 +1,13 @@
+{
+  "task_id": "falcon-e-1b-instruct",
+  "task_description": "Add Falcon-E-1B-Instruct (ternary instruct model) to the bare-metal AArch64 assembly LLM: format additions (INT4 embedding/head, chat template), packer, engine INT4 kernels, Falcon tokenizer kind, instruct prompt loop, tests and docs; Falcon answers a typed question under QEMU.",
+  "status": "pending",
+  "feature_order": [
+    "FEAT-001",
+    "FEAT-002",
+    "FEAT-003",
+    "FEAT-004",
+    "FEAT-005"
+  ],
+  "blocked_reason": null
+}
