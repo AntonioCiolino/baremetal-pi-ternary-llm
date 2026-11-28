@@ -13,6 +13,9 @@ oddf: the odd dimensions with float activations, tied, no sub-LN, ungated MLP.
 smallctx: base with ctx 24 (chat reset test).
 falcon: gqa dimensions (untied head left tied, no sub-LN) with tokenizer kind 2 (Falcon pre-tokeniser,
 byte-level BPE, added tokens <|im_start|> <|im_end|> <|end|>); used by the tokenizer tests.
+instruct: the falcon variant (but untied int8 head, so the reply is not just the last token) as an instruct model (H_CHAT 1, stop id <|im_end|> = V-2, eos 2,
+template '<|im_start|>user\\n' / '<|im_end|>\\n<|im_start|>assistant\\n' / '\\n'); instructsmall: ctx 48
+(instruct chat reset test).
 bigctx: base with ctx 16384 (engine ctx clamp test: loaded just below RAM_END the int8 KV cache
 for 16384 tokens does not fit in the heap)."""
 import argparse, os, sys
@@ -20,7 +23,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modelfile as mf
 
-VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf", "smallctx", "bigctx", "int4", "int4odd", "falcon")
+VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf", "smallctx", "bigctx", "int4", "int4odd", "falcon", "instruct", "instructsmall")
 
 
 SP_PIECES = ["\u2581", "\u2581t", "\u2581th", "\u2581the", "th", "the", "he", "\u2581a", "a", "t", "h",
@@ -78,22 +81,28 @@ def make(variant="base", seed=1):
         L, H, F, NH, NKV, HD, V, CTX = 2, 96, 144, 4, 2, 24, 300, 128
     else:
         L, H, F, NH, HD, V, CTX = 2, 64, 128, 4, 16, 300, 128
-        NKV = 2 if variant in ("gqa", "falcon") else 4
+        NKV = 2 if variant in ("gqa", "falcon", "instruct", "instructsmall") else 4
         if variant == "smallctx":
             CTX = 24
+        if variant == "instructsmall":
+            CTX = 48
         if variant == "bigctx":
             CTX = 16384
     flags = 0 if variant == "oddf" else mf.FLAG_GATED
-    if variant not in ("untied", "odd", "int4"):
+    if variant not in ("untied", "odd", "int4", "instruct", "instructsmall"):
         flags |= mf.FLAG_TIED
-    if variant not in ("nosubln", "oddf", "int4", "int4odd", "falcon"):
+    inst = variant in ("instruct", "instructsmall")
+    if variant not in ("nosubln", "oddf", "int4", "int4odd", "falcon") and not inst:
         flags |= mf.FLAG_SUBLN
-    fp = variant in ("nosubln", "oddf", "falcon")
+    fp = variant in ("nosubln", "oddf", "falcon") or inst
     cfg = dict(n_layers=L, hidden=H, ffn=F, n_heads=NH, n_kv_heads=NKV, head_dim=HD, vocab=V,
                ctx_len=CTX, rope_theta=10000.0, norm_eps=1e-5, flags=flags,
                act_bits=0 if fp else 8, act_kind=0,
-               tok_kind=2 if variant == "falcon" else 1 if fp else 0, bos=-1 if fp else 1, eos=2, unk=0)
+               tok_kind=2 if variant == "falcon" or inst else 1 if fp else 0, bos=-1 if fp else 1, eos=2, unk=0)
     w = mf.Writer(cfg)
+    if inst:
+        w.chat = dict(kind=1, stop=V - 2,
+                      strings=[b"<|im_start|>user\n", b"<|im_end|>\n<|im_start|>assistant\n", b"\n"])
 
     def tern(r, c):
         return rng.choice([-1, 0, 1], size=(r, c), p=[0.33, 0.34, 0.33]).astype(np.int8)

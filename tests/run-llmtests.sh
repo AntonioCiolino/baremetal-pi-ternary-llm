@@ -27,7 +27,9 @@
 #   on tiny-base and tiny-nosubln (SentencePiece, BPE) check prompt ids, generated ids, the
 #   printed text and the ctx=P/N counter against the host simulation; tiny-smallctx (ctx 24)
 #   over four turns forces 'ctx full, reset'; a model-less kernel run checks the chat loop is
-#   skipped (SELFTEST PASS and nothing after).
+#   skipped (SELFTEST PASS and nothing after). Instruct models (FEAT-005): tiny-instruct (template,
+#   stop id, /clear) and tiny-instructsmall (reset) with -DCHAT_MAXGEN_I=12, and the -DCHAT_NOTMPL
+#   mutation. --chat on an instruct model file runs two real turns with the template instead.
 # Tolerance (tools/llm_test.py check): greedy tokens exact, top-1 exact, each top-5 logit
 # within 1e-4 * max|ref logit|, logit sum within 1e-4 * sum|ref logit|.
 cd "$(dirname "$0")/.." || exit 1
@@ -95,6 +97,15 @@ if [ "$1" = "--chat" ]; then
     # built with -DCHAT_NOSTOP must disagree with the simulation (mutation check). The check
     # only means something when the stop rule changes this model's reply (on TriLM 830M the
     # first sentence runs past 16 tokens), so it is skipped otherwise.
+    if "$PY" tools/chat_test.py is-instruct "$MODEL"; then
+        # Instruct model: two turns (the second needs the first), reply until <|im_end|> or 24
+        # tokens; the sentence-stop mutation does not apply.
+        make BUILD=build/chat-i24 EXTRA_CFLAGS="-DCHAT_TRACE -DCHAT_MAXGEN_I=24" >/dev/null 2>&1 || { echo "FAIL: chat build" >&2; exit 1; }
+        "$PY" tools/chat_test.py "$MODEL" build/chat-i24/kernel8.img \
+            --turns "What is the capital of France?|What is its population?" \
+            --maxgen-i 24 --timeout ${CHAT_TIMEOUT:-7200} || rc=1
+        exit $rc
+    fi
     chat_build 16
     "$PY" tools/chat_test.py "$MODEL" build/chat16/kernel8.img \
         --turns "The capital of France is|/clear|The capital of Italy is" \
@@ -235,6 +246,28 @@ if "$PY" tools/chat_test.py "$T/tiny-odd.bin" build/chat24-nopen/kernel8.img --t
     fail "CHAT_NOPEN kernel matched the penalised simulation (penalty not tested)"
 else
     echo "PASS chat penalty mutation detected"
+fi
+# Instruct models (FEAT-005): chat template, stop at <|im_end|>, no sentence stop. seed 11 makes the
+# tiny model emit the stop id once (turn 3 of tiny-instruct, turn 3 of tiny-instructsmall); a
+# kernel built with -DCHAT_NOTMPL must not match the simulation.
+"$PY" tools/gen_tiny_model.py "$T/tiny-instruct.bin" --variant instruct --seed 11 || fail "gen tiny-instruct"
+"$PY" tools/gen_tiny_model.py "$T/tiny-instructsmall.bin" --variant instructsmall --seed 11 || fail "gen tiny-instructsmall"
+chat_build 8 -DCHAT_MAXGEN_I=12 -i12
+chat_build 8 "-DCHAT_MAXGEN_I=12 -DCHAT_NOTMPL" -notmpl
+if "$PY" tools/chat_test.py "$T/tiny-instruct.bin" build/chat8-i12/kernel8.img --turns "the world|in a|hello in|/clear|of the" --maxgen-i 12 >"$T/chat-instruct.txt"; then
+    echo "PASS chat tiny-instruct"
+else
+    cat "$T/chat-instruct.txt"; fail "chat tiny-instruct"
+fi
+if "$PY" tools/chat_test.py "$T/tiny-instructsmall.bin" build/chat8-i12/kernel8.img --turns "the world|in a|hello in|of the" --maxgen-i 12 --expect-reset >"$T/chat-instructsmall.txt"; then
+    echo "PASS chat tiny-instructsmall reset"
+else
+    cat "$T/chat-instructsmall.txt"; fail "chat tiny-instructsmall reset"
+fi
+if "$PY" tools/chat_test.py "$T/tiny-instruct.bin" build/chat8-notmpl/kernel8.img --turns "the world|in a" --maxgen-i 12 >/dev/null; then
+    fail "CHAT_NOTMPL kernel matched the templated simulation (template not tested)"
+else
+    echo "PASS chat template mutation detected"
 fi
 # Without a model the chat loop must not start.
 qemu-system-aarch64 -M raspi3b -kernel build/chat8/kernel8.img -serial "file:$T/chat-nomodel.txt" -display none -monitor none >/dev/null 2>&1 &

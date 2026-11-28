@@ -24,7 +24,7 @@ The x86-64 reference (alesha-pro/llm.asm) is about 24 KB. This kernel is about 2
 The model is not part of the image by default. It is a separate file loaded by firmware (`initramfs`). With `-DMODEL_LINKED` the model file is added to the image after a 2 MB alignment gap.
 
 ## Final measurements (Mac, clang + ld.lld, `make`, default build)
-The default build already contains no model (no `-DMODEL_LINKED`; `modelblob.o` is empty and `.model` is 0 bytes), so the "normal" and "model-less" kernels are the same binary: **`build/kernel8.img` = 26,981 bytes**. `llvm-size build/kernel8.elf`: text 26,857 (`.text` 20,356 + `.rodata` 6,501), data 0, bss 2,179,520 (`.bss` 82,368 + 2 MB `.guard` arena, neither in the image). `make test`: `SELFTEST PASS`, 175 PASS lines. The `-DLLM_JOB` test kernel (used by `make test-llm`) is 31,333 bytes image, text 29,161, bss 2,232,768.
+The default build already contains no model (no `-DMODEL_LINKED`; `modelblob.o` is empty and `.model` is 0 bytes), so the "normal" and "model-less" kernels are the same binary: **`build/kernel8.img` = 32,797 bytes** (26,981 before the Falcon work: INT4 kernels, tokenizer kind 2, instruct loop). `llvm-size build/kernel8.elf`: text 32,673, data 0, bss 2,183,616 (including the 2 MB `.guard` arena, not in the image). `make test`: `SELFTEST PASS`, 209 PASS lines (175 + 34 INT4 cases). The older sizes in this report (26,857 text, the LLM_JOB kernel 31,333 bytes) are from before that work. The `-DLLM_JOB` test kernel (used by `make test-llm`) is 31,333 bytes image, text 29,161, bss 2,232,768.
 
 ## Packed models (`/Volumes/FastDisk/ai/bitnet-baremetal/`, not in git, tools/pack_model.py format v2 with tokenizer blob)
 | model | file bytes |
@@ -32,7 +32,7 @@ The default build already contains no model (no `-DMODEL_LINKED`; `modelblob.o` 
 | bitnet_b1_58-large.bin | 221,424,960 (211.2 MiB) |
 | TriLM_560M.bin | 242,288,832 (231.1 MiB) |
 | TriLM_830M.bin | 327,863,488 (312.7 MiB) |
-All files load at `MODEL_BASE` 0x00800000 and fit `MODEL_MAX` (now 336 MB, raised from 256 MB for TriLM 830M). Embedding/head are int8 with a per-row scale. With `-DMODEL_LINKED` the same bytes go into `kernel8.img` after a 2 MB alignment gap (image would be about 2 MB + model size).
+All files load at `MODEL_BASE` 0x00800000 and fit `MODEL_MAX` (now 464 MiB, raised from 256 MB for TriLM 830M and again for Falcon). Embedding/head are int8 with a per-row scale. With `-DMODEL_LINKED` the same bytes go into `kernel8.img` after a 2 MB alignment gap (image would be about 2 MB + model size).
 
 ## Runtime memory budget (heap above the model file, below `RAM_END` = 496 MB; from QEMU runs, docs/model-notes.md section 7)
 | item | bitnet_b1_58-large | TriLM 560M |
@@ -69,3 +69,18 @@ Nothing here has run on real hardware. Unverified: boot on a Zero 2 W, the firmw
 - Greedy vs the fp32 HF reference: 5/6 identical (`tests/run-llmtests.sh --real $FD/TriLM_830M.bin tests/ref/TriLM_830M-greedy.txt`). The miss ("The capital of France is", first diff at token 5) is a near tie: HF has 1533 where the engine takes 5112; `tools/ref_engine.py` on the packed file gives the same 5112, so the difference comes from int8 embedding/head quantisation, as for the 560M. Speed under QEMU 0.19 tok/s (not Pi speed). Tokenizer 39/39. Prompt loop (`run-llmtests.sh --chat`): three turns incl. `/clear` match the `tools/chat_test.py` simulation (greedy with the 1.1 repetition penalty and first-sentence stop); the `-DCHAT_NOSTOP` mutation check is skipped on 830M because its first sentence runs past 16 tokens.
 - Int4 embedding/head (note only, not implemented, not needed): saves about 77 MB (155 MB int8 -> 77 MB), would leave about 99 MB more heap. Not needed since 2048 tokens fit.
 - Margin: the 21.5 MB spare is only about 270 tokens of KV. Real hardware with `gpu_mem=16` untested; if the firmware or GPU takes more, the engine clamps ctx (tested by `ctx_clamp` in `make test-llm`) instead of failing. A 1.1B model is out of scope.
+## Falcon-E-1B-Instruct (measured under QEMU, INT4 embedding and head group 64, ctx 2048, no clamp) [V under QEMU only]
+| item | value |
+|---|---|
+| model file | 474,718,592 bytes (0x1c4ba180 = 452.73 MiB), 219 tensors; embedding and untied head 32768 x 2048, INT4 (1024 B per row + 32 f32 scales per row) |
+| load address | 0x00800000; the file ends at 460.73 MiB |
+| heap start | 0x1CE00000 (462 MiB) |
+| heap free | 34 MiB up to RAM_END 0x1F000000 |
+| KV per token | 12,672 bytes (24 layers x (2 x 256 int8 + 2 x 2 f32 scales)) |
+| ctx chosen | 2048 (the model's own limit is 32768; the file carries a 2048 RoPE table), KV 25,952,256 bytes (24.75 MiB) |
+| scratch + logits + tokenizer work | 444,672 bytes (logits 131,072) |
+| engine total | 0x0192c900 = 26,331,392 bytes (25.1 MiB) |
+| high-water (heap end) | 0x1E72C900; 9,254,656 bytes (8.8 MiB) left below RAM_END |
+| why INT4 | int8 embedding and head would add about 76 MB (file about 530 MB), which does not fit in 496 MB |
+- Greedy vs the fp32 HF reference: 3/6 identical (France, def fib, quick brown fox); the misses are near ties (margins 0.06 to 0.35 logits) and the engine equals `tools/ref_engine.py` on the packed file for 6/6 prompts. Speed under QEMU 0.94 to 0.95 tok/s (not Pi speed). Tokenizer 74/74. INT4 study (group 64): wikitext perplexity 11.2186 to 11.2764 (+0.058; int8 +0.035).
+- Unverified: real hardware, firmware `initramfs` limit for a 453 MiB file (likely above it; fallback linked mode, which puts the model into `kernel8.img`, or a smaller model), real speed, `gpu_mem=16` at this memory use (only 8.8 MiB of heap margin).

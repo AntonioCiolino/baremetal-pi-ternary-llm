@@ -20,15 +20,41 @@
 //     printed nor fed, so the context ends with the reply. CHAT_MAXGEN is still a hard cap.
 //   - "/clear" on its own line empties the context (KV cache, position, history) and
 //     prints "context cleared" and "ctx=0/<ctx>". Otherwise the context persists.
-// Build flags: -DCHAT_MAXGEN=n token cap per turn (default 64); -DCHAT_NOPEN disables the
-// penalty, -DCHAT_NOSTOP the sentence stop (both for experiments); -DCHAT_TRACE (tests)
-// adds "CHAT prompt: <ids>" and "CHAT gen: <ids>" lines before ctx=.
+// Instruct models (header H_CHAT == 1, FEAT-005, e.g. Falcon-E-1B-Instruct): continuation models
+// (H_CHAT == 0) take exactly the code path above. For an instruct model the turn text is
+//   [separator, only when pos > 0] + user prefix + line + user suffix
+// with the three NUL-terminated strings read from the model's template blob (H_TMPL; order
+// prefix, suffix, separator; Falcon: '<|im_start|>user\n', '<|im_end|>\n<|im_start|>assistant\n',
+// '\n'). It is encoded in one tok_encode call (added tokens are matched literally, BOS only when
+// pos == 0 and the model has one), all ids are fed, then the reply is generated greedily with the
+// same repetition penalty (template tokens are in the history) and NO sentence or newline stop.
+// It ends when the argmax equals the eos id (neither printed nor fed) or the stop id H_STOP
+// (<|im_end|>: not printed, but fed, so the context ends with it as in the chat template; the
+// separator of the next turn supplies the '\n'), or after CHAT_MAXGEN_I (default 256) tokens.
+// "CHAT gen:" lists the generated ids including that stop id. A context-full reset in the
+// middle of an instruct turn drops everything before it, including the BOS and the first
+// '<|im_start|>' of an earlier turn; the turn continues at position 0.
+// Build flags: -DCHAT_MAXGEN=n token cap per turn (default 64); -DCHAT_MAXGEN_I=n the cap for
+// instruct models (default 256); -DCHAT_NOPEN disables the penalty, -DCHAT_NOSTOP the sentence
+// stop (both for experiments); -DCHAT_NOTMPL (mutation test) sends instruct turns without the
+// template; -DCHAT_TRACE (tests) adds "CHAT prompt: <ids>" and "CHAT gen: <ids>" lines before ctx=.
 #include "model.inc"
 #ifndef CHAT_MAXGEN
 #define CHAT_MAXGEN 64
 #endif
+#ifndef CHAT_MAXGEN_I
+#define CHAT_MAXGEN_I 256
+#endif
+#if CHAT_MAXGEN_I > CHAT_MAXGEN
+#define CHAT_GENMAX CHAT_MAXGEN_I
+#else
+#define CHAT_GENMAX CHAT_MAXGEN
+#endif
 .equ CHAT_LINE,  256
 .equ CHAT_IDS,   (CHAT_LINE + 8)
+.equ CHAT_TMPL_MAX, 512             // longest sum of the three template strings accepted
+.equ CHAT_TEXT,  (CHAT_LINE + CHAT_TMPL_MAX)
+.equ CHAT_IDS_I, (CHAT_TEXT + 8)    // ids buffer size: at most one id per text byte
 .equ CHAT_DEC,   256
 .equ E_V,        56                 // engine_state fields (engine.S)
 .equ E_CTX,      64
@@ -70,6 +96,14 @@ chat_feed:
 2:  ldp     x19, x22, [sp, #16]
     ldp     x29, x30, [sp], #32
     ret
+// chat_cat(x0 = dst, x1 = src, x2 = len) -> x0 = dst + len. Clobbers x1-x3.
+chat_cat:
+1:  cbz     x2, 2f
+    ldrb    w3, [x1], #1
+    strb    w3, [x0], #1
+    sub     x2, x2, #1
+    b       1b
+2:  ret
 // chat_penalize(): applies the repetition penalty to the current logits, once per distinct
 // token in the history. Uses x20 = engine_state. Clobbers x0-x7, s0, s1.
 chat_penalize:
@@ -143,6 +177,8 @@ chat_main:
     bl      engine_info
     mov     x20, x0
     mov     x21, #0                 // pos
+    bl      chat_tmpl_setup
+    cbnz    w0, 92f
     bl      chat_status
     ldr     x27, =chat_ids_buf
     ldr     x28, =chat_gen_buf
@@ -200,12 +236,15 @@ chat_main:
     bl      uart_puts
     bl      chat_status
     b       10b
-40: // encode
+40: ldr     x0, =chat_kind
+    ldr     w0, [x0]
+    cbnz    w0, 60f                 // instruct model: build the templated turn text
+    // encode
     mov     x0, x23
     mov     x1, x22
     mov     x2, x27
     mov     x3, #CHAT_IDS
-    cmp     x21, #0
+44: cmp     x21, #0
     cset    w4, eq                  // BOS only on an empty context
     bl      tok_encode
     cmp     x0, #0
@@ -231,6 +270,9 @@ chat_main:
     add     x25, x25, #1
     cmp     x25, x24
     b.lo    16b
+    ldr     x0, =chat_kind
+    ldr     w0, [x0]
+    cbnz    w0, 70f                 // instruct model: its own generation loop
     // generate
     mov     x25, #0                 // generated count
     mov     x19, #0                 // non-space bytes printed this turn
@@ -309,6 +351,74 @@ chat_main:
 80: adr     x0, m_fwdfail
     bl      uart_puts
     b       10b
+    // instruct turn text: [separator] + prefix + line + suffix (x23 = line, x22 = length)
+60: ldr     x0, =chat_text
+    mov     x15, x0
+#ifndef CHAT_NOTMPL
+    ldr     x13, =chat_tp
+    ldr     x14, =chat_tl
+    cbz     x21, 61f
+    ldr     x1, [x13, #16]
+    ldr     x2, [x14, #16]
+    bl      chat_cat
+61: ldr     x1, [x13]
+    ldr     x2, [x14]
+    bl      chat_cat
+#endif
+    mov     x1, x23
+    mov     x2, x22
+    bl      chat_cat
+#ifndef CHAT_NOTMPL
+    ldr     x1, [x13, #8]
+    ldr     x2, [x14, #8]
+    bl      chat_cat
+#endif
+    sub     x1, x0, x15
+    mov     x0, x15
+    mov     x2, x27
+    mov     x3, #CHAT_IDS_I
+    b       44b
+    // instruct generation: stop at eos (not fed) or the stop id (fed, not printed)
+70: mov     x25, #0
+71: cmp     x25, #CHAT_MAXGEN_I
+    b.hs    20b
+#ifndef CHAT_NOPEN
+    bl      chat_penalize
+#endif
+    bl      engine_argmax
+    mov     w24, w0
+    ldr     x1, =model_state
+    ldr     w2, [x1, #S_EOS]
+    cmp     w24, w2
+    b.eq    20b
+    ldr     x1, =chat_stop
+    ldr     w2, [x1]
+    cmp     w24, w2
+    b.ne    72f
+    str     w24, [x28, x25, lsl #2]
+    add     x25, x25, #1
+    mov     w0, w24
+    bl      chat_feed
+    cbz     x0, 80b
+    b       20b
+72: mov     w0, w24
+    ldr     x1, =chat_dec
+    mov     x2, #CHAT_DEC
+    bl      tok_decode
+    cmp     x0, #0
+    csel    x26, x0, xzr, gt
+    str     w24, [x28, x25, lsl #2]
+    add     x25, x25, #1
+    ldr     x23, =chat_dec
+73: cbz     x26, 74f
+    ldrb    w0, [x23], #1
+    bl      uart_putc
+    sub     x26, x26, #1
+    b       73b
+74: mov     w0, w24
+    bl      chat_feed
+    cbnz    x0, 71b
+    b       80b
 90: adr     x0, m_loadfail
     bl      uart_puts
     b       99f
@@ -319,6 +429,8 @@ chat_main:
     bl      uart_put_dec
     adr     x0, m_nl
     bl      uart_puts
+92: adr     x0, m_tmplfail
+    bl      uart_puts
 99: ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
     ldp     x23, x24, [sp, #48]
@@ -326,6 +438,42 @@ chat_main:
     ldp     x27, x28, [sp, #80]
     ldp     x29, x30, [sp], #112
     ret
+// chat_tmpl_setup() -> w0 = 0, or 1 when the template is too long. Reads H_CHAT, H_STOP and the
+// template blob (three NUL-terminated strings: prefix, suffix, separator) from the model file
+// (model_check guarantees they lie inside it) into chat_kind, chat_stop, chat_tp, chat_tl.
+chat_tmpl_setup:
+    ldr     x0, =model_state
+    ldr     x1, [x0, #S_BASE]
+    ldr     w2, [x1, #H_CHAT]
+    ldr     x3, =chat_kind
+    str     w2, [x3]
+    mov     w0, #0
+    cbz     w2, 9f
+    ldr     w4, [x1, #H_STOP]
+    ldr     x3, =chat_stop
+    str     w4, [x3]
+    ldr     x5, [x1, #H_TMPL]
+    add     x5, x1, x5
+    ldr     x6, =chat_tp
+    ldr     x7, =chat_tl
+    mov     x8, #0                  // string index
+    mov     x12, #0                 // total length
+1:  mov     x9, #0
+2:  ldrb    w10, [x5, x9]
+    cbz     w10, 3f
+    add     x9, x9, #1
+    b       2b
+3:  str     x5, [x6, x8, lsl #3]
+    str     x9, [x7, x8, lsl #3]
+    add     x12, x12, x9
+    add     x5, x5, x9
+    add     x5, x5, #1
+    add     x8, x8, #1
+    cmp     x8, #3
+    b.lo    1b
+    cmp     x12, #CHAT_TMPL_MAX
+    cset    w0, hi
+9:  ret
 // Prints "ctx=<x21>/<engine ctx>" and a newline. Uses x20, x21.
 chat_status:
     stp     x29, x30, [sp, #-16]!
@@ -352,6 +500,7 @@ s_clear:    .ascii "/clear"
 m_encfail:  .asciz "CHAT encode failed\r\n"
 m_fwdfail:  .asciz "CHAT forward failed\r\n"
 m_loadfail: .asciz "CHAT model load failed\r\n"
+m_tmplfail: .asciz "CHAT template too long\r\n"
 m_engfail:  .asciz "CHAT engine init failed "
 #ifdef CHAT_TRACE
 m_tp:       .asciz "CHAT prompt:"
@@ -360,9 +509,14 @@ m_tg:       .asciz "CHAT gen:"
 .section .bss
 .balign 16
 chat_line:     .skip CHAT_LINE
-chat_ids_buf:  .skip (CHAT_IDS * 4)
-chat_gen_buf:  .skip (CHAT_MAXGEN * 4 + 16)
+chat_ids_buf:  .skip (CHAT_IDS_I * 4)
+chat_gen_buf:  .skip (CHAT_GENMAX * 4 + 16)
+chat_text:     .skip CHAT_TEXT
 chat_dec:      .skip CHAT_DEC
 .balign 8
+chat_kind:     .skip 8              // H_CHAT of the loaded model (0 continuation, 1 instruct)
+chat_stop:     .skip 8              // H_STOP (stop id, -1 none)
+chat_tp:       .skip 24             // template string pointers: prefix, suffix, separator
+chat_tl:       .skip 24             // and their lengths
 chat_hist_n:   .skip 8              // tokens fed since the context was last emptied
 chat_hist:     .skip (CHAT_HIST * 4)

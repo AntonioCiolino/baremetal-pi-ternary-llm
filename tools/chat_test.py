@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host-only driver for the chat test (tests/run-llmtests.sh, FEAT-006).
   chat_test.py MODEL.bin KERNEL.img --turns "text1|text2|..." [--maxgen N] [--timeout S]
+  chat_test.py is-instruct MODEL.bin               (host only, exit 0 for an instruct model)
   chat_test.py stop-matters MODEL.bin --turns ... --maxgen N   (host only, exit 0 if the
               sentence stop changes the reply, 2 if not)
               [--model-addr 0x00800000] [--expect-reset] [--greedy-ref REF.txt]
@@ -15,7 +16,10 @@ The simulation follows the reply rules in src/chat.S: repetition penalty 1.1 ove
 tokens of the last 64 context tokens, stop after the first sentence (a token starting with a
 space after a token ending in . ! ?) or at a newline once text was printed, and "/clear"
 turns that empty the context. --nopen / --nostop model kernels built with -DCHAT_NOPEN /
--DCHAT_NOSTOP."""
+-DCHAT_NOSTOP.
+Instruct models (header H_CHAT == 1) follow the other rules in src/chat.S (template, stop at eos or
+the stop id, no sentence/newline stop, cap --maxgen-i, kernel -DCHAT_MAXGEN_I); the "CHAT gen"
+ids include the stop id. Kernels built with -DCHAT_NOTMPL must not match."""
 import os, re, subprocess, sys, time, threading, queue
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -33,6 +37,7 @@ def decode_tok(bt, i):
         inv = {v: k for k, v in mf.gpt2_byte_chars().items()}
         return bytes(inv[c] for c in s.decode() if c in inv)
     return s
+MAXGEN_I = 256                       # --maxgen-i (kernel -DCHAT_MAXGEN_I)
 PEN = np.float32(1.1)
 HIST = 64
 def penalize(logits, seq):
@@ -44,6 +49,8 @@ def simulate(path, turns, maxgen, pen=True, stop=True):
     buf = open(path, "rb").read()
     m = re_.Model(buf)
     bt = rt.BlobTok(buf)
+    if m.cfg.get("chat_kind"):
+        return simulate_instruct(m, bt, turns, MAXGEN_I, pen)
     ctx = m.cfg["ctx_len"]
     eos = m.cfg["eos"]
     seq, resets, out = [], 0, []
@@ -88,6 +95,52 @@ def simulate(path, turns, maxgen, pen=True, stop=True):
             feed(t)
         out.append(dict(prompt=ids, gen=gen, reply=reply, pos=len(seq), ctx=ctx))
     return out, resets
+def simulate_instruct(m, bt, turns, maxgen_i, pen=True):
+    """Instruct models (header H_CHAT == 1): turn text = [separator when the context is not empty]
+    + prefix + line + suffix from the model's template, BOS only at an empty context, no sentence or
+    newline stop, generation ends at eos (not fed) or the stop id (fed, not printed, listed in gen)
+    or after maxgen_i tokens. Same repetition penalty and reset rule as the continuation loop."""
+    cfg = m.cfg
+    ctx, eos, stop = cfg["ctx_len"], cfg["eos"], cfg["stop"]
+    prefix, suffix, sep = [x.decode() for x in cfg["tmpl"]]
+    seq, resets, out = [], 0, []
+    ss = re_.Session(m)
+    x = None
+    def feed(t):
+        nonlocal seq, resets, ss, x
+        if len(seq) >= ctx:
+            seq, ss = [], re_.Session(m)
+            resets += 1
+        seq.append(t)
+        x = ss.step(t)
+    for text in turns:
+        if text == "/clear":
+            seq, ss = [], re_.Session(m)
+            out.append(dict(clear=True, pos=0, ctx=ctx))
+            continue
+        ids = bt.encode((sep if seq else "") + prefix + text + suffix)
+        if seq and bt.bos >= 0 and ids and ids[0] == bt.bos:
+            ids = ids[1:]
+        for t in ids:
+            feed(t)
+        gen, reply = [], b""
+        while len(gen) < maxgen_i:
+            logits = np.array(ss.logits(x), dtype=np.float32)
+            if pen:
+                penalize(logits, seq)
+            t = int(np.argmax(logits))
+            if t == eos:
+                break
+            gen.append(t)
+            if t == stop:
+                feed(t)
+                break
+            reply += decode_tok(bt, t)
+            feed(t)
+        out.append(dict(prompt=ids, gen=gen, reply=reply, pos=len(seq), ctx=ctx))
+    return out, resets
+def is_instruct(path):
+    return bool(re_.Model(open(path, "rb").read()).cfg.get("chat_kind"))
 def main():
     a = sys.argv[1:]
     def opt(n, d, conv=str):
@@ -96,6 +149,8 @@ def main():
         return d
     turns = opt("--turns", "hello", str).split("|")
     maxgen = opt("--maxgen", 8, int)
+    global MAXGEN_I
+    MAXGEN_I = opt("--maxgen-i", MAXGEN_I, int)
     timeout = opt("--timeout", 120, float)
     addr = opt("--model-addr", "0x00800000", str)
     flags = {}
@@ -104,6 +159,8 @@ def main():
         if flags[f]:
             a.remove(f)
     want_reset = flags["--expect-reset"]
+    if a[0] == "is-instruct":                   # host only: exit 0 when the model is an instruct model
+        return 0 if is_instruct(a[1]) else 1
     if a[0] == "stop-matters":                  # host only: does the stop rule change the reply?
         e1, _ = simulate(a[1], turns, maxgen)
         e2, _ = simulate(a[1], turns, maxgen, stop=False)
