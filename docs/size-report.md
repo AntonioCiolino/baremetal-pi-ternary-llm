@@ -65,7 +65,7 @@ Nothing here has run on real hardware. Unverified: boot on a Zero 2 W, the firmw
 | ctx chosen | 2048 (header ctx; the clamp was not needed), KV 160,432,128 bytes |
 | scratch + tokenizer work | about 450 KB (used 0x996DF00 total with KV) |
 | high-water (heap end) | 0x1DB6DF00; 21.5 MB spare below RAM_END |
-| int8 clamp limit | the heap would hold 2330 tokens at most: (182,452,224 - 450,304) / 78,336 |
+| int8 clamp limit | the heap would hold 2323 tokens at most: (182,452,224 - 450,304) / 78,336 |
 - Greedy vs the fp32 HF reference: 5/6 identical (`tests/run-llmtests.sh --real $FD/TriLM_830M.bin tests/ref/TriLM_830M-greedy.txt`). The miss ("The capital of France is", first diff at token 5) is a near tie: HF has 1533 where the engine takes 5112; `tools/ref_engine.py` on the packed file gives the same 5112, so the difference comes from int8 embedding/head quantisation, as for the 560M. Speed under QEMU 0.19 tok/s (not Pi speed). Tokenizer 39/39. One real chat turn each matches `ref_engine`.
 - Int4 embedding/head (note only, not implemented, not needed): saves about 77 MB (155 MB int8 -> 77 MB), would leave about 99 MB more heap. Not needed since 2048 tokens fit.
 - Margin: the 21.5 MB spare is only about 270 tokens of KV. Real hardware with `gpu_mem=16` untested; if the firmware or GPU takes more, the engine clamps ctx (tested by `ctx_clamp` in `make test-llm`) instead of failing. A 1.1B model is out of scope.
