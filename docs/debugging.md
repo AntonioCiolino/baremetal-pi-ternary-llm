@@ -1,0 +1,23 @@
+# Debugging and emulation
+
+## Tools to install (not present in the initial sandbox)
+- `qemu-system-aarch64` (Debian/Ubuntu: `qemu-system-arm`)
+- an AArch64 bare-metal toolchain (`aarch64-none-elf-*`, or `gcc-aarch64-linux-gnu`). Clang + `ld.lld` + `llvm-objcopy` also work and are what the Makefile falls back to.
+- `gdb-multiarch`
+
+## Emulation
+QEMU has no `raspi zero2w` machine. Check with `qemu-system-aarch64 -M help`.
+- `raspi3b`: BCM2837 (Cortex-A53 x4). Closest match to the Zero 2 W's BCM2710A1 (same peripheral base 0x3F000000). Use this. Older QEMU (before 6.x) only lists `raspi3`.
+- `raspi4b` (QEMU 9.0+): different SoC and peripheral base, not suitable.
+- Newer QEMU also has `raspi0`/`raspi1ap`/`raspi2b` for older chips, not relevant here.
+
+Limits: QEMU's model has UART0 (PL011), mini UART, GPIO, mailbox, and an SDHOST/EMMC device. Not all of them are complete, and RAM is 1 GiB (the Zero 2 W has 512 MB). The GPU firmware boot is skipped, so the kernel is loaded at 0x80000 directly. `-kernel` with a raw image works. `-sd sdcard.img` attaches an SD image (size must be a power of two).
+
+Run: `make run`. GDB: `make debug` (QEMU `-s -S`, then `target remote :1234`).
+
+## Real hardware
+- UART: USB-serial adapter on GPIO14 (TXD, pin 8), GPIO15 (RXD, pin 10), GND (pin 6), 115200 8N1. `config.txt` uses `dtoverlay=disable-bt` so PL011 owns these pins. Alternatively use the mini UART (`0x3F215000`), whose baud rate depends on the core clock.
+- JTAG: ARM JTAG is available on GPIO22-27 via `enable_jtag_gpio=1` in config.txt (ALT4 on GPIO22-27). Use OpenOCD with a Cortex-A53 target config and a JTAG adapter (e.g. FT2232H). Pins on the Zero 2 W are test pads or need soldering.
+
+## SD card boot files (FAT32 boot partition)
+`bootcode.bin`, `start.elf`, `fixup.dat` (from the [raspberrypi/firmware](https://github.com/raspberrypi/firmware/tree/master/boot) repo), plus `config.txt` (see `boot/config.txt`) and `kernel8.img` (from `make`). The `.dtb` file is optional with `disable_commandline_tags=1` but the firmware still loads `bcm2710-rpi-zero-2-w.dtb` if present.

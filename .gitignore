@@ -1,0 +1,8 @@
+build/*
+!build/.gitkeep
+*.o
+*.elf
+*.img
+*.bin
+*.map
+*.lst
