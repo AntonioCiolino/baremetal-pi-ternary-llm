@@ -18,7 +18,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modelfile as mf
 
-VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf", "smallctx", "bigctx")
+VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf", "smallctx", "bigctx", "int4", "int4odd")
 
 
 SP_PIECES = ["\u2581", "\u2581t", "\u2581th", "\u2581the", "th", "the", "he", "\u2581a", "a", "t", "h",
@@ -62,6 +62,10 @@ def make(variant="base", seed=1):
     rng = np.random.default_rng(seed)
     if variant in ("odd", "oddf"):
         L, H, F, NH, NKV, HD, V, CTX = 3, 80, 176, 3, 1, 48, 300, 64
+    elif variant == "int4":      # untied GQA, INT4 embedding and head, group 16 (4 groups)
+        L, H, F, NH, NKV, HD, V, CTX = 2, 64, 128, 4, 2, 16, 300, 128
+    elif variant == "int4odd":   # tied INT4 embedding/head, hidden 96 group 32 (3 groups), HD 24
+        L, H, F, NH, NKV, HD, V, CTX = 2, 96, 144, 4, 2, 24, 300, 128
     else:
         L, H, F, NH, HD, V, CTX = 2, 64, 128, 4, 16, 300, 128
         NKV = 2 if variant == "gqa" else 4
@@ -70,9 +74,9 @@ def make(variant="base", seed=1):
         if variant == "bigctx":
             CTX = 16384
     flags = 0 if variant == "oddf" else mf.FLAG_GATED
-    if variant not in ("untied", "odd"):
+    if variant not in ("untied", "odd", "int4"):
         flags |= mf.FLAG_TIED
-    if variant not in ("nosubln", "oddf"):
+    if variant not in ("nosubln", "oddf", "int4", "int4odd"):
         flags |= mf.FLAG_SUBLN
     fp = variant in ("nosubln", "oddf")
     cfg = dict(n_layers=L, hidden=H, ffn=F, n_heads=NH, n_kv_heads=NKV, head_dim=HD, vocab=V,
@@ -90,11 +94,22 @@ def make(variant="base", seed=1):
     def int8(r, c):
         return (rng.integers(-127, 128, size=(r, c)).astype(np.int8),
                 (0.01 + 0.01 * rng.random(r)).astype(np.float32))
-    q, s = int8(V, H)
-    w.add_int8(mf.GLOBAL, mf.R_EMBD, q, s)
-    if not flags & mf.FLAG_TIED:
+    def int4(r, c, g):
+        return (rng.integers(-7, 8, size=(r, c)).astype(np.int8),
+                (0.01 + 0.01 * rng.random((r, (c + g - 1) // g))).astype(np.float32))
+    if variant in ("int4", "int4odd"):
+        g = 16 if variant == "int4" else 32
+        q, s = int4(V, H, g)
+        w.add_int4(mf.GLOBAL, mf.R_EMBD, q, s, g)
+        if not flags & mf.FLAG_TIED:
+            q, s = int4(V, H, g)
+            w.add_int4(mf.GLOBAL, mf.R_OUTPUT, q, s, g)
+    else:
         q, s = int8(V, H)
-        w.add_int8(mf.GLOBAL, mf.R_OUTPUT, q, s)
+        w.add_int8(mf.GLOBAL, mf.R_EMBD, q, s)
+        if not flags & mf.FLAG_TIED:
+            q, s = int8(V, H)
+            w.add_int8(mf.GLOBAL, mf.R_OUTPUT, q, s)
     w.add_f32(mf.GLOBAL, mf.R_FNORM, norm(H))
     qd, kvd = NH * HD, NKV * HD
     for l in range(L):

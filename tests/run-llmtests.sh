@@ -129,7 +129,7 @@ fi
 TOK=1,17,42,99,250,3,7
 NG=8
 "$PY" tools/llm_test.py job "$T/seq.job" "load;seq:$TOK:$NG;unload"
-for v in base gqa untied nosubln odd oddf; do
+for v in base gqa untied nosubln odd oddf int4 int4odd; do
     "$PY" tools/llm_test.py expect "$T/exp-$v.json" "$T/tiny-$v.bin" --tokens $TOK --n $NG
     run_job $K "$T/seq.job" "$T/out-$v.txt" 20 "$T/tiny-$v.bin@0x00800000"
     "$PY" tools/llm_test.py check "$T/exp-$v.json" "$T/out-$v.txt" || fail "tiny-$v"
@@ -180,10 +180,12 @@ for v in base nosubln; do
     fi
 done
 # Mutations: each must make the comparison fail.
-for m in 1 2; do
+for m in 1 2 3; do
+    mv=base
+    [ $m = 3 ] && mv=int4
     make BUILD=build/llm-mut$m EXTRA_CFLAGS="-DLLM_JOB -DENGINE_MUTATE=$m" >/dev/null 2>&1 || fail "mutant $m build"
-    run_job build/llm-mut$m/kernel8.img "$T/seq.job" "$T/out-mut$m.txt" 20 "$T/tiny-base.bin@0x00800000"
-    if "$PY" tools/llm_test.py check "$T/exp-base.json" "$T/out-mut$m.txt" >/dev/null; then
+    run_job build/llm-mut$m/kernel8.img "$T/seq.job" "$T/out-mut$m.txt" 20 "$T/tiny-$mv.bin@0x00800000"
+    if "$PY" tools/llm_test.py check "$T/exp-$mv.json" "$T/out-mut$m.txt" >/dev/null; then
         fail "mutation $m was not detected"
     else
         echo "PASS mutation_$m detected"

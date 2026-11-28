@@ -143,7 +143,7 @@ def cmd_real_check(ref, uart, k, n):
         if got != want:
             ok = False
         tps = r["fwd"] / (r["ms"] / 1000) if r.get("ms") else 0
-        print(f"{tag} {e['prompt']!r}: engine {got} ref {want}"
+        print(f"{tag} {e.get('prompt', e.get('question'))!r}: engine {got} ref {want}"
               + (f" first diff at {first}" if first is not None else "")
               + f" top5 {[(i, round(v, 4)) for i, v in r['top5']]}"
               + f" ({r.get('ms')} ms, {r.get('fwd')} forwards, {tps:.3f} tok/s)")

@@ -2,7 +2,7 @@
 // from the file header and tensor table); nothing about a particular model is a constant
 // here. The order of operations follows docs/model-notes.md and tools/ref_engine.py:
 //
-//   x = embedding[tok] (int8 row * row scale)
+//   x = embedding[tok] (int8 row * row scale, or INT4 row * per-group scales)
 //   per layer:  n = rmsnorm(x, attn_norm)
 //               q, k, v = BitLinear(n)       (act_bits 8: int8 per-token activations and
 //                                             ternary_matvec; act_bits 0: float activations
@@ -15,7 +15,9 @@
 //               sub-LN (flag) before o; x += o(...)
 //               n = rmsnorm(x, ffn_norm); h = silu(gate(n)) * up(n) (gated) or silu(up(n))
 //               sub-LN (flag) before down; x += down(h)
-//   logits = head (int8 rows, tied = embedding) . rmsnorm(x, final_norm), times row scale.
+//   logits = head (int8 rows times row scale, or INT4 rows with per-group scales via
+//            dot_f32_i4; tied = embedding) . rmsnorm(x, final_norm).
+//   The embedding and head tensors are TT_INT8 or TT_INT4 (checked in engine_init).
 //
 // Memory: engine_init carves everything from the heap, which starts at the first 2MB block
 // above the model (heap_start from mmu.S, or above the model's real end when a model is
@@ -37,6 +39,7 @@
 // Build-time mutation hooks for tests/run-llmtests.sh (never set in normal builds):
 //   -DENGINE_MUTATE=1 RoPE pairs (2i, 2i+1) instead of (i, i + hd/2)
 //   -DENGINE_MUTATE=2 drop the attention residual (x = o(...) instead of x += o(...))
+//   -DENGINE_MUTATE=3 INT4 embedding lookup reads its group scales shifted by one group
 #include "model.inc"
 .equ E_READY,   0
 .equ E_L,       8
@@ -86,7 +89,9 @@
 .equ E_SYM,     352             // dims by symbol: 1, H, QD, KVD, F, V
 .equ E_KVSZ,    400
 .equ E_TOKW,    408             // tokenizer work area (TOK_WORK bytes)
-.equ E_SIZE,    448
+.equ E_EMB4,    448             // 1 when the embedding is INT4 (else INT8)
+.equ E_HEAD4,   456             // 1 when the head is INT4
+.equ E_SIZE,    464
 .global engine_init
 .global engine_reset
 .global engine_forward
@@ -157,7 +162,22 @@ chk:
     cmp     x6, x2
     b.ne    8f
     b       3f
-2:  cmp     w1, #TT_INT8
+2:  cmp     w1, #TT_INT4
+    b.ne    5f
+    add     x2, x5, #1              // INT4: stride >= ceil(cols/2), multiple of 64,
+    lsr     x2, x2, #1              // group a nonzero multiple of 16, scale table present
+    cmp     x6, x2
+    b.lo    8f
+    tst     x6, #63
+    b.ne    8f
+    ldr     w2, [x8, #T_GROUP]
+    cbz     w2, 8f
+    tst     w2, #15
+    b.ne    8f
+    ldr     x2, [x8, #T_RSCALE]
+    cbz     x2, 8f
+    b       3f
+5:  cmp     w1, #TT_INT8
     b.ne    4f
     cmp     x6, x5
     b.lo    8f
@@ -243,17 +263,28 @@ engine_init:
     // Global tensors.
     ldr     x8, [x19, #S_EMBD]
     cbz     x8, 91f
-    mov     w1, #TT_INT8
+    ldr     w1, [x8, #T_TYPE]
+    cmp     w1, #TT_INT4
+    mov     w2, #TT_INT8
+    csel    w1, w1, w2, eq          // INT4 or INT8; chk rejects anything else
+    cset    x24, eq
+    str     x24, [x20, #E_EMB4]
     mov     x2, #5
     mov     x3, #1
     bl      chk
     cbnz    w0, 91f
     str     x8, [x20, #E_EMB]
+    str     x24, [x20, #E_HEAD4]    // tied: head = embedding
     ldr     x0, [x20, #E_FLAGS]
     tbnz    x0, #0, 2f              // tied: head = embedding
     ldr     x8, [x19, #S_OUT]
     cbz     x8, 91f
-    mov     w1, #TT_INT8
+    ldr     w1, [x8, #T_TYPE]
+    cmp     w1, #TT_INT4
+    mov     w2, #TT_INT8
+    csel    w1, w1, w2, eq
+    cset    x24, eq
+    str     x24, [x20, #E_HEAD4]
     mov     x2, #5
     mov     x3, #1
     bl      chk
@@ -639,10 +670,28 @@ engine_forward:
     ldr     x3, [x9, #T_RSCALE]
     ldr     x4, [x19, #E_MBASE]
     add     x3, x3, x4
+    ldr     x2, [x19, #E_EMB4]
+    cbnz    x2, 12f
     ldr     s0, [x3, x21, lsl #2]
     ldr     x0, [x19, #E_X]
     ldr     x2, [x19, #E_H]
     bl      axpy_i8
+    b       13f
+12: ldr     w5, [x9, #T_GROUP]      // INT4: this row's scales start at row * ceil(H/group)
+    ldr     x2, [x19, #E_H]
+    add     x6, x2, x5
+    sub     x6, x6, #1
+    udiv    x6, x6, x5
+    madd    x4, x21, x6, xzr
+    add     x4, x3, x4, lsl #2
+#if defined(ENGINE_MUTATE) && ENGINE_MUTATE == 3
+    add     x4, x4, #4              // mutant: scales shifted by one group
+#endif
+    mov     x3, x5
+    fmov    s0, #1.0
+    ldr     x0, [x19, #E_X]
+    bl      axpy_i4
+13:
     mov     x21, #0                 // layer
 20: ldr     x22, [x19, #E_LTAB]
     add     x22, x22, x21, lsl #7   // this layer's 16 entry pointers
@@ -854,6 +903,8 @@ engine_forward:
     add     x27, x27, x0            // row scales
     ldr     x28, [x19, #E_LOG]
     mov     x23, #0
+    ldr     x0, [x19, #E_HEAD4]
+    cbnz    x0, 55f
 50: ldr     x0, [x19, #E_XB]
     mov     x1, x25
     ldr     x2, [x19, #E_H]
@@ -866,6 +917,27 @@ engine_forward:
     ldr     x0, [x19, #E_V]
     cmp     x23, x0
     b.lo    50b
+    b       57f
+55: ldr     w24, [x9, #T_GROUP]     // INT4 head: scales of row r start at r * ceil(H/group)
+    ldr     x2, [x19, #E_H]
+    add     x22, x2, x24
+    sub     x22, x22, #1
+    udiv    x22, x22, x24
+    lsl     x22, x22, #2            // scale bytes per row
+56: ldr     x0, [x19, #E_XB]
+    mov     x1, x25
+    ldr     x2, [x19, #E_H]
+    mov     x3, x24
+    mov     x4, x27
+    bl      dot_f32_i4
+    str     s0, [x28, x23, lsl #2]
+    add     x25, x25, x26
+    add     x27, x27, x22
+    add     x23, x23, #1
+    ldr     x0, [x19, #E_V]
+    cmp     x23, x0
+    b.lo    56b
+57:
     ldr     x0, =model_state
     add     x1, x20, #1
     str     x1, [x0, #S_POS]

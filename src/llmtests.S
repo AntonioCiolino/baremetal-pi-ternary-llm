@@ -45,6 +45,8 @@ llm_tests:
     add     x21, x21, x0
     bl      t_fmath
     add     x21, x21, x0
+    bl      t_int4
+    add     x21, x21, x0
     mov     x0, x21
     ldr     x21, [sp, #32]
     ldp     x19, x20, [sp, #16]
@@ -375,6 +377,190 @@ t_quant:
     ldp     x29, x30, [sp], #64
     ret
 
+// t_int4: dot_f32_i4 and axpy_i4 against scalar references (integer codes, power-of-two
+// scales, so every sum is exact and the comparison is bit-exact). Case entry: dot name,
+// axpy name, n, group, mode (0 normal buffers with one float of sentinel after the axpy
+// output, 1 the row bytes end at the guard page, 2 the activations / axpy output end at it).
+t_int4:
+    stp     x29, x30, [sp, #-96]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    stp     x27, x28, [sp, #80]
+    mov     x28, #0
+    adr     x19, i4_cases
+    adr     x20, i4_cases_end
+1:  cmp     x19, x20
+    b.hs    9f
+    ldp     x22, x23, [x19, #16]    // n, group
+    ldr     x24, [x19, #32]         // mode
+    // row bytes (kernel reads ceil(n/2)), activations float((i*5)%9-4)
+    ldr     x0, =i4_row
+    mov     x1, #0
+2:  mov     w2, #37
+    madd    w2, w1, w2, w2          // (j + 1) * 37
+    add     w2, w2, #11
+    strb    w2, [x0, x1]
+    add     x1, x1, #1
+    cmp     x1, #128
+    b.lo    2b
+    ldr     x0, =i4_act
+    ldr     x1, =i4_out
+    mov     x2, #0
+    mov     w5, #9
+3:  cmp     x2, #130
+    b.hs    4f
+    mov     w3, #5
+    mul     w3, w2, w3
+    udiv    w4, w3, w5
+    msub    w3, w4, w5, w3
+    sub     w3, w3, #4
+    scvtf   s0, w3
+    str     s0, [x0, x2, lsl #2]
+    mov     w3, #3
+    udiv    w4, w2, w3
+    msub    w3, w4, w3, w2
+    scvtf   s0, w3
+    str     s0, [x1, x2, lsl #2]
+    add     x2, x2, #1
+    b       3b
+4:  ldr     x25, =i4_row            // row pointer for the kernel
+    ldr     x26, =i4_act
+    ldr     x27, =__guard_end
+    sub     x27, x27, #4096         // start of the unmapped page
+    cmp     x24, #1
+    b.ne    5f
+    add     x0, x22, #1
+    lsr     x2, x0, #1
+    sub     x25, x27, x2
+    mov     x0, x25
+    ldr     x1, =i4_row
+    bl      llt_copy
+5:  cmp     x24, #2
+    b.ne    6f
+    sub     x26, x27, x22, lsl #2
+    mov     x0, x26
+    ldr     x1, =i4_act
+    lsl     x2, x22, #2
+    bl      llt_copy
+    // dot reference and kernel
+6:  ldr     x0, =i4_row
+    ldr     x1, =i4_act
+    mov     x2, x22
+    mov     x3, x23
+    adr     x4, i4_sc
+    bl      i4_refdot
+    ldr     x9, =i4_want
+    str     s0, [x9]
+    mov     x0, x26
+    mov     x1, x25
+    mov     x2, x22
+    mov     x3, x23
+    adr     x4, i4_sc
+    bl      dot_f32_i4
+    ldr     x9, =i4_got
+    str     s0, [x9]
+    ldr     x0, =i4_got
+    ldr     x1, =i4_want
+    mov     x2, #1
+    adr     x9, tol_exact
+    ldr     s0, [x9]
+    bl      llt_fcmp
+    ldr     x1, [x19]
+    bl      llt_result
+    add     x28, x28, x0
+    // axpy: want = out + 0.5 * q * scale; kernel works on i4_out (or the guard-end copy)
+    ldr     x0, =i4_row
+    ldr     x1, =i4_out
+    mov     x2, x22
+    mov     x3, x23
+    adr     x4, i4_sc
+    ldr     x5, =i4_want
+    bl      i4_refaxpy
+    ldr     x26, =i4_out
+    cmp     x24, #2
+    b.ne    7f
+    sub     x26, x27, x22, lsl #2
+    mov     x0, x26
+    ldr     x1, =i4_out
+    lsl     x2, x22, #2
+    bl      llt_copy
+7:  mov     x0, x26
+    mov     x1, x25
+    mov     x2, x22
+    mov     x3, x23
+    adr     x4, i4_sc
+    fmov    s0, #0.5
+    bl      axpy_i4
+    mov     x0, x26
+    ldr     x1, =i4_want
+    mov     x2, x22
+    cmp     x24, #0
+    cinc    x2, x2, eq              // mode 0: also compare the sentinel float after the output
+    adr     x9, tol_exact
+    ldr     s0, [x9]
+    bl      llt_fcmp
+    ldr     x1, [x19, #8]
+    bl      llt_result
+    add     x28, x28, x0
+    add     x19, x19, #40
+    b       1b
+9:  mov     x0, x28
+    ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x25, x26, [sp, #64]
+    ldp     x27, x28, [sp, #80]
+    ldp     x29, x30, [sp], #96
+    ret
+// i4_refdot(x0 = row, x1 = act, x2 = n, x3 = group, x4 = scales) -> s0, one element at a time.
+i4_refdot:
+    mov     x5, #0
+    movi    d16, #0
+1:  cmp     x5, x2
+    b.hs    9f
+    lsr     x6, x5, #1
+    ldrb    w7, [x0, x6]
+    and     w8, w5, #1
+    lsl     w8, w8, #2
+    lsr     w7, w7, w8
+    sbfx    w7, w7, #0, #4
+    udiv    x9, x5, x3
+    ldr     s17, [x4, x9, lsl #2]
+    ldr     s18, [x1, x5, lsl #2]
+    scvtf   s19, w7
+    fmul    s19, s19, s17
+    fmadd   s16, s18, s19, s16
+    add     x5, x5, #1
+    b       1b
+9:  fmov    s0, s16
+    ret
+// i4_refaxpy(x0 = row, x1 = src floats, x2 = n, x3 = group, x4 = scales, x5 = dst floats):
+// dst[i] = src[i] + 0.5 * q * scale, then dst[n] = src[n] (the sentinel).
+i4_refaxpy:
+    mov     x6, #0
+    fmov    s16, #0.5
+1:  cmp     x6, x2
+    b.hs    9f
+    lsr     x7, x6, #1
+    ldrb    w8, [x0, x7]
+    and     w9, w6, #1
+    lsl     w9, w9, #2
+    lsr     w8, w8, w9
+    sbfx    w8, w8, #0, #4
+    udiv    x9, x6, x3
+    ldr     s17, [x4, x9, lsl #2]
+    scvtf   s19, w8
+    fmul    s19, s19, s17
+    ldr     s18, [x1, x6, lsl #2]
+    fmadd   s18, s19, s16, s18
+    str     s18, [x5, x6, lsl #2]
+    add     x6, x6, #1
+    b       1b
+9:  ldr     s18, [x1, x2, lsl #2]
+    str     s18, [x5, x2, lsl #2]
+    ret
 // t_fmath -> x0 failures.
 .macro CMPF got, want, n, tol, name
     ldr     x0, =\got
@@ -866,6 +1052,61 @@ n_argmax_tie: .asciz "argmax_first_of_tie"
 n_argmax_neg: .asciz "argmax_all_negative"
 n_argmax_1:  .asciz "argmax_n1"
 n_argmax_0:  .asciz "argmax_n0"
+i4_cases:
+    .quad n_i4d0, n_i4a0, 16, 16, 0
+    .quad n_i4d1, n_i4a1, 16, 32, 0
+    .quad n_i4d2, n_i4a2, 48, 16, 0
+    .quad n_i4d3, n_i4a3, 37, 16, 0
+    .quad n_i4d4, n_i4a4, 100, 32, 0
+    .quad n_i4d5, n_i4a5, 64, 64, 0
+    .quad n_i4d6, n_i4a6, 7, 16, 0
+    .quad n_i4d7, n_i4a7, 0, 16, 0
+    .quad n_i4d8, n_i4a8, 33, 32, 0
+    .quad n_i4d9, n_i4a9, 130, 64, 0
+    .quad n_i4d10, n_i4a10, 37, 16, 1
+    .quad n_i4d11, n_i4a11, 100, 32, 1
+    .quad n_i4d12, n_i4a12, 16, 16, 1
+    .quad n_i4d13, n_i4a13, 0, 16, 1
+    .quad n_i4d14, n_i4a14, 37, 16, 2
+    .quad n_i4d15, n_i4a15, 100, 32, 2
+    .quad n_i4d16, n_i4a16, 64, 64, 2
+i4_cases_end:
+.balign 4
+i4_sc: .float 0.5, -0.25, 2.0, 1.0, 0.5, -0.25, 2.0, 1.0, 0.5, -0.25, 2.0, 1.0, 0.5, -0.25, 2.0, 1.0
+n_i4d0: .asciz "int4_dot_1x16"
+n_i4a0: .asciz "int4_axpy_1x16"
+n_i4d1: .asciz "int4_dot_16_g32"
+n_i4a1: .asciz "int4_axpy_16_g32"
+n_i4d2: .asciz "int4_dot_48_g16"
+n_i4a2: .asciz "int4_axpy_48_g16"
+n_i4d3: .asciz "int4_dot_37_g16"
+n_i4a3: .asciz "int4_axpy_37_g16"
+n_i4d4: .asciz "int4_dot_100_g32"
+n_i4a4: .asciz "int4_axpy_100_g32"
+n_i4d5: .asciz "int4_dot_64_g64"
+n_i4a5: .asciz "int4_axpy_64_g64"
+n_i4d6: .asciz "int4_dot_7_g16"
+n_i4a6: .asciz "int4_axpy_7_g16"
+n_i4d7: .asciz "int4_dot_n0"
+n_i4a7: .asciz "int4_axpy_n0"
+n_i4d8: .asciz "int4_dot_33_g32"
+n_i4a8: .asciz "int4_axpy_33_g32"
+n_i4d9: .asciz "int4_dot_130_g64"
+n_i4a9: .asciz "int4_axpy_130_g64"
+n_i4d10: .asciz "int4_dot_guard_row_37"
+n_i4a10: .asciz "int4_axpy_guard_row_37"
+n_i4d11: .asciz "int4_dot_guard_row_100"
+n_i4a11: .asciz "int4_axpy_guard_row_100"
+n_i4d12: .asciz "int4_dot_guard_row_16"
+n_i4a12: .asciz "int4_axpy_guard_row_16"
+n_i4d13: .asciz "int4_dot_guard_row_n0"
+n_i4a13: .asciz "int4_axpy_guard_row_n0"
+n_i4d14: .asciz "int4_dot_guard_act_37"
+n_i4a14: .asciz "int4_axpy_guard_act_37"
+n_i4d15: .asciz "int4_dot_guard_act_100"
+n_i4a15: .asciz "int4_axpy_guard_act_100"
+n_i4d16: .asciz "int4_dot_guard_act_64"
+n_i4a16: .asciz "int4_axpy_guard_act_64"
 #include "fmath_vectors.inc"
 .section .bss
 .balign 64
@@ -877,3 +1118,8 @@ mv_want: .skip 64
 llt_tmp: .skip 256
 llt_bad: .skip 16
 llt_rng: .skip 8
+i4_row:  .skip 128
+i4_act:  .skip 528
+i4_out:  .skip 528
+i4_want: .skip 528
+i4_got:  .skip 16

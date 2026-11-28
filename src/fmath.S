@@ -14,6 +14,14 @@
 //   vec_*:    one rounding per element (exact IEEE).
 //   dot_f32_i8, axpy_i8: float x int8 for the KV cache, embedding and head (int8 converted
 //             exactly to float, fmla accumulation).
+//   dot_f32_i4, axpy_i4: float x INT4 rows (embedding and head of Falcon-E): two signed
+//             nibbles per byte (element 2j in the low nibble of byte j), one f32 scale per
+//             `group` elements. The group must be a multiple of 16 (model_check requires it),
+//             so only the last group of a row can end in a partial 16-block; that tail is
+//             scalar. Reads exactly ceil(n/2) row bytes, n floats, ceil(n/group) scales.
+//             dot_f32_i4: per group, 4+4 lane fmla partial sums of act * float(q), reduced,
+//             then multiplied by the group scale and added to the row sum (the order differs
+//             from a sequential sum by float rounding only).
 .global expf
 .global silu
 .global softmax
@@ -25,6 +33,8 @@
 .global argmax_f32
 .global dot_f32_i8
 .global axpy_i8
+.global dot_f32_i4
+.global axpy_i4
 .section .text
 // float expf(float x /*s0*/) -> s0. Clobbers v0-v5, w9, w10.
 expf:
@@ -308,3 +318,138 @@ axpy_i8:
     subs    x4, x4, #1
     b.ne    3b
 4:  ret
+// Unpack 8 bytes of INT4 in v1.8b to 16 sign-extended int8 in v1.16b (element 2j = low
+// nibble of byte j). Clobbers v2, v3.
+.macro UNPACK4
+    shl     v2.8b, v1.8b, #4
+    sshr    v2.8b, v2.8b, #4
+    sshr    v3.8b, v1.8b, #4
+    zip1    v1.16b, v2.16b, v3.16b
+.endm
+// float dot_f32_i4(const float *a /*x0*/, const uint8_t *row /*x1*/, uint64_t n /*x2*/,
+//                  uint64_t group /*x3*/, const float *scales /*x4*/) -> s0.
+// Clobbers v0-v7, x0-x10. group must be a nonzero multiple of 16.
+dot_f32_i4:
+    movi    d7, #0
+1:  cbz     x2, 9f
+    cmp     x2, x3
+    csel    x5, x2, x3, lo          // elements in this group
+    sub     x2, x2, x5
+    movi    v0.4s, #0
+    movi    v6.4s, #0
+    lsr     x6, x5, #4
+    cbz     x6, 3f
+2:  ldr     d1, [x1], #8
+    UNPACK4
+    sxtl    v2.8h, v1.8b
+    sxtl2   v3.8h, v1.16b
+    sxtl    v4.4s, v2.4h
+    scvtf   v4.4s, v4.4s
+    ldr     q5, [x0], #16
+    fmla    v0.4s, v4.4s, v5.4s
+    sxtl2   v4.4s, v2.8h
+    scvtf   v4.4s, v4.4s
+    ldr     q5, [x0], #16
+    fmla    v6.4s, v4.4s, v5.4s
+    sxtl    v4.4s, v3.4h
+    scvtf   v4.4s, v4.4s
+    ldr     q5, [x0], #16
+    fmla    v0.4s, v4.4s, v5.4s
+    sxtl2   v4.4s, v3.8h
+    scvtf   v4.4s, v4.4s
+    ldr     q5, [x0], #16
+    fmla    v6.4s, v4.4s, v5.4s
+    subs    x6, x6, #1
+    b.ne    2b
+3:  fadd    v0.4s, v0.4s, v6.4s
+    faddp   v0.4s, v0.4s, v0.4s
+    faddp   s0, v0.2s
+    and     x6, x5, #15             // scalar tail (last group only)
+    lsr     x7, x6, #1
+    cbz     x7, 5f
+4:  ldrb    w8, [x1], #1
+    sbfx    w9, w8, #0, #4
+    sbfx    w10, w8, #4, #4
+    ldr     s1, [x0], #4
+    scvtf   s2, w9
+    fmadd   s0, s1, s2, s0
+    ldr     s1, [x0], #4
+    scvtf   s2, w10
+    fmadd   s0, s1, s2, s0
+    subs    x7, x7, #1
+    b.ne    4b
+5:  tbz     x6, #0, 6f
+    ldrb    w8, [x1], #1
+    sbfx    w9, w8, #0, #4
+    ldr     s1, [x0], #4
+    scvtf   s2, w9
+    fmadd   s0, s1, s2, s0
+6:  ldr     s1, [x4], #4
+    fmadd   s7, s0, s1, s7
+    b       1b
+9:  fmov    s0, s7
+    ret
+// void axpy_i4(float *out /*x0*/, const uint8_t *row /*x1*/, uint64_t n /*x2*/,
+//              uint64_t group /*x3*/, const float *scales /*x4*/, float c /*s0*/)
+// out[i] += c * scale[i / group] * q[i]. Clobbers v1-v6, x0-x10 (s0 kept).
+axpy_i4:
+1:  cbz     x2, 9f
+    cmp     x2, x3
+    csel    x5, x2, x3, lo
+    sub     x2, x2, x5
+    ldr     s6, [x4], #4
+    fmul    s6, s6, s0              // c * group scale
+    dup     v6.4s, v6.s[0]
+    lsr     x6, x5, #4
+    cbz     x6, 3f
+2:  ldr     d1, [x1], #8
+    UNPACK4
+    sxtl    v2.8h, v1.8b
+    sxtl2   v3.8h, v1.16b
+    sxtl    v4.4s, v2.4h
+    scvtf   v4.4s, v4.4s
+    ldr     q5, [x0]
+    fmla    v5.4s, v4.4s, v6.4s
+    str     q5, [x0], #16
+    sxtl2   v4.4s, v2.8h
+    scvtf   v4.4s, v4.4s
+    ldr     q5, [x0]
+    fmla    v5.4s, v4.4s, v6.4s
+    str     q5, [x0], #16
+    sxtl    v4.4s, v3.4h
+    scvtf   v4.4s, v4.4s
+    ldr     q5, [x0]
+    fmla    v5.4s, v4.4s, v6.4s
+    str     q5, [x0], #16
+    sxtl2   v4.4s, v3.8h
+    scvtf   v4.4s, v4.4s
+    ldr     q5, [x0]
+    fmla    v5.4s, v4.4s, v6.4s
+    str     q5, [x0], #16
+    subs    x6, x6, #1
+    b.ne    2b
+3:  and     x6, x5, #15
+    lsr     x7, x6, #1
+    cbz     x7, 5f
+4:  ldrb    w8, [x1], #1
+    sbfx    w9, w8, #0, #4
+    sbfx    w10, w8, #4, #4
+    scvtf   s2, w9
+    ldr     s1, [x0]
+    fmadd   s1, s2, s6, s1
+    str     s1, [x0], #4
+    scvtf   s2, w10
+    ldr     s1, [x0]
+    fmadd   s1, s2, s6, s1
+    str     s1, [x0], #4
+    subs    x7, x7, #1
+    b.ne    4b
+5:  tbz     x6, #0, 1b
+    ldrb    w8, [x1], #1
+    sbfx    w9, w8, #0, #4
+    scvtf   s2, w9
+    ldr     s1, [x0]
+    fmadd   s1, s2, s6, s1
+    str     s1, [x0], #4
+    b       1b
+9:  ret
