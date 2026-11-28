@@ -36,3 +36,6 @@ heat.
    about 6e-6 on early layers); QEMU confirms a few cases on each real model.
 
 Measure before and after: wall time of `make test-llm` and of the slow tier, per suite.
+
+## TODO (deferred by user decision, falcon-e-1b-instruct converge pass)
+Slow real-model checks not rerun in this pass, pending the QEMU test-speed rework: TriLM 560M/830M `--real` (expect 5/6 each), bitnet `--real` (6/6) and `--chat`, Falcon `--real` and long `--chat`. Run them after the tiered test process lands.
