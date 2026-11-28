@@ -27,6 +27,9 @@ main:
     movi    v0.16b, #0              // would trap if NEON were disabled
     adr     x0, neon_ok
     bl      uart_puts
+#ifdef FAULT_TEST
+    bl      fault_test              // never returns: ends in an exception (see faulttest.S)
+#endif
 
     adr     x19, cases
     adr     x20, cases_end
@@ -159,6 +162,8 @@ main:
     b       1b
 
 9:  bl      guard_tests
+    add     x21, x21, x0
+    bl      guard_zero_tests
     add     x21, x21, x0
     cbnz    x21, 10f
     adr     x0, selftest_pass
@@ -307,6 +312,37 @@ g_v:
     ldp     x29, x30, [sp], #112
     ret
 
+// guard_zero_tests() -> x0 = failure count. With nblocks == 0 both kernels must return 0
+// without touching either pointer, so both point at the unmapped last guard page: any load
+// faults into fault_handler.
+guard_zero_tests:
+    stp     x29, x30, [sp, #-32]!
+    stp     x19, x20, [sp, #16]
+    ldr     x19, =__guard_end
+    sub     x19, x19, #4096
+    mov     x20, #0
+    mov     x0, x19
+    mov     x1, x19
+    mov     x2, #0
+    bl      ternary_dot_i8
+    mov     w1, #0
+    adr     x2, zero_name
+    adr     x3, kind_i8
+    bl      check
+    add     x20, x20, x0
+    mov     x0, x19
+    mov     x1, x19
+    mov     x2, #0
+    bl      ternary_dot_packed2
+    mov     w1, #0
+    adr     x2, zero_name
+    adr     x3, kind_packed
+    bl      check
+    add     x0, x20, x0
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
+zero_name: .asciz "guard_nblocks_0"
 // g_check_i8 / g_check_packed(w0 = got, w1 = want): build the case name from x20
 // (variant) and x19 (nblocks), compare, add the failure to x21.
 g_check_i8:

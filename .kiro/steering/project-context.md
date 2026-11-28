@@ -12,10 +12,10 @@ Bare-metal AArch64 assembly for the Raspberry Pi Zero 2 W (BCM2710A1, 4x Cortex-
 ## Status
 Done and tested under QEMU only. Nothing has run on real hardware.
 - Boot: QEMU raspi3b enters at EL2. `boot.S` drops to EL1, sets `CPACR_EL1.FPEN` to enable NEON, and sets `SCTLR_EL1` explicitly. Cores 1-3 are parked.
-- MMU (`mmu.S`): identity map. RAM up to `RAM_END` (448 MB) is Normal write-back cacheable. Peripherals at 0x3F000000 and 0x40000000 are Device. A 2 MB guard arena has an unmapped last page.
-- Exception vectors (`vectors.S`) print ESR, FAR and ELR, then `SELFTEST FAIL`.
+- MMU (`mmu.S`): identity map with W^X (WXN set): `.text` RX, `.rodata` RO, `.data`/`.bss`/heap RW NX, `.model` RO NX on a 2 MB boundary. Unmapped page 0..0x80000 and an unmapped page between `.bss` and the stack. RAM up to `RAM_END` = 512 MB - `GPU_MEM_MB` (496 MB, `gpu_mem=16` in config.txt) is Normal write-back cacheable. Peripherals at 0x3F000000 and 0x40000000 are Device. A 2 MB guard arena has an unmapped last page.
+- Exception vectors (`vectors.S`) print ESR and full 64-bit FAR and ELR, then `SELFTEST FAIL`.
 - Kernels (`ternary.S`): `ternary_dot_i8` and `ternary_dot_packed2`. Packed codes: 00=0, 01=+1, 11=-1, 10 reserved (counts as 0). Both take `nblocks` = elements/16, handle the tail without over-reading, and use no multiply instructions. Packed stream size is `ceil(nblocks/4)*16` bytes with `00` padding.
-- Tests: `make test` or `./build.sh test` runs a QEMU self-test. Expect 119 PASS lines and `SELFTEST PASS`. It includes guard-page over-read tests. Mutation checks (e.g. `cmlt` to `cmgt`, dropping the final subtraction) make it fail.
+- Tests: `make test` or `./build.sh test` runs a QEMU self-test. Expect 121 PASS lines and `SELFTEST PASS`. It includes guard-page over-read tests, including `nblocks == 0`. `make test-faults` runs 7 negative tests for the memory protections plus a `gpu_mem` consistency check. Mutation checks (e.g. `cmlt` to `cmgt`, dropping the final subtraction) make it fail.
 
 ## Design decisions and fixes to the original snippet
 The user supplied conceptual material, a NEON ternary dot-product snippet and a `start.s`. Corrections made:
@@ -27,13 +27,9 @@ The user supplied conceptual material, a NEON ternary dot-product snippet and a 
 - `arm_control=0x200` is legacy. Use `arm_64bit=1`.
 
 ## Open items
-- No gap between the page tables and the stack. A stack overflow corrupts translation tables.
-- The fault handler prints only the low 32 bits of FAR and ELR.
-- `nblocks == 0` is not tested at the guard page.
-- `RAM_END` is hardcoded at 448 MB and `gpu_mem` is unset in `boot/config.txt`. Keep `RAM_END <= 512 MB - gpu_mem`.
-- RAM is mapped RWX.
-- Real-hardware boot has never been tried.
-- Next step: the model layer (weight format, layers, tokenizer). The model choice is TBD.
+- `gpu_mem=16` and `RAM_END` = 496 MB are untried on hardware. Fallback: `gpu_mem=32`, `GPU_MEM_MB=32`.
+- Real-hardware boot has never been tried. QEMU raspi3b is the only emulator in use.
+- Next step: the model layer (weight format, layers, tokenizer). Target is a 0.6B ternary model in 512 MB; the model choice is TBD.
 
 ## Layout
 - `src/`: `boot.S`, `mmu.S`, `vectors.S`, `ternary.S`, `main.S` (self-test)

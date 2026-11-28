@@ -23,6 +23,7 @@
 .global uart_puts
 .global uart_putc
 .global uart_put_hex32
+.global uart_put_hex64
 .global uart_put_dec
 _start:
     mrs     x0, mpidr_el1
@@ -154,6 +155,17 @@ uart_put_hex32:
     subs    w6, w6, #4
     b.ge    10b
     ret     x5
+
+// x0 = value, prints 16 hex digits. Clobbers x1-x6 and x11-x12, like the other helpers
+// (x11 and x12 hold the return address and the value across the two hex32 calls).
+uart_put_hex64:
+    mov     x11, x30
+    mov     x12, x0
+    lsr     x0, x12, #32
+    bl      uart_put_hex32
+    mov     w0, w12
+    bl      uart_put_hex32
+    ret     x11
 
 // w0 = signed 32-bit value, prints decimal
 uart_put_dec:

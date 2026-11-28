@@ -26,12 +26,17 @@ Sizes and padding:
 - Alignment: boot leaves `SCTLR_EL1.A = 0`, so any alignment is legal in Normal memory. Use 16 bytes, or 64 for whole cache lines. Never pass pointers into Device memory (unaligned Device accesses fault). The linker script and `main.S` buffers use 64-byte alignment and sizes.
 
 ## Memory map, MMU and caches (`src/mmu.S`)
-`mmu_init` builds an identity map before enabling the MMU, D-cache and I-cache (`SCTLR_EL1` M, C, I set, A clear):
-- `0` to `RAM_END` (`0x1C000000`, 448 MB): Normal, write-back cacheable, inner shareable (MAIR index 1). `RAM_END` is a constant in `mmu.S`. The Zero 2 W has 512 MB shared with the GPU, and the `gpu_mem` setting sets the split (`boot/config.txt` does not set it yet, so the firmware default applies), so RAM_END must stay at or below `512 MB - gpu_mem`. Raise or lower it together with `gpu_mem`. The area from `RAM_END` to `0x3F000000` is unmapped and faults.
-- `0x3F000000` to `0x40000000` (peripherals) and `0x40000000` (ARM local peripherals, 1 GB block): Device-nGnRnE (MAIR index 0).
+`mmu_init` builds an identity map before enabling the MMU, D-cache and I-cache (`SCTLR_EL1` M, C, I, WXN set, A clear). No page is both writable and executable:
+- `0` to `0x80000`: unmapped, so null pointers fault.
+- `.text`: read-only, executable. `.rodata`: read-only. `.data`: read-write, never executable. These use 4 KB pages in the first 2 MB block and must fit in it (`link.ld` asserts this).
+- `.model`: starts on a 2 MB boundary (so the image can carry up to 1.5 MB of zero padding before it), mapped read-only with 2 MB blocks. An empty `.model` costs nothing.
+- `.bss`, the page tables and the stack share one 2 MB block with 4 KB pages. The page between `.bss` and the stack (`__stack_guard`) is invalid, so a stack overflow faults before it can reach the page tables. The stack is 64 KB.
+- Other RAM up to `RAM_END`: read-write, never executable (heap, KV cache, activations), Normal write-back cacheable, inner shareable.
+- `RAM_END` = `512 MB - GPU_MEM_MB`, 496 MB (`0x1F000000`) now. `GPU_MEM_MB` in `mmu.S` must equal `gpu_mem` in `boot/config.txt` (currently 16, the firmware minimum). `make test-faults` checks they match. `gpu_mem=16` has not been tried on hardware; if the Pi does not boot, raise it to 32 and change `GPU_MEM_MB` to 32. From `RAM_END` to `0x3F000000` is unmapped and faults.
+- `0x3F000000` to `0x40000000` (peripherals) and `0x40000000` (ARM local peripherals, 1 GB block): Device-nGnRnE.
 - A 2 MB guard arena (`__guard_start` to `__guard_end`, NOLOAD) is mapped with 4 KB pages and the last page is invalid, so the self-test can place buffers right before it and catch over-reads.
-- `vectors.S` installs `VBAR_EL1`. Any exception prints `EXCEPTION esr= far= elr=` and `SELFTEST FAIL`, then parks.
-
+- `vectors.S` installs `VBAR_EL1`. Any exception prints `EXCEPTION esr= far= elr=` (full 64-bit FAR and ELR) and `SELFTEST FAIL`, then parks.
+`make test-faults` (`tests/run-faulttests.sh`, cases in `src/faulttest.S`) builds one kernel per forbidden access and checks the syndrome and fault address: write to `.text`, write to `.rodata`, execute from `.data`, execute from heap, stack overflow, null read, read at `RAM_END`.
 ## Embedding model weights
 The linker script has a `.model` output section (64-byte aligned start, zero-padded to a multiple of 64 at the end, symbols `__model_start` and `__model_end`). Embed a packed weight file with:
 ```
@@ -40,7 +45,7 @@ The linker script has a `.model` output section (64-byte aligned start, zero-pad
 model_weights:
     .incbin "weights.bin"
 ```
-100M ternary parameters at 2 bits each are about 25 MB, so the whole model fits in the 448 MB RAM_END map with room for activations and stacks. `kernel8.img` grows by the same amount and is loaded by the firmware at 0x80000. The file must already be padded to `ceil(nblocks/4)*16` bytes with `00` fields.
+100M ternary parameters at 2 bits each are about 25 MB, so the whole model fits below RAM_END with room for activations and stacks. `kernel8.img` grows by the same amount and is loaded by the firmware at 0x80000. The file must already be padded to `ceil(nblocks/4)*16` bytes with `00` fields.
 
 MMU and cache setup has only been run under QEMU. It is untested on real hardware.
 

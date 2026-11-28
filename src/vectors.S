@@ -30,12 +30,12 @@ fault_handler:
     bl      uart_put_hex32
     adr     x0, msg_far
     bl      uart_puts
-    mov     w0, w20
-    bl      uart_put_hex32
+    mov     x0, x20
+    bl      uart_put_hex64
     adr     x0, msg_elr
     bl      uart_puts
-    mov     w0, w21
-    bl      uart_put_hex32
+    mov     x0, x21
+    bl      uart_put_hex64
     adr     x0, msg_fail
     bl      uart_puts
 1:  wfe

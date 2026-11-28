@@ -1,17 +1,28 @@
 // Identity-mapped MMU and cache setup for core 0 at EL1. Called once from boot.S after
 // .bss is cleared and before any other code touches peripherals.
 //
-// Layout (4KB granule, 39-bit VA, translation starts at level 1):
-//   0x00000000 .. RAM_END           Normal, write-back cacheable, inner shareable
+// Layout (4KB granule, 39-bit VA, translation starts at level 1). Nothing is both
+// writable and executable (SCTLR_EL1.WXN is also set).
+//   0x00000000 .. 0x00080000        unmapped (firmware stub area, catches null pointers)
+//   .text                           4KB pages, read-only, executable
+//   .rodata                         4KB pages, read-only, no execute
+//   .data                           4KB pages, read-write, no execute
+//   rest of the first 2MB           unmapped
+//   .model (2MB aligned)            2MB blocks, read-only, no execute
+//   other RAM up to RAM_END         2MB blocks, read-write, no execute (heap, KV cache)
+//   .bss + page tables + stack      4KB pages, read-write, no execute; the page below the
+//                                   stack (__stack_guard) is invalid, so overflow faults
+//   guard arena (from link.ld)      4KB pages, read-write, last page invalid
 //   RAM_END    .. 0x3F000000        unmapped (faults)
 //   0x3F000000 .. 0x40000000        Device-nGnRnE (BCM2710 peripherals, UART)
 //   0x40000000 .. 0x80000000        Device-nGnRnE (ARM local peripherals)
-//   guard arena (from link.ld)      4KB pages in Normal memory, last page invalid
-// The page tables live in .bss and are written with the MMU off.
-
-// RAM_END: top of ARM-visible RAM we map. 448MB leaves room for the GPU split on a
-// 512MB Zero 2 W. QEMU raspi3b has more RAM, only this much is mapped.
-.equ RAM_END,     0x1C000000
+// All RAM is Normal, write-back cacheable, inner shareable. The page tables live in .bss
+// and are written with the MMU off.
+// RAM_END: top of ARM-visible RAM we map. The Zero 2 W has 512MB shared with the GPU,
+// and ARM gets 512MB - gpu_mem. GPU_MEM_MB must equal gpu_mem in boot/config.txt
+// (tests/run-faulttests.sh checks this). QEMU raspi3b has more RAM, only this much is mapped.
+.equ GPU_MEM_MB,  16
+.equ RAM_END,     ((512 - GPU_MEM_MB) << 20)
 .equ PERI_START,  0x3F000000
 .equ LOCAL_START, 0x40000000
 
@@ -20,12 +31,19 @@
 // TCR_EL1: T0SZ=25 (39-bit), IRGN0=ORGN0=WB WA, SH0=inner shareable, TG0=4KB,
 // EPD1=1 (TTBR1 walks disabled), IPS=0 (32-bit PA, enough for everything mapped).
 .equ TCR_VAL,     (25 | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 23))
-// SCTLR_EL1: RES1 bits 0x30D00800 | M (bit 0) | C (bit 2) | I (bit 12). A, WXN, SA stay 0.
-.equ SCTLR_VAL,   (0x30D00800 | (1 << 0) | (1 << 2) | (1 << 12))
+// SCTLR_EL1: RES1 bits 0x30D00800 | M (bit 0) | C (bit 2) | I (bit 12) | WXN (bit 19).
+// A and SA stay 0.
+.equ SCTLR_VAL,   (0x30D00800 | (1 << 0) | (1 << 2) | (1 << 12) | (1 << 19))
 
 // Descriptor bits. AF=1 (bit 10), SH (bits 9:8), AttrIndx (bits 4:2), bit 0 = valid.
-.equ D_NORMAL_BLK, ((1 << 10) | (3 << 8) | (1 << 2) | 1)      // 2MB/1GB block, Normal
-.equ D_NORMAL_PG,  ((1 << 10) | (3 << 8) | (1 << 2) | 3)      // 4KB page, Normal
+// Access permissions: AP[2] (bit 7) = read-only. PXN (bit 53) and UXN (bit 54) = no execute.
+// Nothing runs at EL0, so UXN is always set.
+.equ D_NORMAL_BASE, ((1 << 10) | (3 << 8) | (1 << 2))         // AF, inner shareable, Normal
+.equ D_RW_BLK,     (D_NORMAL_BASE | 1 | (3 << 53))            // 2MB block, RW, no execute
+.equ D_RO_BLK,     (D_RW_BLK | (1 << 7))                      // 2MB block, RO, no execute
+.equ D_PAGE_RW,    (D_NORMAL_BASE | 3 | (3 << 53))            // 4KB page, RW, no execute
+.equ D_PAGE_RO,    (D_PAGE_RW | (1 << 7))                     // 4KB page, RO, no execute
+.equ D_PAGE_RX,    (D_NORMAL_BASE | 3 | (1 << 7) | (1 << 54)) // 4KB page, RO, executable
 // Device blocks: outer shareable, never executable (PXN bit 53, UXN bit 54).
 .equ D_DEVICE_BLK, ((1 << 10) | (2 << 8) | (0 << 2) | 1 | (3 << 53))
 
@@ -36,7 +54,6 @@ mmu_init:
     mov     x15, x30
     ldr     x9, =l1_table
     ldr     x10, =l2_table
-    ldr     x11, =l3_guard
 
     // L1[0] -> L2 table, L1[1] = 1GB Device block at 0x40000000.
     orr     x0, x10, #3
@@ -45,7 +62,7 @@ mmu_init:
     str     x1, [x9, #8]
 
     // L2: 512 x 2MB blocks covering the first 1GB.
-    ldr     x2, =D_NORMAL_BLK
+    ldr     x2, =D_RW_BLK
     ldr     x3, =D_DEVICE_BLK
     ldr     x4, =RAM_END
     ldr     x5, =PERI_START
@@ -64,13 +81,62 @@ mmu_init:
     cmp     x7, #4096
     b.ne    1b
 
+    // First 2MB block: 4KB pages with per-section permissions. Pages outside the three
+    // ranges stay invalid.
+    ldr     x3, =l3_low
+    orr     x0, x3, #3
+    str     x0, [x10]
+    ldr     x0, =__text_start
+    ldr     x1, =__text_end
+    ldr     x2, =D_PAGE_RX
+    bl      map_pages
+    ldr     x0, =__text_end
+    ldr     x1, =__rodata_end
+    ldr     x2, =D_PAGE_RO
+    bl      map_pages
+    ldr     x0, =__rodata_end
+    ldr     x1, =__data_end
+    ldr     x2, =D_PAGE_RW
+    bl      map_pages
+    // Model weights: read-only 2MB blocks from __model_start up to __model_end rounded
+    // up. Empty when no model is linked in.
+    ldr     x0, =__model_start
+    ldr     x1, =__model_end
+    ldr     x4, =0x1FFFFF
+    add     x1, x1, x4
+    bic     x1, x1, x4
+    ldr     x2, =D_RO_BLK
+13: cmp     x0, x1
+    b.hs    14f
+    lsr     x4, x0, #21
+    lsl     x4, x4, #3
+    orr     x5, x0, x2
+    str     x5, [x10, x4]
+    add     x0, x0, #0x200000
+    b       13b
+    // .bss, page tables and stack: 4KB pages, the page at __stack_guard stays invalid.
+14: ldr     x3, =l3_high
+    ldr     x4, =__bss_start
+    lsr     x0, x4, #21
+    lsl     x0, x0, #3
+    orr     x1, x3, #3
+    str     x1, [x10, x0]
+    ldr     x0, =__bss_start
+    ldr     x1, =__bss_end
+    ldr     x2, =D_PAGE_RW
+    bl      map_pages
+    ldr     x0, =__stack_base
+    ldr     x1, =__stack_top
+    ldr     x2, =D_PAGE_RW
+    bl      map_pages
     // Guard arena: replace its 2MB L2 entry with a table of 4KB pages, last one invalid.
+    ldr     x11, =l3_guard
     ldr     x4, =__guard_start
     lsr     x0, x4, #21
     lsl     x0, x0, #3
     orr     x1, x11, #3
     str     x1, [x10, x0]
-    ldr     x2, =D_NORMAL_PG
+    ldr     x2, =D_PAGE_RW
     mov     x7, #0                  // page index
 6:  lsl     x0, x7, #12
     add     x0, x0, x4
@@ -136,6 +202,19 @@ mmu_init:
     isb
     ret     x15
 
+// map_pages(x0 = start, x1 = end, x2 = page attributes, x3 = level 3 table): writes one
+// 4KB page descriptor for each page in [start, end). Both addresses are page aligned and
+// inside the 2MB block that x3 describes. Clobbers x0, x4, x5.
+map_pages:
+1:  cmp     x0, x1
+    b.hs    2f
+    lsr     x4, x0, #12
+    and     x4, x4, #511
+    orr     x5, x0, x2
+    str     x5, [x3, x4, lsl #3]
+    add     x0, x0, #4096
+    b       1b
+2:  ret
 .section .bss
 .balign 4096
 l1_table: .skip 4096
@@ -143,3 +222,7 @@ l1_table: .skip 4096
 l2_table: .skip 4096
 .balign 4096
 l3_guard: .skip 4096
+.balign 4096
+l3_low: .skip 4096
+.balign 4096
+l3_high: .skip 4096

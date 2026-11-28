@@ -1,7 +1,7 @@
 # Bare-metal AArch64 build for Raspberry Pi Zero 2 W -> build/kernel8.img
 # Uses aarch64-none-elf-gcc if present, otherwise clang + ld.lld + llvm-objcopy.
 
-BUILD := build
+BUILD ?= build
 SRCS  := $(wildcard src/*.S)
 OBJS  := $(patsubst src/%.S,$(BUILD)/%.o,$(SRCS))
 LDS   := linker/link.ld
@@ -23,6 +23,7 @@ else
   OBJCOPY := llvm-objcopy
 endif
 
+CFLAGS += $(EXTRA_CFLAGS)
 all: $(BUILD)/kernel8.img
 
 $(BUILD)/%.o: src/%.S | $(BUILD)
@@ -39,6 +40,8 @@ $(BUILD):
 
 test: all
 	tests/run-selftest.sh
+test-faults:
+	tests/run-faulttests.sh
 
 run: all
 	scripts/run-qemu.sh
@@ -49,4 +52,4 @@ debug: all
 clean:
 	rm -f $(BUILD)/*.o $(BUILD)/*.elf $(BUILD)/*.img $(BUILD)/*.map
 
-.PHONY: all run debug test clean
+.PHONY: all run debug test test-faults clean
