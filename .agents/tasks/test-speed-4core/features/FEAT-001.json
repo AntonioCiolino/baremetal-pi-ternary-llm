@@ -1,0 +1,30 @@
+{
+  "id": "FEAT-001",
+  "type": "perf",
+  "status": "completed",
+  "blocked_reason": null,
+  "findings": "Stage A done, 2 local commits (A1+A2 'test: NO_SELFTEST flag and idle UART wait (wfi)'; A3+A4+A5 'test: tiered make test-llm / test-llm-real ...'). Not pushed.\nBASELINE (A0, HEAD 40e2e9f in /tmp/baseline-tt, nothing else heavy running): make test 2 s, test-faults 13 s, test-model 11 s, test-llm 32 s (warm model file cache; 34 PASS lines). So the default run was never minutes warm; the user's long waits came from real-model boots (cold cache, tokenizer x4, --real, --chat) plus idle busy-polling.\nAFTER: make test 209 PASS + SELFTEST PASS; test-faults 8 PASS + gpu_mem (9 PASS lines), 4 s; test-model 51 PASS, 7 s; make test-llm 30 PASS lines, no FAIL, 4 s cold kernel build / 3 s warm. Set of PASS names = baseline minus the 4 real-model tokenizer lines (diffed). tests/run-llmtests.sh --tok bitnet: 39/39. make test-llm-real bitnet_b1_58-large only (tests/run-llmtests.sh --slow bitnet_b1_58-large): tok 39/39, greedy 6/6, chat turns + NOSTOP mutation PASS, 200 s. The other 3 real models in the slow tier were NOT run (stage D).\nUART IDLE: wfi approach worked in QEMU raspi3b with no timer fallback: uart_init sets UART IMSC RXIM (bit 4) and ENABLE_IRQS_2 (PERI_BASE+0xB214) bit 25, PSTATE.I stays masked, uart_getc checks FR.RXFE then wfi. Idle QEMU %cpu 99.5 -> 0.0 (ps x3); typed turn still correct. Hardware unverified.\nDECISIONS: -DNO_SELFTEST prints 'SELFTEST SKIPPED' then chat_main. CHATCFG1 block (u64 magic 'CHATCFG1', u32 maxgen, u32 maxgen_i) at 0x1EFF0000 read by chat_cfg in src/chat.S (CHAT_TRACE only), clamped to CHAT_GENMAX; tools/chat_test.py always writes it (maxgen default 8, --maxgen-i default 256). Kernels: build/chat-t (NO_SELFTEST+CHAT_TRACE), chat-t-nopen, chat-t-nostop, chat-t-notmpl, chat-full (CHAT_TRACE with self-test; used only by the no-model check, which polls for SELFTEST PASS then waits 1 s). Default tier = 25 parallel background groups (results in build/llmtest/res-*.txt, printed in fixed order). New: tools/llm_test.py slow-job (tok records + greedy seqs in one job, fits JOB_MAX 0x4000, no llmjob.S change), tests/run-llmtests.sh --slow [model names] with greedy minimum matches bitnet 6, TriLM_560M 5, TriLM_830M 5, Falcon 3 (documented near ties; lower fails), up to 3 models in parallel (order 830M, Falcon, 560M, bitnet); Makefile target test-llm-real. For stage B: build the 1-core/4-core identity checks as new groups in the default tier (add to GROUPS_ORDER and a g_* function); slow output logs in /Volumes/FastDisk/ai/bitnet-baremetal/logs/slow-<model>.txt.\nDOCS: docs/testing-notes.md has changes, before/after table, coverage table. README.md, docs/size-report.md and .kiro/steering/project-context.md NOT updated in this feature (no size/behaviour change besides test commands; stage B/final should note make test-llm-real and the idle wfi).",
+  "description": "Stage A of plan.md: measure baseline default make test-llm in a /tmp copy, add -DNO_SELFTEST, idle UART wait with wfi, runtime chat switches, tiered/parallel tests/run-llmtests.sh with make test-llm-real, measure after, document in docs/testing-notes.md. Independent of FEAT-002..004 but must be first (user priority).",
+  "steps": [
+    "A0 per plan.md: git archive HEAD into /tmp/baseline-tt, run time make test-llm (nohup, poll) plus make test/test-faults/test-model timings there; keep numbers.",
+    "A1 src/main.S: -DNO_SELFTEST skips self-test, prints 'SELFTEST SKIPPED', calls chat_main; make test unchanged.",
+    "A2 src/boot.S uart_getc: wfi-based wait on UART RX interrupt (masked I flag), fall back to timer tick only if QEMU does not wake; measure idle QEMU %cpu before/after with ps; commit A1+A2.",
+    "A3 src/chat.S + tools/chat_test.py: under CHAT_TRACE read maxgen/maxgen_i from a CHATCFG1 block at RAM_END-0x10000 (copy to .bss like llmjob); one build/chat-t kernel replaces chat8/16/24/i12/i24; mutation kernels (NOPEN, NOSTOP, NOTMPL) stay.",
+    "A4 tests/run-llmtests.sh + Makefile + tools/llm_test.py: default tier tiny-only with parallel background QEMU jobs; slow tier (--slow / make test-llm-real) with one LLM_JOB boot per real model for tokenizer+greedy (raise JOB_MAX/assert if needed), chat boots separate, real models up to 3 in parallel; replace sleep 8 in the no-model check by polling; keep --tok/--real/--chat.",
+    "A5 time make test-llm after, write docs/testing-notes.md (changes, reasons, before/after table, coverage table mapping every old check to a tier); commit."
+  ],
+  "acceptance_criteria": [
+    "make test: 209 PASS + SELFTEST PASS; make test-faults: 8 PASS + gpu_mem; make test-model: 51 PASS; make test-llm: no FAIL, every tiny check name from 40e2e9f still printed",
+    "default make test-llm wall time measured before (A0) and after, both in docs/testing-notes.md, after is minutes at most",
+    "idle QEMU at the chat prompt below 10% host CPU, and a typed turn still gets a correct reply",
+    "tests/run-llmtests.sh --tok on bitnet gives 39/39 (slow-tier entry point still works)",
+    "coverage table lists all old checks with their tier"
+  ],
+  "verification": [
+    "make test",
+    "make test-faults",
+    "make test-model",
+    "time make test-llm",
+    "tests/run-llmtests.sh --tok /Volumes/FastDisk/ai/bitnet-baremetal/bitnet_b1_58-large.bin tests/ref/tokenizer-bitnet_b1_58-large.txt"
+  ]
+}

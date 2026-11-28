@@ -1,0 +1,25 @@
+{
+  "id": "FEAT-003",
+  "type": "fix",
+  "status": "pending",
+  "blocked_reason": null,
+  "findings": "",
+  "description": "Stage C of plan.md: (1) instruct reply hitting CHAT_MAXGEN_I feeds the stop id (<|im_end|>) so the context matches a natural stop (separator supplies the newline next turn), with simulation, tiny tests and a -DCHAT_CAPNOSTOP mutation; (2) tools/chat_test.py --tie-margin replay for real models (default 0 = exact for tiny). Depends on FEAT-001 (runtime chat config) and FEAT-002 (all tests pass with 4 cores). Continuation models unchanged.",
+  "steps": [
+    "C1 src/chat.S label 71: on cap feed chat_stop through chat_feed and append to gen trace; add -DCHAT_CAPNOSTOP; update simulate_instruct in tools/chat_test.py; tiny-instruct run with small --maxgen-i hitting the cap plus a follow-up turn; mutation must mismatch.",
+    "C2 tools/chat_test.py: --tie-margin M replay following the kernel's tokens, accept divergence only if reference top-2 gap < M and kernel token in top-2, print NEARTIE lines, re-evaluate stop rules on kernel tokens; derive M (default 0.1, at least 2x measured engine-vs-ref deviation) and document; tests/run-llmtests.sh --chat passes --tie-margin for real models only; add host-only selftest-tie. Commit."
+  ],
+  "acceptance_criteria": [
+    "make test-llm passes including new 'chat cap' PASS and mutation-detected lines; old tiny chat checks unchanged",
+    "chat_test.py selftest-tie: margin 0.04 passes with M=0.1 and fails with M=0",
+    "continuation-model chat output unchanged (tiny-base, nosubln, smallctx, odd penalty)",
+    "make test, test-faults, test-model still pass"
+  ],
+  "verification": [
+    "make test-llm",
+    "python tools/chat_test.py selftest-tie",
+    "make test",
+    "make test-faults",
+    "make test-model"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "task_id": "task-test-speed-4core",
+  "task_description": "A: fast tiered QEMU tests (tiny default tier, real-model slow tier, NO_SELFTEST, idle UART wfi); B: 4-core bit-identical engine with SINGLE_CORE flag; C: instruct cap feeds im_end, near-tie tolerant real chat check; D: run slow tier once, docs.",
+  "status": "pending",
+  "feature_order": [
+    "FEAT-001",
+    "FEAT-002",
+    "FEAT-003",
+    "FEAT-004"
+  ],
+  "blocked_reason": null
+}

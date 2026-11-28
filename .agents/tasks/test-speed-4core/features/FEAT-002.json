@@ -1,0 +1,30 @@
+{
+  "id": "FEAT-002",
+  "type": "feat",
+  "status": "pending",
+  "blocked_reason": null,
+  "findings": "",
+  "description": "Stage B of plan.md: wake cores 1-3 via the spin table (0xe0/0xe8/0xf0, written by core 0 with MMU off), per-core stacks with unmapped guard pages, shared page tables, SMPEN, per-core fault output, src/smp.S dispatch, row-split matvec/head/attention with fixed partition and barrier, -DSINGLE_CORE flag, 1c-vs-4c identity test, -DSMP_MUTATE mutation, QEMU speed 1 vs 4 cores. Depends on FEAT-001 (uses the new test tiers).",
+  "steps": [
+    "B1 probe: scratch kernel prints CurrentEL/mpidr from each secondary after core 0 writes the spin table; set ACTLR_EL2 before eret; read armstub8.S (raspberrypi/tools) for SMPEN; note findings.",
+    "B2 linker/link.ld four stacks each guard+64KB in the 2MB bss block; src/mmu.S map all stacks and split table building from callable mmu_enable; src/boot.S secondary_entry (EL drop shared macro, NEON, FPCR=0, VBAR, per-core SP, SMPEN, wfe on smp_go, dc civac+sev from core 0 after mmu_init); src/vectors.S add trailing core=N and a print lock; src/faulttest.S + tests/run-faulttests.sh add core-1 stack overflow and core-3 null read; keep SINGLE_CORE path. Commit when make test/test-faults(10)/test-model pass in both builds.",
+    "B3 src/smp.S: smp_run/smp_range/worker loop with ldar/wfe generation, ldaxr/stlxr done counter, sev; SINGLE_CORE runs the 4 shares serially on core 0; smp_rows counters printed as 'LLM smp rows=' under LLM_JOB; -DSMP_MUTATE drops the last row of each chunk; unit case in src/llmtests.S.",
+    "B4 row-range wrappers in src/matvec.S (kernels kept), bitlin in src/engine.S uses them; head loops (INT8 and INT4) as row-range function; attention per-head body as attn_head(h) with per-core scratch carved in engine_init; keep argmax serial.",
+    "B5 tests/run-llmtests.sh + tools/llm_test.py: build 4-core and -DSINGLE_CORE LLM_JOB kernels, run the same tiny jobs, compare outputs byte-for-byte minus 'LLM time' lines, assert four non-zero smp row counters; SMP_MUTATE kernel must be detected (vs ref and vs 1c); ensure some tiny tensor has rows>=64.",
+    "B6 measure bitnet tok/s with 1 vs 4 cores (alone on the machine; also -accel tcg,thread=single vs multi), confirm identical tokens and logit sums, record in docs/testing-notes.md. Commit."
+  ],
+  "acceptance_criteria": [
+    "make test 209 PASS + SELFTEST PASS and make test-model 51 PASS in 4-core and -DSINGLE_CORE builds",
+    "make test-faults 10 PASS (8 old + core 1 and core 3 cases, output has core=N) + gpu_mem",
+    "make test-llm passes with 4 cores unchanged; 1-core and 4-core outputs byte-identical on all tiny jobs; four non-zero per-core row counters",
+    "-DSMP_MUTATE kernel detected by the tests",
+    "bitnet QEMU tok/s for 1 vs 4 cores recorded, identical greedy tokens and logit sums"
+  ],
+  "verification": [
+    "make test",
+    "make test-faults",
+    "make test-model",
+    "make test-llm",
+    "make BUILD=build/s1 EXTRA_CFLAGS=-DSINGLE_CORE && tests/run-selftest.sh equivalent on that image (see test script)"
+  ]
+}

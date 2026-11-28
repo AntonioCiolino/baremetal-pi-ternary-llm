@@ -1,0 +1,26 @@
+{
+  "id": "FEAT-004",
+  "type": "test",
+  "status": "pending",
+  "blocked_reason": null,
+  "findings": "",
+  "description": "Stage D of plan.md plus documentation: run make test-llm-real once with 4 cores (TriLM 560M and 830M --real, bitnet --chat, Falcon --chat, plus the rest of the slow tier), Falcon interactive transcript via scripts/run-chat.sh, update docs. Depends on FEAT-001..003.",
+  "steps": [
+    "D1 run make test-llm-real in the background (nohup, poll the pid), record per-model and total wall times and NEARTIE lines in docs/testing-notes.md; diagnose real failures once (cause + fix), never weaken thresholds to pass.",
+    "D2 pipe two lines into scripts/run-chat.sh Falcon-E-1B-Instruct.bin (background, poll for the second ctx= line, kill), save a short transcript in docs/model-notes.md section 11; check idle QEMU %cpu at the prompt.",
+    "D3 update README.md, docs/size-report.md (llvm-size and ls -l of build/kernel8.img, per-core scratch effect), docs/testing-notes.md, .kiro/steering/project-context.md; final make test, make test-faults, make test-model, make test-llm with counts and times. Commit."
+  ],
+  "acceptance_criteria": [
+    "slow tier results reported per model (pass, or each failure explained) with wall times",
+    "Falcon interactive transcript shows a correct answer and /clear or follow-up working",
+    "docs mention 1-core vs 4-core QEMU tok/s, kernel size after changes, tiers and before/after default test-llm time",
+    "final make test, test-faults, test-model, test-llm all pass"
+  ],
+  "verification": [
+    "make test-llm-real",
+    "make test",
+    "make test-faults",
+    "make test-model",
+    "make test-llm"
+  ]
+}
