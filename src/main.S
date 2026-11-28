@@ -33,6 +33,13 @@ main:
     mov     x21, x0
     b       verdict
 #endif
+#ifdef NO_SELFTEST
+    adr     x0, selftest_skipped    // test kernels only: no self-test, straight to the prompt
+    bl      uart_puts
+    bl      chat_main
+    mov     x21, #0
+    b       11f
+#endif
 #ifdef FAULT_TEST
     bl      fault_test              // never returns: ends in an exception (see faulttest.S)
 #endif
@@ -536,6 +543,7 @@ nl:      .asciz "\r\n"
 kind_i8:     .asciz " i8"
 kind_packed: .asciz " packed"
 selftest_pass: .asciz "SELFTEST PASS\r\n"
+selftest_skipped: .asciz "SELFTEST SKIPPED\r\n"
 selftest_fail: .asciz "SELFTEST FAIL\r\n"
 
 n_zero_w:   .asciz "zero_weights"

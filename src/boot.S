@@ -118,6 +118,15 @@ uart_init:
     ldr     x1, =UART0_CR
     ldr     w2, =0x301          // UARTEN, TXE, RXE
     str     w2, [x1]
+    // Idle wait support for uart_getc: RX interrupt unmasked at the UART and at the
+    // BCM2835 interrupt controller (ENABLE_IRQS_2 bit 25 = GPU IRQ 57). PSTATE.I stays
+    // masked, so no handler runs; a pending masked interrupt still wakes wfi.
+    ldr     x1, =UART0_IMSC
+    mov     w2, #(1 << 4)       // RXIM
+    str     w2, [x1]
+    ldr     x1, =(PERI_BASE + 0xB214)
+    mov     w2, #(1 << 25)
+    str     w2, [x1]
     ret
 
 // x0 = NUL-terminated string
@@ -141,13 +150,16 @@ uart_putc:
     str     w0, [x2]
     ret
 
-// Blocks until a byte arrives (polls UARTFR.RXFE), returns it in w0. Clobbers x1-x2.
+// Blocks until a byte arrives (checks UARTFR.RXFE, sleeps in wfi until the RX interrupt
+// is pending), returns it in w0. Clobbers x1-x2.
 uart_getc:
     ldr     x1, =UART0_FR
     ldr     x2, =UART0_DR
 8:  ldr     w0, [x1]
-    tbnz    w0, #4, 8b          // wait while RXFE
-    ldr     w0, [x2]
+    tbz     w0, #4, 9f
+    wfi                         // RXFE: sleep until the RX interrupt line rises
+    b       8b
+9:  ldr     w0, [x2]
     and     w0, w0, #0xFF
     ret
 // w0 = value, prints 8 hex digits
