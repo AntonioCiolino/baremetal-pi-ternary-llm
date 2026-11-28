@@ -18,6 +18,20 @@ fault_handler:
     mrs     x19, esr_el1
     mrs     x20, far_el1
     mrs     x21, elr_el1
+    // Several cores can fault at once: the first one prints, the others park. The lock is
+    // an exclusive pair, which needs Normal memory, so it is skipped if the MMU is off.
+    mrs     x0, sctlr_el1
+    tbz     x0, #0, 3f
+    ldr     x1, =fault_lock
+    mov     w2, #1
+2:  ldaxr   w3, [x1]
+    cbnz    w3, 4f
+    stlxr   w4, w2, [x1]
+    cbnz    w4, 2b
+    b       3f
+4:  wfe
+    b       4b
+3:
     // The fault may be caused by the MMU mapping itself (for example the UART being
     // unmapped), so switch the MMU and D-cache off before printing. RES1 bits only,
     // identical to the boot value. Memory is identity mapped so the PC stays valid.
@@ -36,6 +50,12 @@ fault_handler:
     bl      uart_puts
     mov     x0, x21
     bl      uart_put_hex64
+    adr     x0, msg_core
+    bl      uart_puts
+    mrs     x0, mpidr_el1
+    and     w0, w0, #3
+    add     w0, w0, #'0'
+    bl      uart_putc
     adr     x0, msg_fail
     bl      uart_puts
 1:  wfe
@@ -45,4 +65,8 @@ fault_handler:
 msg_exc:  .asciz "EXCEPTION esr="
 msg_far:  .asciz " far="
 msg_elr:  .asciz " elr="
+msg_core: .asciz " core="
 msg_fail: .asciz "\r\nSELFTEST FAIL\r\n"
+.section .bss
+.balign 8
+fault_lock: .skip 8

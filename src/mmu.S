@@ -51,11 +51,12 @@
 .equ D_DEVICE_BLK, ((1 << 10) | (2 << 8) | (0 << 2) | 1 | (3 << 53))
 
 .global mmu_init
+.global mmu_enable
 .global heap_start
 
 .section .text
 mmu_init:
-    mov     x15, x30
+    mov     x14, x30
     ldr     x9, =l1_table
     ldr     x10, =l2_table
 
@@ -157,10 +158,17 @@ mmu_init:
     ldr     x1, =__bss_end
     ldr     x2, =D_PAGE_RW
     bl      map_pages
-    ldr     x0, =__stack_base
-    ldr     x1, =__stack_top
+    // Four stacks (one per core), each [guard page (invalid)][64KB], stride __stack_stride.
+    mov     x13, #4
+    ldr     x16, =__stack_base
+    ldr     x17, =__stack_stride
+16: mov     x0, x16
+    add     x1, x16, #0x10000
     ldr     x2, =D_PAGE_RW
     bl      map_pages
+    add     x16, x16, x17
+    subs    x13, x13, #1
+    b.ne    16b
     // Guard arena: replace its 2MB L2 entry with a table of 4KB pages, last one invalid.
     ldr     x11, =l3_guard
     ldr     x4, =__guard_start
@@ -178,7 +186,16 @@ mmu_init:
     cmp     x7, #511                // pages 0..510 valid, page 511 stays invalid
     b.ne    6b
 
-    // Translation registers.
+    mov     x0, #1
+    bl      mmu_enable
+    ret     x14
+// Translation registers, caches and MMU on, with the tables mmu_init built. x0 != 0: first
+// clean and invalidate the D cache by set/way (core 0, which may inherit firmware state).
+// x0 == 0: secondary cores, whose caches start invalid, only invalidate I cache and TLBs.
+mmu_enable:
+    mov     x15, x30
+    mov     x13, x0
+    ldr     x9, =l1_table
     ldr     x0, =MAIR_VAL
     msr     mair_el1, x0
     ldr     x0, =TCR_VAL
@@ -189,6 +206,7 @@ mmu_init:
 
     // Drop anything firmware left in the caches or TLBs: clean+invalidate D cache by
     // set/way (this also pushes out the table stores above), invalidate I cache and TLBs.
+    cbz     x13, 12f
     mrs     x0, clidr_el1
     and     x3, x0, #0x7000000
     lsr     x3, x3, #23             // 2 x Level of Coherence

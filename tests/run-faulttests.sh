@@ -8,8 +8,8 @@ fail() { echo "FAIL: $1" >&2; rc=1; }
 # ESR: EC 0x25 data abort same EL, 0x21 instruction abort same EL; low bits = fault status
 # (0x0f permission level 3, 0x07 translation level 3, 0x04 translation level 0). WnR (bit 6)
 # is set for writes. Expected FAR is a symbol address, a prefix, or a literal.
-run_case() { # n name esr far-pattern
-    n=$1; name=$2; want_esr=$3; want_far=$4
+run_case() { # n name esr far-pattern [core]
+    n=$1; name=$2; want_esr=$3; want_far=$4; want_core=$5
     dir=build/ft-$n
     make BUILD=$dir EXTRA_CFLAGS="-DFAULT_TEST=$n" >/dev/null 2>&1 || { fail "$name: build"; return; }
     out=$(mktemp)
@@ -30,7 +30,7 @@ run_case() { # n name esr far-pattern
                want_far=$(llvm-nm $dir/kernel8.elf | awk -v s="$sym" '$3==s {printf "%016s", $1}' | tr ' ' 0) ;;
     esac
     case "$line" in
-        "EXCEPTION esr=$want_esr far=$want_far"*) echo "PASS $name: $line" ;;
+        "EXCEPTION esr=$want_esr far=$want_far"*" core=${want_core:-0}") echo "PASS $name: $line" ;;
         *) fail "$name: want esr=$want_esr far=$want_far, got '${line:-no exception}'" ;;
     esac
 }
@@ -43,6 +43,8 @@ run_case 5 stack_overflow  96000047 00000000002
 run_case 6 null_read       96000007 0000000000000000
 run_case 7 unmapped_gap    96000006 000000001f000000
 run_case 8 write_model     9600004e 0000000000800000
+run_case 9 core1_stack_overflow 96000047 00000000002 1
+run_case 10 core3_null_read 96000007 0000000000000000 3
 gpu=$(sed -n 's/^\.equ GPU_MEM_MB, *\([0-9]*\).*/\1/p' src/model.inc)
 cfg=$(sed -n 's/^gpu_mem=\([0-9]*\).*/\1/p' boot/config.txt)
 if [ -n "$gpu" ] && [ "$gpu" = "$cfg" ]; then echo "PASS gpu_mem $cfg MB matches RAM_END"

@@ -41,7 +41,12 @@ SECTIONS
     __stack_base = .;
     . += 0x10000;
     __stack_top = .;
-    ASSERT(__stack_top <= __bss_start + 0x200000, ".bss and stack must fit in one 2MB block")
+    /* Cores 1-3: [guard 4KB unmapped][64KB stack] each, at a fixed stride above core 0's
+       stack, so core N's stack top is __stack_top + N * __stack_stride. */
+    __stack_stride = 0x11000;
+    . += 3 * 0x11000;
+    __stack_end = .;
+    ASSERT(__stack_end <= __bss_start + 0x200000, ".bss and four stacks must fit in one 2MB block")
     /* Guard arena: 2MB aligned, NOLOAD so it does not grow kernel8.img. mmu_init maps it
        with 4KB pages and leaves the last page invalid, so running off the end faults. */
     .guard (NOLOAD) : ALIGN(0x200000)

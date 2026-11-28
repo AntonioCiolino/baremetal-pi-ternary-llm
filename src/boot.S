@@ -19,6 +19,7 @@
 
 .section .text.boot
 .global _start
+.global secondary_entry
 .global uart_init
 .global uart_puts
 .global uart_putc
@@ -26,41 +27,54 @@
 .global uart_put_hex32
 .global uart_put_hex64
 .global uart_put_dec
-_start:
-    mrs     x0, mpidr_el1
-    and     x0, x0, #3
-    cbnz    x0, park
-
-    // Drop to EL1 if entered at EL2 (QEMU raspi3b and Pi firmware do this).
+// EL2 -> EL1 drop shared by core 0 and the secondaries. ACTLR_EL2 = all ones lets EL1
+// write CPUECTLR_EL1 (SMPEN). Clobbers x0. Falls through at EL1 with DAIF masked.
+.macro drop_el1
     mrs     x0, CurrentEL
     lsr     x0, x0, #2
     cmp     x0, #2
-    b.ne    8f
+    b.ne    1f
     mov     x0, #(1 << 31)      // HCR_EL2.RW: EL1 is AArch64
     msr     hcr_el2, x0
     mov     x0, #0x33FF         // CPTR_EL2: RES1 bits set, TFP=0 (no FP/NEON trap)
     msr     cptr_el2, x0
+    mov     x0, #-1
+    msr     actlr_el2, x0
     mov     x0, #0x3C5          // SPSR_EL2: EL1h, DAIF masked
     msr     spsr_el2, x0
-    adr     x0, 8f
+    adr     x0, 1f
     msr     elr_el2, x0
     eret
-8:
-    // SCTLR_EL1 = RES1 bits only (0x30D00800): M=0 MMU off, C=0 D-cache off, I=0 I-cache
-    // off, A=0 no alignment checks, SA/SA0=0, WXN=0, EE=0 little endian, E0E=0. This
-    // removes any dependence on the state firmware or the EL2 drop left behind.
+1:
+.endm
+// SCTLR_EL1 = RES1 bits only (0x30D00800): M=0 MMU off, C=0 D-cache off, I=0 I-cache
+// off, A=0 no alignment checks, SA/SA0=0, WXN=0, EE=0 little endian, E0E=0. This
+// removes any dependence on the state firmware or the EL2 drop left behind. Then enable
+// FP/NEON at EL1 (CPACR_EL1.FPEN = 0b11).
+.macro el1_setup
     ldr     x0, =0x30D00800
     msr     sctlr_el1, x0
     isb
-
-    // Enable FP/NEON at EL1 (CPACR_EL1.FPEN = 0b11).
     mov     x0, #(3 << 20)
     msr     cpacr_el1, x0
     isb
-
+.endm
+// CPUECTLR_EL1.SMPEN (bit 6): the core takes part in cache coherency. Must be set before
+// the D-cache is enabled. The firmware stub (armstub8.S) already sets it, this repeats it.
+.macro smpen
+    mrs     x0, S3_1_C15_C2_1
+    orr     x0, x0, #(1 << 6)
+    msr     S3_1_C15_C2_1, x0
+    isb
+.endm
+_start:
+    mrs     x0, mpidr_el1
+    and     x0, x0, #3
+    cbnz    x0, park
+    drop_el1
+    el1_setup
     ldr     x0, =__stack_top
     mov     sp, x0
-
     ldr     x0, =__bss_start
     ldr     x1, =__bss_end
 1:  cmp     x0, x1
@@ -68,12 +82,63 @@ _start:
     str     xzr, [x0], #8
     b       1b
 2:
+#ifndef SINGLE_CORE
+    // Wake cores 1-3: the firmware stub (and QEMU's raspi3b boot stub) spins on one
+    // 8-byte slot per core at 0xe0, 0xe8, 0xf0 and branches to the address stored there.
+    // The MMU is still off, so the stores reach RAM directly.
+    ldr     x0, =secondary_entry
+    mov     x1, #0xe0
+    str     x0, [x1]
+    str     x0, [x1, #8]
+    str     x0, [x1, #16]
+    dsb     sy
+    sev
+#endif
     ldr     x0, =vector_table
     msr     vbar_el1, x0
     isb
+    smpen
     bl      mmu_init            // MMU, I/D caches on; the UART is mapped as Device
+#ifndef SINGLE_CORE
+    // Release the secondaries, which wait with caches off: push the flag to memory.
+    ldr     x0, =smp_go
+    mov     w1, #1
+    str     w1, [x0]
+    dc      civac, x0
+    dsb     sy
+    sev
+#endif
     bl      uart_init
     bl      main
+// Cores 1-3 (entered from the spin table at EL2 or EL1, MMU and caches off). Same EL drop,
+// NEON and vectors as core 0, own stack, then wait for core 0 to finish building the page
+// tables (smp_go) and turn the MMU on with the same tables.
+secondary_entry:
+    drop_el1
+    el1_setup
+    msr     fpcr, xzr
+    ldr     x0, =vector_table
+    msr     vbar_el1, x0
+    isb
+    mrs     x19, mpidr_el1
+    and     x19, x19, #3
+    ldr     x0, =__stack_top
+    ldr     x1, =__stack_stride
+    madd    x0, x19, x1, x0
+    mov     sp, x0
+    smpen
+    ldr     x4, =smp_go
+3:  ldr     w0, [x4]
+    cbnz    w0, 4f
+    wfe
+    b       3b
+4:  mov     x0, #0              // no set/way cache maintenance: this core's caches are fresh
+    bl      mmu_enable
+#if defined(FAULT_TEST) && (FAULT_TEST == 9 || FAULT_TEST == 10)
+    mov     x0, x19
+    bl      fault_test_secondary
+#endif
+    b       smp_worker
 park:
     wfe
     b       park
@@ -216,3 +281,7 @@ uart_put_dec:
     cbnz    x6, 14b
     add     sp, sp, #16
     ret     x5
+.section .bss
+.balign 8
+.global smp_go
+smp_go: .skip 8

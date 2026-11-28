@@ -39,8 +39,46 @@ fault_test:
 #elif FAULT_TEST == 8               // write to the model region: permission fault
     ldr     x0, =0x00800000         // MODEL_BASE
     str     xzr, [x0]
+#elif FAULT_TEST == 9 || FAULT_TEST == 10
+    // Secondary-core cases (see fault_test_secondary). Core 0 releases the faulting core
+    // and waits, so no other output interleaves with the exception report.
+    ldr     x0, =ft_go
+    mov     w1, #1
+    str     w1, [x0]
+    dc      civac, x0
+    dsb     sy
+    sev
+1:  wfe
+    b       1b
 #else
 #error unknown FAULT_TEST
 #endif
     ret
+#if FAULT_TEST == 9 || FAULT_TEST == 10
+// x0 = core id, called by secondary_entry once the MMU is on. Core 1 runs off the bottom of
+// its stack (FAULT_TEST 9), core 3 reads address 0 (FAULT_TEST 10); the other cores idle.
+.global fault_test_secondary
+fault_test_secondary:
+    ldr     x2, =ft_go
+2:  ldar    w1, [x2]
+    cbnz    w1, 3f
+    wfe
+    b       2b
+3:
+#if FAULT_TEST == 9
+    cmp     x0, #1
+    b.ne    4f
+5:  str     xzr, [sp, #-16]!
+    b       5b
+#else
+    cmp     x0, #3
+    b.ne    4f
+    mov     x0, #0
+    ldr     x1, [x0]
+#endif
+4:  ret
+.section .bss
+.balign 8
+ft_go: .skip 8
+#endif
 #endif
