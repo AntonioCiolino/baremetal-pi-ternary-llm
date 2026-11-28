@@ -2,7 +2,8 @@
 # Interactive chat with a packed model on the emulated Pi (QEMU raspi3b). Type a line, press
 # Enter, read the reply. The kernel runs its self-test first, then prints "ctx=0/2048" and "> ".
 #   scripts/run-chat.sh [MODEL.bin]       default: bitnet_b1_58-large on FastDisk
-# Quit with Ctrl-A then X. QEMU loads the file at 0x00800000 like the Pi firmware would
+# Replies stop after the first sentence (repetition penalty 1.1). Context persists across turns;
+# type /clear to empty it. Quit with Ctrl-A then X. QEMU loads the file at 0x00800000 like the Pi firmware would
 # (initramfs model.bin 0x00800000). Speed is emulation speed, not the Pi's.
 cd "$(dirname "$0")/.." || exit 1
 export PATH="/opt/homebrew/bin:$(brew --prefix llvm 2>/dev/null)/bin:$PATH"

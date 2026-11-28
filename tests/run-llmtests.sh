@@ -78,15 +78,26 @@ if [ "$1" = "--tok" ]; then
     done
     exit $rc
 fi
-chat_build() {
-    make BUILD=build/chat$1 EXTRA_CFLAGS="-DCHAT_TRACE -DCHAT_MAXGEN=$1" >/dev/null 2>&1 || { echo "FAIL: chat build" >&2; exit 1; }
+chat_build() { # maxgen [extra flags] [build suffix]
+    make BUILD=build/chat$1$3 EXTRA_CFLAGS="-DCHAT_TRACE -DCHAT_MAXGEN=$1 $2" >/dev/null 2>&1 || { echo "FAIL: chat build" >&2; exit 1; }
 }
 if [ "$1" = "--chat" ]; then
     MODEL=${2:-$FD/bitnet_b1_58-large.bin}
     if [ ! -f "$MODEL" ]; then echo "SKIP: $MODEL not found"; exit 0; fi
-    chat_build 4
-    "$PY" tools/chat_test.py "$MODEL" build/chat4/kernel8.img --turns "The capital of France is" \
-        --maxgen 4 --timeout ${CHAT_TIMEOUT:-7200} || rc=1
+    # Sentence stop on a real model: " Paris." then the next token starts a new word, so the
+    # reply ends after 2 tokens of the 16 allowed; then /clear and a second question. A kernel
+    # built with -DCHAT_NOSTOP must disagree with the simulation (mutation check).
+    chat_build 16
+    "$PY" tools/chat_test.py "$MODEL" build/chat16/kernel8.img \
+        --turns "The capital of France is|/clear|The capital of Italy is" \
+        --maxgen 16 --timeout ${CHAT_TIMEOUT:-7200} || rc=1
+    chat_build 16 -DCHAT_NOSTOP -nostop
+    if "$PY" tools/chat_test.py "$MODEL" build/chat16-nostop/kernel8.img --turns "The capital of France is" \
+        --maxgen 16 --timeout ${CHAT_TIMEOUT:-7200} >/dev/null; then
+        echo "FAIL: CHAT_NOSTOP kernel matched the sentence-stop simulation" >&2; rc=1
+    else
+        echo "PASS chat sentence-stop mutation detected"
+    fi
     exit $rc
 fi
 if [ "$1" = "--real" ]; then
@@ -175,7 +186,7 @@ done
 # Chat loop (FEAT-006)
 chat_build 8
 for v in base nosubln; do
-    if "$PY" tools/chat_test.py "$T/tiny-$v.bin" build/chat8/kernel8.img --turns "the world|hello in" --maxgen 8 >"$T/chat-$v.txt"; then
+    if "$PY" tools/chat_test.py "$T/tiny-$v.bin" build/chat8/kernel8.img --turns "the world|/clear|hello in" --maxgen 8 >"$T/chat-$v.txt"; then
         echo "PASS chat tiny-$v"
     else
         cat "$T/chat-$v.txt"; fail "chat tiny-$v"
@@ -185,6 +196,20 @@ if "$PY" tools/chat_test.py "$T/tiny-smallctx.bin" build/chat8/kernel8.img --tur
     echo "PASS chat tiny-smallctx reset"
 else
     cat "$T/chat-smallctx.txt"; fail "chat tiny-smallctx reset"
+fi
+# Repetition penalty: on tiny-odd 24 tokens greedy repeats, so the penalty changes the reply.
+# The normal kernel must match the penalised simulation, a -DCHAT_NOPEN kernel must not.
+chat_build 24
+chat_build 24 -DCHAT_NOPEN -nopen
+if "$PY" tools/chat_test.py "$T/tiny-odd.bin" build/chat24/kernel8.img --turns "the world|hello in" --maxgen 24 >"$T/chat-odd.txt"; then
+    echo "PASS chat tiny-odd repetition penalty"
+else
+    cat "$T/chat-odd.txt"; fail "chat tiny-odd repetition penalty"
+fi
+if "$PY" tools/chat_test.py "$T/tiny-odd.bin" build/chat24-nopen/kernel8.img --turns "the world|hello in" --maxgen 24 >/dev/null; then
+    fail "CHAT_NOPEN kernel matched the penalised simulation (penalty not tested)"
+else
+    echo "PASS chat penalty mutation detected"
 fi
 # Without a model the chat loop must not start.
 qemu-system-aarch64 -M raspi3b -kernel build/chat8/kernel8.img -serial "file:$T/chat-nomodel.txt" -display none -monitor none >/dev/null 2>&1 &
