@@ -46,9 +46,9 @@ uart_init:
     // GPIO14/15 -> ALT0
     ldr     x1, =GPFSEL1
     ldr     w2, [x1]
-    mov     w3, #((7 << 12) | (7 << 15))
+    ldr     w3, =((7 << 12) | (7 << 15))
     bic     w2, w2, w3
-    mov     w3, #((4 << 12) | (4 << 15))
+    ldr     w3, =((4 << 12) | (4 << 15))
     orr     w2, w2, w3
     str     w2, [x1]
     // disable pull-up/down on 14 and 15
