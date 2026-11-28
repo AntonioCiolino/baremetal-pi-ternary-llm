@@ -18,3 +18,5 @@ build/*
 models/*
 !models/.gitkeep
 !models/*.md
+__pycache__/
+*.pyc
