@@ -65,5 +65,22 @@ Coverage table (every check at 40e2e9f, tier now):
 | tokenizer bitnet_b1_58-large, TriLM_560M, TriLM_830M (39/39), Falcon-E-1B-Instruct (74/74) | slow (`--slow`, also `--tok`) |
 | `--real` greedy on each real model | slow (`--slow`, also `--real`) |
 | `--chat` real turns, sentence-stop mutation (continuation models) | slow (`--slow`, also `--chat`) |
+## 4 cores (stage B, QEMU only)
+Cores 1-3 wake from the spin table (0xe0/0xe8/0xf0, written by core 0 with the MMU off), drop to EL1 like core 0, set SMPEN (CPUECTLR_EL1 bit 6; raspberrypi/tools `armstub8.S` already sets it, boot.S repeats it), get their own 64 KB stack with an unmapped guard page, and turn on the MMU with core 0's tables. `src/smp.S` splits each matvec (`tmv_job`, `tmvf_job`), the INT8/INT4 head (`head_job`) and attention over heads (`attn_job`, one score buffer per core) into four fixed contiguous row ranges (`smp_range`: ceil(n/4), multiple of 16 when n >= 64). `engine_argmax`, norms, RoPE and the KV store stay on core 0. `-DSINGLE_CORE` runs the same four shares one after another on core 0, so results are bit-identical by construction and the tests check it.
+
+Wake mechanism: the waits use `wfi` plus ARM-local mailbox interrupts. PSTATE.I stays masked, so no handler runs. Workers wait on their mailbox 0, and core 0 waits on its mailbox 1, which each worker sets before counting itself done. The first version used `wfe`/`sev`. It hung in roughly 1 of 8 parallel QEMU runs: core 0 stayed in `wfe` with done == 3 in memory. It also kept the host threads busy, and `make test-llm` went from 3 s to 63 s with timeouts. With mailboxes plus `wfi`, `make test-llm` takes 5 s with no failures and no hangs.
+
+Tests: `make test` adds `smp_run_add_1000_four_shares` (210 PASS). `make test-faults` adds a core 1 stack overflow and a core 3 null read, and every fault line ends with `core=N` (10 PASS + gpu_mem). `make test-llm` reruns every tiny engine job, the model switch and the ctx clamp on `build/llm-1c` and requires byte-identical UART output apart from `LLM time` (`PASS smp 1c==4c ...`). It also requires four non-zero `LLM smp rows=` counters, and the `-DSMP_MUTATE` kernel must fail both the reference check and the 1c/4c check.
+
+QEMU speed, bitnet_b1_58-large, prompt 'The capital of France is', 16 tokens (21 forwards), M2 Mac, nothing else running, QEMU 11.1.3:
+| kernel | QEMU accel | time | tok/s (forwards/s) |
+|---|---|---|---|
+| `-DSINGLE_CORE` | default | 12,007 ms | 1.75 |
+| 4 cores | default | 4,111 ms | 5.11 |
+| 4 cores | `-accel tcg,thread=multi` | 4,057 ms | 5.18 |
+| 4 cores | `-accel tcg,thread=single` | 16,896 ms | 1.24 |
+
+The default is multi-threaded TCG (one host thread per vCPU), which is where the speedup comes from. With `thread=single` all four vCPUs share one host thread, so 4 cores run slower than 1. All four runs produce the same greedy tokens (matching the fp32 reference, 16/16) and the same logit sum `c7eebcc1`. These are QEMU numbers only. Real Pi Zero 2 W speed, SMPEN and spin-table behaviour are untested on hardware.
+
 ## TODO (deferred by user decision, falcon-e-1b-instruct converge pass)
 Slow real-model checks not rerun in this pass; run them with `make test-llm-real` (the tiered process has landed): TriLM 560M/830M `--real` (expect 5/6 each), bitnet `--real` (6/6) and `--chat`, Falcon `--real` and long `--chat`. Run them after the tiered test process lands.
