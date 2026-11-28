@@ -13,3 +13,8 @@ build/*
 
 # Track subagent task plans and reviews
 !.agents/
+
+# large model weights
+models/*
+!models/.gitkeep
+!models/*.md
