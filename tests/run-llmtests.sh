@@ -16,6 +16,15 @@
 #   The default run also checks the tokenizer (FEAT-005): the tiny SentencePiece and BPE
 #   vocabularies against tools/ref_tokenizer.py (tests/ref/tokenizer-prompts.txt), the real
 #   models when present, and two mutations (-DTOK_MUTATE: reversed merge priority).
+#   --chat [MODEL.bin]
+#             one chat turn (prompt line over the UART, 4 tokens) on a packed real model
+#             (default bitnet_b1_58-large) against tools/ref_engine.py. SKIP if absent.
+#   The default run also drives the UART prompt loop (FEAT-006, src/chat.S, tools/chat_test.py):
+#   a kernel built with -DCHAT_TRACE -DCHAT_MAXGEN=8 and QEMU's stdio serial on pipes. Two turns
+#   on tiny-base and tiny-nosubln (SentencePiece, BPE) check prompt ids, generated ids, the
+#   printed text and the ctx=P/N counter against the host simulation; tiny-smallctx (ctx 24)
+#   over four turns forces 'ctx full, reset'; a model-less kernel run checks the chat loop is
+#   skipped (SELFTEST PASS and nothing after).
 # Tolerance (tools/llm_test.py check): greedy tokens exact, top-1 exact, each top-5 logit
 # within 1e-4 * max|ref logit|, logit sum within 1e-4 * sum|ref logit|.
 cd "$(dirname "$0")/.." || exit 1
@@ -67,6 +76,17 @@ if [ "$1" = "--tok" ]; then
         fi
         shift 2
     done
+    exit $rc
+fi
+chat_build() {
+    make BUILD=build/chat$1 EXTRA_CFLAGS="-DCHAT_TRACE -DCHAT_MAXGEN=$1" >/dev/null 2>&1 || { echo "FAIL: chat build" >&2; exit 1; }
+}
+if [ "$1" = "--chat" ]; then
+    MODEL=${2:-$FD/bitnet_b1_58-large.bin}
+    if [ ! -f "$MODEL" ]; then echo "SKIP: $MODEL not found"; exit 0; fi
+    chat_build 4
+    "$PY" tools/chat_test.py "$MODEL" build/chat4/kernel8.img --turns "The capital of France is" \
+        --maxgen 4 --timeout ${CHAT_TIMEOUT:-7200} || rc=1
     exit $rc
 fi
 if [ "$1" = "--real" ]; then
@@ -138,4 +158,26 @@ for m in 1 2; do
         echo "PASS mutation_$m detected"
     fi
 done
+# Chat loop (FEAT-006)
+chat_build 8
+for v in base nosubln; do
+    if "$PY" tools/chat_test.py "$T/tiny-$v.bin" build/chat8/kernel8.img --turns "the world|hello in" --maxgen 8 >"$T/chat-$v.txt"; then
+        echo "PASS chat tiny-$v"
+    else
+        cat "$T/chat-$v.txt"; fail "chat tiny-$v"
+    fi
+done
+if "$PY" tools/chat_test.py "$T/tiny-smallctx.bin" build/chat8/kernel8.img --turns "the world|in a|of the|world" --maxgen 8 --expect-reset >"$T/chat-smallctx.txt"; then
+    echo "PASS chat tiny-smallctx reset"
+else
+    cat "$T/chat-smallctx.txt"; fail "chat tiny-smallctx reset"
+fi
+# Without a model the chat loop must not start.
+qemu-system-aarch64 -M raspi3b -kernel build/chat8/kernel8.img -serial "file:$T/chat-nomodel.txt" -display none -monitor none >/dev/null 2>&1 &
+pid=$!; sleep 8; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+if grep -aq 'SELFTEST PASS' "$T/chat-nomodel.txt" && ! grep -aq 'ctx=\|> ' "$T/chat-nomodel.txt"; then
+    echo "PASS chat skipped without a model"
+else
+    fail "chat without a model"
+fi
 exit $rc

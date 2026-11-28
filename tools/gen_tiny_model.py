@@ -9,13 +9,14 @@ nosubln: no sub-LN norms, float activations (act_bits 0, like TriLM).
 odd: other dimensions for the engine tests: 3 layers, hidden 80 (5 blocks of 16, not a
 multiple of 64), ffn 176 (11 blocks), 3 heads of head_dim 48 sharing 1 kv head (GQA 3:1),
 vocab 300, ctx 64, untied, sub-LN, int8 activations.
-oddf: the odd dimensions with float activations, tied, no sub-LN, ungated MLP."""
+oddf: the odd dimensions with float activations, tied, no sub-LN, ungated MLP.
+smallctx: base with ctx 24 (chat reset test)."""
 import argparse, os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modelfile as mf
 
-VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf")
+VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf", "smallctx")
 
 
 SP_PIECES = ["\u2581", "\u2581t", "\u2581th", "\u2581the", "th", "the", "he", "\u2581a", "a", "t", "h",
@@ -62,6 +63,8 @@ def make(variant="base", seed=1):
     else:
         L, H, F, NH, HD, V, CTX = 2, 64, 128, 4, 16, 300, 128
         NKV = 2 if variant == "gqa" else 4
+        if variant == "smallctx":
+            CTX = 24
     flags = 0 if variant == "oddf" else mf.FLAG_GATED
     if variant not in ("untied", "odd"):
         flags |= mf.FLAG_TIED

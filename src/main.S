@@ -177,6 +177,9 @@ verdict:
     cbnz    x21, 10f
     adr     x0, selftest_pass
     bl      uart_puts
+#ifndef LLM_JOB
+    bl      chat_main               // returns at once without a valid model (chat.S)
+#endif
     b       11f
 10: adr     x0, selftest_fail
     bl      uart_puts

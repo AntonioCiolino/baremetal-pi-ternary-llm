@@ -2,7 +2,7 @@
   "id": "FEAT-006",
   "type": "feat",
   "description": "UART prompt loop and documentation. Reads a line from the PL011 UART, tokenises, generates greedily, prints, with persistent KV cache across turns and a ctx=X/N status line, resetting when full. Then README, steering and size documentation. Depends on FEAT-004 and FEAT-005. Open items 8 and 9.",
-  "status": "pending",
+  "status": "completed",
   "steps": [
     "Create src/chat.S: if model_locate reports ok, after the self-test print 'ctx=0/<ctx_len>' and loop: print prompt marker, read a line (uart_getc with echo, backspace handling, newline ends), encode, run engine_forward over new tokens appending to the KV cache (position persists across turns), generate until eos or a per-turn token cap, decode and print each token as it is produced, then print 'ctx=<pos>/<ctx_len>'. When pos would exceed the clamped ctx, print 'ctx full, reset' and call engine_reset(). Add a UART receive routine to boot.S or a new src/uart.S if none exists (poll PL011 UARTFR RXFE). Without a valid model the kernel behaves exactly as today (self-test only, then idle) so make test and make test-faults are unchanged.",
     "Test: tests/run-llmtests.sh chat case feeds input via QEMU '-serial' with a pipe/chardev (e.g. -serial pipe: or file-backed stdin via -chardev) on a tiny model, two turns, checks the ctx counter after turn 1 and 2 grows, a tiny-ctx model forces a reset, and output tokens equal the tools/ref_engine.py greedy output. Add --real mode to run one prompt on bitnet_b1_58-large.",
@@ -18,5 +18,5 @@
     "export PATH=/opt/homebrew/bin:/opt/homebrew/opt/llvm/bin:$PATH && make test && make test-faults && make test-model && make test-llm"
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "src/chat.S (chat_main, called from main after SELFTEST PASS, skipped in LLM_JOB builds), uart_getc in boot.S. Reset = engine_init (engine_reset alone leaves the engine not ready). Test: tools/chat_test.py drives QEMU over stdio serial; build flags -DCHAT_TRACE -DCHAT_MAXGEN=n (separate BUILD dirs build/chat8, build/chat4 since make ignores EXTRA_CFLAGS changes). New tiny variant 'smallctx' (ctx 24). make test-llm adds 4 PASS lines (chat tiny-base, tiny-nosubln, smallctx reset, skipped without model). Counts: make test 175 PASS + SELFTEST PASS, test-faults 9 PASS, test-model 32 PASS, test-llm all PASS. Real: tests/run-llmtests.sh --chat [MODEL] one turn 'The capital of France is' 4 tokens: bitnet_b1_58-large ids [3681,29889,739,338] = ' Paris. It is' equal ref_engine (~20 s wall), TriLM_560M equal (~40 s). Mutations: none added for chat. Text size 26,857 bytes. Unverified: real UART RX on hardware, CRLF terminals, non-ASCII input, FIFO overrun without flow control. Docs: README, docs/model-notes.md sec 9, steering updated."
 }

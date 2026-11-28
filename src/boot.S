@@ -22,6 +22,7 @@
 .global uart_init
 .global uart_puts
 .global uart_putc
+.global uart_getc
 .global uart_put_hex32
 .global uart_put_hex64
 .global uart_put_dec
@@ -140,6 +141,15 @@ uart_putc:
     str     w0, [x2]
     ret
 
+// Blocks until a byte arrives (polls UARTFR.RXFE), returns it in w0. Clobbers x1-x2.
+uart_getc:
+    ldr     x1, =UART0_FR
+    ldr     x2, =UART0_DR
+8:  ldr     w0, [x1]
+    tbnz    w0, #4, 8b          // wait while RXFE
+    ldr     w0, [x2]
+    and     w0, w0, #0xFF
+    ret
 // w0 = value, prints 8 hex digits
 uart_put_hex32:
     mov     x5, x30
