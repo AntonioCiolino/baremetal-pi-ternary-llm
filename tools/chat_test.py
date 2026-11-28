@@ -169,8 +169,12 @@ def main():
         return 2 if same else 0
     model, kernel = a[0], a[1]
     exp, nres = simulate(model, turns, maxgen, pen=not flags["--nopen"], stop=not flags["--nostop"])
+    import struct, tempfile                     # CHATCFG1 block: caps read by CHAT_TRACE kernels (src/chat.S)
+    cfg = tempfile.NamedTemporaryFile(prefix="chatcfg", suffix=".bin", delete=False)
+    cfg.write(b"CHATCFG1" + struct.pack("<II", maxgen, MAXGEN_I)); cfg.close()
     p = subprocess.Popen(["qemu-system-aarch64", "-M", "raspi3b", "-kernel", kernel, "-device",
-                          f"loader,file={model},addr={addr},force-raw=on", "-serial", "stdio",
+                          f"loader,file={model},addr={addr},force-raw=on", "-device",
+                          f"loader,file={cfg.name},addr=0x1EFF0000,force-raw=on", "-serial", "stdio",
                           "-display", "none", "-monitor", "none"],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     q = queue.Queue()
@@ -204,6 +208,7 @@ def main():
                     break
     finally:
         p.kill(); p.wait()
+        os.unlink(cfg.name)
     txt = got
     if not re.search(rb"\r\nctx=0/%d\r\n" % exp[0]["ctx"], txt):
         bad(f"no initial ctx=0/{exp[0]['ctx']}")

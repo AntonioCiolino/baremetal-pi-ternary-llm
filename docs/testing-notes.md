@@ -1,7 +1,7 @@
 # Testing notes: why the QEMU tests are slow, and the plan to fix it
 
-Status: plan, decided by the user. To be done in the 4-core engine run, which comes after the
-Falcon-E-1B-Instruct run. Nothing here changes what is tested; it removes repeated work.
+Status: stage A done (test speed, task test-speed-4core FEAT-001); items 1 to 4 below are implemented, item 5
+(four cores) is stage B. Nothing here changes what is tested; it removes repeated work.
 
 ## Why the tests are slow (observed during the Falcon run)
 Every test case boots a fresh `qemu-system-aarch64 -M raspi3b`. Each boot:
@@ -37,5 +37,33 @@ heat.
 
 Measure before and after: wall time of `make test-llm` and of the slow tier, per suite.
 
+## Stage A results (QEMU only, M2 Mac, measured with nothing else running)
+What changed:
+- `-DNO_SELFTEST` (src/main.S): test kernels print `SELFTEST SKIPPED` and enter the prompt loop. `make test` and the default kernel are unchanged (209 PASS + SELFTEST PASS).
+- Idle UART wait (src/boot.S `uart_getc`): `uart_init` unmasks UART RXIM and `ENABLE_IRQS_2` bit 25, PSTATE.I stays masked, and `uart_getc` sleeps in `wfi`. QEMU raspi3b wakes on the pending masked IRQ, so the timer fallback was not needed. Idle QEMU at the prompt: 99.5% host CPU before, 0.0% after (`ps`, 3 samples); a typed turn still gets its reply. Real hardware: unverified (the wake-on-pending-masked-IRQ rule is architectural, the UART/interrupt-controller wiring is as documented for the BCM2835).
+- Runtime chat caps: with `-DCHAT_TRACE` the kernel reads `maxgen`/`maxgen_i` from a `CHATCFG1` block at RAM_END-0x10000 (tools/chat_test.py writes it; absent magic = compile-time defaults). One `build/chat-t` kernel replaces chat8, chat16, chat24, chat8-i12 and chat-i24. Mutation kernels stay separate builds (`-DCHAT_NOPEN`, `-DCHAT_NOSTOP`, `-DCHAT_NOTMPL`, `-DTOK_MUTATE`, `-DENGINE_MUTATE=n`).
+- `tests/run-llmtests.sh`: kernels build in parallel, independent groups run as background QEMU jobs and print in a fixed order, per-name job files, no-model check polls instead of `sleep 8`. The default tier is tiny models only. `--slow` (`make test-llm-real`, optional model names) runs per real model ONE LLM_JOB boot (tokenizer records plus the 6 greedy sequences, `tools/llm_test.py slow-job`), then the real chat turns; up to 3 models in parallel; SKIP if a file is missing. Greedy has a documented minimum match count per model (bitnet 6/6, TriLM 560M 5/6, TriLM 830M 5/6, Falcon 3/6, the known near ties); fewer fails. `--tok`, `--real`, `--chat` still work.
+Before and after (wall time):
+| What | Before (40e2e9f) | After |
+|---|---|---|
+| `make test-llm` default | 32 s (warm file cache; included the 4 real-model tokenizer boots and `sleep 8`) | 4 s with a cold kernel build, 3 s warm |
+| `make test` | 2 s | 0 s (cached build) |
+| `make test-faults` | 13 s | 4 s |
+| `make test-model` | 11 s | 7 s |
+| idle QEMU at the prompt | 99.5% CPU | 0.0% |
+| `make test-llm-real -- bitnet_b1_58-large` (tokenizer 39/39, greedy 6/6, 3 chat turns + NOSTOP mutation) | n/a (separate `--tok`, `--real`, `--chat` runs) | 200 s |
+The other three real models in the slow tier were not timed in this run (stage D runs them).
+Coverage table (every check at 40e2e9f, tier now):
+| Check | Tier |
+|---|---|
+| tiny engine variants base, gqa, untied, nosubln, odd, oddf, int4, int4odd | default |
+| model_switch, ctx_clamp | default |
+| tokenizer tiny-base, tiny-nosubln, tiny-falcon and their TOK_MUTATE detections | default |
+| engine mutations 1, 2, 3 | default |
+| chat tiny-base, tiny-nosubln, tiny-smallctx reset, tiny-odd penalty, NOPEN mutation | default |
+| chat tiny-instruct, tiny-instructsmall reset, NOTMPL mutation, no-model skip | default |
+| tokenizer bitnet_b1_58-large, TriLM_560M, TriLM_830M (39/39), Falcon-E-1B-Instruct (74/74) | slow (`--slow`, also `--tok`) |
+| `--real` greedy on each real model | slow (`--slow`, also `--real`) |
+| `--chat` real turns, sentence-stop mutation (continuation models) | slow (`--slow`, also `--chat`) |
 ## TODO (deferred by user decision, falcon-e-1b-instruct converge pass)
-Slow real-model checks not rerun in this pass, pending the QEMU test-speed rework: TriLM 560M/830M `--real` (expect 5/6 each), bitnet `--real` (6/6) and `--chat`, Falcon `--real` and long `--chat`. Run them after the tiered test process lands.
+Slow real-model checks not rerun in this pass; run them with `make test-llm-real` (the tiered process has landed): TriLM 560M/830M `--real` (expect 5/6 each), bitnet `--real` (6/6) and `--chat`, Falcon `--real` and long `--chat`. Run them after the tiered test process lands.

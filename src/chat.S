@@ -63,6 +63,29 @@
 .equ PEN_1_1,    0x3F8CCCCD         // 1.1f
 .global chat_main
 .section .text
+#ifdef CHAT_TRACE
+// Test kernels read the two generation caps at run time: a block at RAM_END - 0x10000 put there
+// by the QEMU loader (tools/chat_test.py): u64 "CHATCFG1", u32 maxgen, u32 maxgen_i. Without the
+// magic the compile-time CHAT_MAXGEN / CHAT_MAXGEN_I apply. Values are clamped to CHAT_GENMAX.
+.equ CHATCFG_ADDR, (RAM_END - 0x10000)
+chat_cfg:
+    ldr     x1, =chat_maxgen
+    mov     x2, #CHAT_MAXGEN
+    mov     x3, #CHAT_MAXGEN_I
+    ldr     x0, =CHATCFG_ADDR
+    ldr     x4, [x0]
+    ldr     x5, =0x3147464354414843 // "CHATCFG1"
+    cmp     x4, x5
+    b.ne    1f
+    ldp     w2, w3, [x0, #8]
+    mov     x6, #CHAT_GENMAX
+    cmp     x2, x6
+    csel    x2, x2, x6, ls
+    cmp     x3, x6
+    csel    x3, x3, x6, ls
+1:  stp     x2, x3, [x1]            // chat_maxgen, chat_maxgen_i
+    ret
+#endif
 // chat_feed(w0 = token) -> x0 = logits, 0 on error. Uses x20 = engine_state, x21 = pos.
 chat_feed:
     stp     x29, x30, [sp, #-32]!
@@ -166,6 +189,9 @@ chat_main:
     stp     x23, x24, [sp, #48]
     stp     x25, x26, [sp, #64]
     stp     x27, x28, [sp, #80]
+#ifdef CHAT_TRACE
+    bl      chat_cfg
+#endif
     bl      model_locate
     cbnz    w0, 99f                 // no valid model: nothing to do
     mov     x0, x1
@@ -277,7 +303,14 @@ chat_main:
     mov     x25, #0                 // generated count
     mov     x19, #0                 // non-space bytes printed this turn
     mov     x22, #0                 // 1 when the last printed token ended a sentence
-17: cmp     x25, #CHAT_MAXGEN
+17:
+#ifdef CHAT_TRACE
+    ldr     x9, =chat_maxgen
+    ldr     x9, [x9]
+    cmp     x25, x9
+#else
+    cmp     x25, #CHAT_MAXGEN
+#endif
     b.hs    20f
 #ifndef CHAT_NOPEN
     bl      chat_penalize
@@ -380,7 +413,14 @@ chat_main:
     b       44b
     // instruct generation: stop at eos (not fed) or the stop id (fed, not printed)
 70: mov     x25, #0
-71: cmp     x25, #CHAT_MAXGEN_I
+71:
+#ifdef CHAT_TRACE
+    ldr     x9, =chat_maxgen_i
+    ldr     x9, [x9]
+    cmp     x25, x9
+#else
+    cmp     x25, #CHAT_MAXGEN_I
+#endif
     b.hs    20b
 #ifndef CHAT_NOPEN
     bl      chat_penalize
@@ -518,5 +558,9 @@ chat_kind:     .skip 8              // H_CHAT of the loaded model (0 continuatio
 chat_stop:     .skip 8              // H_STOP (stop id, -1 none)
 chat_tp:       .skip 24             // template string pointers: prefix, suffix, separator
 chat_tl:       .skip 24             // and their lengths
+#ifdef CHAT_TRACE
+chat_maxgen:   .skip 8              // runtime caps (chat_cfg)
+chat_maxgen_i: .skip 8
+#endif
 chat_hist_n:   .skip 8              // tokens fed since the context was last emptied
 chat_hist:     .skip (CHAT_HIST * 4)

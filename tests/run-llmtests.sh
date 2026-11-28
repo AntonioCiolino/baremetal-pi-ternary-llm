@@ -30,6 +30,15 @@
 #   skipped (SELFTEST PASS and nothing after). Instruct models (FEAT-005): tiny-instruct (template,
 #   stop id, /clear) and tiny-instructsmall (reset) with -DCHAT_MAXGEN_I=12, and the -DCHAT_NOTMPL
 #   mutation. --chat on an instruct model file runs two real turns with the template instead.
+# Tiers (docs/testing-notes.md): the default run (make test-llm) covers only tiny models, runs its
+# independent groups as parallel background QEMU jobs and prints the results in a fixed order.
+#   --slow    (make test-llm-real) the real models that are present (up to 3 at a time): ONE LLM_JOB
+#             boot per model with the tokenizer records and the greedy sequences, then the real
+#             chat turns (one boot per chat). Greedy minimum matches per model are listed below
+#             (documented near ties); a lower count fails. SKIP when a model file is absent.
+#   The chat kernels are built with -DNO_SELFTEST -DCHAT_TRACE (no self-test before the prompt);
+#   the generation caps come from a CHATCFG1 block at run time (tools/chat_test.py), so one kernel
+#   (build/chat-t) serves every cap; only the mutation kernels are separate builds.
 # Tolerance (tools/llm_test.py check): greedy tokens exact, top-1 exact, each top-5 logit
 # within 1e-4 * max|ref logit|, logit sum within 1e-4 * sum|ref logit|.
 cd "$(dirname "$0")/.." || exit 1
@@ -60,18 +69,31 @@ run_job() { # kernel job out timeout_s loader-file@addr...
     done
     kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
 }
-make BUILD=build/llm EXTRA_CFLAGS=-DLLM_JOB >/dev/null 2>&1 || { echo "FAIL: llm build" >&2; exit 1; }
-K=build/llm/kernel8.img
+build() { # builddir flags... (quiet; returns make's status)
+    d=$1; shift
+    make BUILD="$d" EXTRA_CFLAGS="$*" >"$T/build-$(basename "$d").log" 2>&1
+}
+build_all() { # "dir|flags" ... in parallel; exits on any failure
+    pids=""
+    for spec in "$@"; do
+        build "${spec%%|*}" "${spec#*|}" &
+        pids="$pids $!"
+    done
+    for p in $pids; do wait "$p" || { echo "FAIL: kernel build (see $T/build-*.log)" >&2; exit 1; }; done
+}
 PROMPTS=tests/ref/tokenizer-prompts.txt
 FPROMPTS=tests/ref/tokenizer-prompts-falcon.txt   # kind 2 (Falcon): the 39 prompts plus punctuation, digits, chat template
+K=build/llm/kernel8.img
+CK=build/chat-t/kernel8.img
 tok_run() { # kernel model.bin ref name [prompts] -> runs the tokenizer job and compares; returns 1 on mismatch
     k=$1; model=$2; ref=$3; name=$4; pr=${5:-$PROMPTS}
-    "$PY" tools/llm_test.py tok-job "$T/tok.job" "$pr" || return 1
-    run_job "$k" "$T/tok.job" "$T/tok-$name.txt" ${TOK_TIMEOUT:-300} "$model@0x00800000"
+    "$PY" tools/llm_test.py tok-job "$T/tok-$name.job" "$pr" || return 1
+    run_job "$k" "$T/tok-$name.job" "$T/tok-$name.txt" ${TOK_TIMEOUT:-300} "$model@0x00800000"
     "$PY" tools/llm_test.py tok-check "$ref" "$T/tok-$name.txt"
 }
 if [ "$1" = "--tok" ]; then
     shift
+    build_all "build/llm|-DLLM_JOB"
     if [ $# -ge 2 ]; then set -- "$1" "$2"; else set -- "$FD/bitnet_b1_58-large.bin" tests/ref/tokenizer-bitnet_b1_58-large.txt "$FD/TriLM_560M.bin" tests/ref/tokenizer-TriLM_560M.txt "$FD/TriLM_830M.bin" tests/ref/tokenizer-TriLM_830M.txt "$FD/Falcon-E-1B-Instruct.bin" tests/ref/tokenizer-Falcon-E-1B-Instruct.txt; fi
     while [ $# -ge 2 ]; do
         if [ -f "$1" ]; then
@@ -86,41 +108,44 @@ if [ "$1" = "--tok" ]; then
     done
     exit $rc
 fi
-chat_build() { # maxgen [extra flags] [build suffix]
-    make BUILD=build/chat$1$3 EXTRA_CFLAGS="-DCHAT_TRACE -DCHAT_MAXGEN=$1 $2" >/dev/null 2>&1 || { echo "FAIL: chat build" >&2; exit 1; }
-}
-if [ "$1" = "--chat" ]; then
-    MODEL=${2:-$FD/bitnet_b1_58-large.bin}
-    if [ ! -f "$MODEL" ]; then echo "SKIP: $MODEL not found"; exit 0; fi
+# Real-model chat turns (one boot per chat); needs build/chat-t (+ build/chat-t-nostop for continuation models)
+real_chat() { # MODEL.bin -> prints PASS/FAIL lines; returns non-zero on failure
+    MODEL=$1
+    n=$(basename "$MODEL" .bin)
+    r=0
+    if "$PY" tools/chat_test.py is-instruct "$MODEL"; then
+        # Instruct model: two turns (the second needs the first), reply until <|im_end|> or 24
+        # tokens; the sentence-stop mutation does not apply.
+        "$PY" tools/chat_test.py "$MODEL" $CK \
+            --turns "What is the capital of France?|What is its population?" \
+            --maxgen-i 24 --timeout ${CHAT_TIMEOUT:-7200} || r=1
+        return $r
+    fi
     # Sentence stop on a real model: " Paris." then the next token starts a new word, so the
     # reply ends after 2 tokens of the 16 allowed; then /clear and a second question. A kernel
     # built with -DCHAT_NOSTOP must disagree with the simulation (mutation check). The check
     # only means something when the stop rule changes this model's reply (on TriLM 830M the
     # first sentence runs past 16 tokens), so it is skipped otherwise.
-    if "$PY" tools/chat_test.py is-instruct "$MODEL"; then
-        # Instruct model: two turns (the second needs the first), reply until <|im_end|> or 24
-        # tokens; the sentence-stop mutation does not apply.
-        make BUILD=build/chat-i24 EXTRA_CFLAGS="-DCHAT_TRACE -DCHAT_MAXGEN_I=24" >/dev/null 2>&1 || { echo "FAIL: chat build" >&2; exit 1; }
-        "$PY" tools/chat_test.py "$MODEL" build/chat-i24/kernel8.img \
-            --turns "What is the capital of France?|What is its population?" \
-            --maxgen-i 24 --timeout ${CHAT_TIMEOUT:-7200} || rc=1
-        exit $rc
-    fi
-    chat_build 16
-    "$PY" tools/chat_test.py "$MODEL" build/chat16/kernel8.img \
+    "$PY" tools/chat_test.py "$MODEL" $CK \
         --turns "The capital of France is|/clear|The capital of Italy is" \
-        --maxgen 16 --timeout ${CHAT_TIMEOUT:-7200} || rc=1
+        --maxgen 16 --timeout ${CHAT_TIMEOUT:-7200} || r=1
     if "$PY" tools/chat_test.py stop-matters "$MODEL" --turns "The capital of France is" --maxgen 16 >/dev/null; then
-        chat_build 16 -DCHAT_NOSTOP -nostop
-        if "$PY" tools/chat_test.py "$MODEL" build/chat16-nostop/kernel8.img --turns "The capital of France is" \
+        if "$PY" tools/chat_test.py "$MODEL" build/chat-t-nostop/kernel8.img --turns "The capital of France is" \
             --maxgen 16 --timeout ${CHAT_TIMEOUT:-7200} >/dev/null; then
-            echo "FAIL: CHAT_NOSTOP kernel matched the sentence-stop simulation" >&2; rc=1
+            echo "FAIL: CHAT_NOSTOP kernel matched the sentence-stop simulation" >&2; r=1
         else
             echo "PASS chat sentence-stop mutation detected"
         fi
     else
         echo "SKIP chat sentence-stop mutation: the stop rule does not change this model's reply"
     fi
+    return $r
+}
+if [ "$1" = "--chat" ]; then
+    MODEL=${2:-$FD/bitnet_b1_58-large.bin}
+    if [ ! -f "$MODEL" ]; then echo "SKIP: $MODEL not found"; exit 0; fi
+    build_all "build/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "build/chat-t-nostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSTOP"
+    real_chat "$MODEL" || rc=1
     exit $rc
 fi
 if [ "$1" = "--real" ]; then
@@ -133,6 +158,7 @@ if [ "$1" = "--real" ]; then
         case $1 in --n) N=$2; shift 2 ;; --prompts) P=$2; shift 2 ;; *) shift ;; esac
     done
     if [ ! -f "$MODEL" ]; then echo "SKIP: $MODEL not found"; exit 0; fi
+    build_all "build/llm|-DLLM_JOB"
     name=$(basename "$MODEL" .bin)
     mkdir -p "$FD/logs"
     "$PY" tools/llm_test.py real-job "$T/$name.job" "$REF" --n "$N" --prompts "$P" --dbg 1
@@ -142,139 +168,210 @@ if [ "$1" = "--real" ]; then
     grep -a '^LLM l=' "$out"
     exit $rc
 fi
+if [ "$1" = "--slow" ]; then
+    # Slow tier (make test-llm-real): per real model ONE LLM_JOB boot with the tokenizer records
+    # and the greedy sequences, then the real chat turns. Up to 3 models at a time.
+    shift                               # optional model names: run only those
+    SEL=" $* "
+    build_all "build/llm|-DLLM_JOB" "build/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "build/chat-t-nostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSTOP"
+    mkdir -p "$FD/logs"
+    rm -f "$T"/slow-res-*.txt
+    slow_model() { # name minimum-greedy-matches prompts-file
+        m=$1; minm=$2; pr=$3
+        if [ ! -f "$FD/$m.bin" ]; then echo "SKIP $m: $FD/$m.bin not found"; return 0; fi
+        "$PY" tools/llm_test.py slow-job "$T/slow-$m.job" "$pr" "tests/ref/$m-greedy.txt" --n 16 --prompts 0 --dbg 1 || return 1
+        out=$FD/logs/slow-$m.txt
+        run_job $K "$T/slow-$m.job" "$out" ${REAL_TIMEOUT:-14400} "$FD/$m.bin@0x00800000"
+        if "$PY" tools/llm_test.py tok-check "tests/ref/tokenizer-$m.txt" "$out"; then echo "PASS tokenizer $m"; else echo "FAIL: tokenizer $m"; fi
+        g=$("$PY" tools/llm_test.py real-check "tests/ref/$m-greedy.txt" "$out" --prompts 0 --n 16)
+        echo "$g" | grep -a '^\(PASS\|FAIL\)' | sed 's/^/  greedy: /'
+        k=$(echo "$g" | grep -ac '^PASS')
+        if [ "$k" -ge "$minm" ]; then echo "PASS greedy $m: $k matches (documented minimum $minm)"; else echo "FAIL: greedy $m: $k matches, documented minimum $minm"; fi
+        if real_chat "$FD/$m.bin"; then echo "PASS chat $m"; else echo "FAIL: chat $m"; fi
+    }
+    pids=""
+    for spec in "TriLM_830M 5 $PROMPTS" "Falcon-E-1B-Instruct 3 $FPROMPTS" "TriLM_560M 5 $PROMPTS" "bitnet_b1_58-large 6 $PROMPTS"; do
+        set -- $spec
+        case "$SEL" in "  ") ;; *" $1 "*) ;; *) continue ;; esac
+        while [ "$(for p in $pids; do kill -0 "$p" 2>/dev/null && echo x; done | wc -l)" -ge 3 ]; do sleep 1; done
+        slow_model "$1" "$2" "$3" >"$T/slow-res-$1.txt" 2>&1 &
+        pids="$pids $!"
+    done
+    for p in $pids; do wait "$p"; done
+    for m in bitnet_b1_58-large TriLM_560M TriLM_830M Falcon-E-1B-Instruct; do [ -f "$T/slow-res-$m.txt" ] && cat "$T/slow-res-$m.txt"; done
+    cat "$T"/slow-res-*.txt | grep -aq '^FAIL' && rc=1
+    exit $rc
+fi
+# ---- Default tier: tiny models only. Independent groups run as background QEMU jobs; their
+# output goes to $T/res-<group>.txt and is printed in a fixed order afterwards.
+build_all "build/llm|-DLLM_JOB" "build/llm-tokmut|-DLLM_JOB -DTOK_MUTATE" \
+    "build/llm-mut1|-DLLM_JOB -DENGINE_MUTATE=1" "build/llm-mut2|-DLLM_JOB -DENGINE_MUTATE=2" \
+    "build/llm-mut3|-DLLM_JOB -DENGINE_MUTATE=3" \
+    "build/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "build/chat-t-nopen|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOPEN" \
+    "build/chat-t-notmpl|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOTMPL" "build/chat-full|-DCHAT_TRACE"
 "$PY" tools/gen_tiny_model.py --all "$T" || fail "gen_tiny_model.py"
 TOK=1,17,42,99,250,3,7
 NG=8
 "$PY" tools/llm_test.py job "$T/seq.job" "load;seq:$TOK:$NG;unload"
-for v in base gqa untied nosubln odd oddf int4 int4odd; do
+"$PY" tools/llm_test.py job "$T/switch.job" \
+    "load;seq:$TOK:$NG;unload;load:0x01000000;seq:$TOK:$NG;unload"
+"$PY" tools/llm_test.py job "$T/clamp.job" "load:0x1EC00000;seq:$TOK:$NG;unload"
+g_engine() { # variant
+    v=$1
     "$PY" tools/llm_test.py expect "$T/exp-$v.json" "$T/tiny-$v.bin" --tokens $TOK --n $NG
     run_job $K "$T/seq.job" "$T/out-$v.txt" 20 "$T/tiny-$v.bin@0x00800000"
     "$PY" tools/llm_test.py check "$T/exp-$v.json" "$T/out-$v.txt" || fail "tiny-$v"
-done
+}
 # Model switch: tiny-base at MODEL_BASE, then tiny-odd (other dims) at 16MB, same run.
-"$PY" tools/llm_test.py job "$T/switch.job" \
-    "load;seq:$TOK:$NG;unload;load:0x01000000;seq:$TOK:$NG;unload"
-"$PY" tools/llm_test.py expect "$T/exp-switch.json" "$T/tiny-base.bin" "$T/tiny-odd.bin" --tokens $TOK --n $NG
-run_job $K "$T/switch.job" "$T/out-switch.txt" 20 "$T/tiny-base.bin@0x00800000" "$T/tiny-odd.bin@0x01000000"
-if "$PY" tools/llm_test.py check "$T/exp-switch.json" "$T/out-switch.txt"; then
-    echo "PASS model_switch"
-else
-    fail "model_switch"
-fi
+g_switch() {
+    "$PY" tools/llm_test.py expect "$T/exp-switch.json" "$T/tiny-base.bin" "$T/tiny-odd.bin" --tokens $TOK --n $NG
+    run_job $K "$T/switch.job" "$T/out-switch.txt" 20 "$T/tiny-base.bin@0x00800000" "$T/tiny-odd.bin@0x01000000"
+    if "$PY" tools/llm_test.py check "$T/exp-switch.json" "$T/out-switch.txt"; then
+        echo "PASS model_switch"
+    else
+        fail "model_switch"
+    fi
+}
 # Engine ctx clamp (FEAT-004 path 'ENGINE ctx clamped'): tiny-bigctx has header ctx 16384 and is
 # loaded at 0x1EC00000, so the heap above it is 2 MB (RAM_END 0x1F000000) and the int8 KV cache
 # for 16384 tokens (320 bytes per token) cannot fit. Expect the clamp message, a smaller ctx that
 # is exactly what fits, KV end <= RAM_END, and the same tokens/logits as the Python reference.
-"$PY" tools/llm_test.py job "$T/clamp.job" "load:0x1EC00000;seq:$TOK:$NG;unload"
-"$PY" tools/llm_test.py expect "$T/exp-bigctx.json" "$T/tiny-bigctx.bin" --tokens $TOK --n $NG
-run_job $K "$T/clamp.job" "$T/out-clamp.txt" 30 "$T/tiny-bigctx.bin@0x1EC00000"
-if "$PY" tools/llm_test.py check "$T/exp-bigctx.json" "$T/out-clamp.txt" >/dev/null \
-   && grep -aq 'ENGINE ctx clamped' "$T/out-clamp.txt" \
-   && "$PY" tools/llm_test.py clamp-check "$T/out-clamp.txt" 16384 320 0x1F000000; then
-    echo "PASS ctx_clamp"
-else
-    fail "ctx_clamp"
-fi
-# Tokenizer (FEAT-005): tiny SentencePiece (tiny-base) and byte-level BPE (tiny-nosubln) against
-# the Python reference on the model's own tokenizer blob, then the real models if present.
-for v in base nosubln; do
-    "$PY" tools/ref_tokenizer.py blob "$T/tiny-$v.bin" "$PROMPTS" "$T/tokref-$v.txt" || fail "ref_tokenizer $v"
-    if tok_run $K "$T/tiny-$v.bin" "$T/tokref-$v.txt" "tiny-$v"; then echo "PASS tokenizer tiny-$v"; else fail "tokenizer tiny-$v"; fi
-done
-# Kind 2 (Falcon pre-tokeniser): tiny-falcon against the Python implementation of the four
-# stages (tools/ref_tokenizer.py, regex module with Unicode categories) on the Falcon prompts.
-"$PY" tools/ref_tokenizer.py blob "$T/tiny-falcon.bin" "$FPROMPTS" "$T/tokref-falcon.txt" || fail "ref_tokenizer falcon"
-if tok_run $K "$T/tiny-falcon.bin" "$T/tokref-falcon.txt" "tiny-falcon" "$FPROMPTS"; then echo "PASS tokenizer tiny-falcon"; else fail "tokenizer tiny-falcon"; fi
-for m in bitnet_b1_58-large TriLM_560M TriLM_830M Falcon-E-1B-Instruct; do
-    if [ -f "$FD/$m.bin" ]; then
-        pr=$PROMPTS
-        case "$m" in Falcon*) pr=$FPROMPTS ;; esac
-        if tok_run $K "$FD/$m.bin" "tests/ref/tokenizer-$m.txt" "$m" "$pr"; then echo "PASS tokenizer $m"; else fail "tokenizer $m"; fi
+g_clamp() {
+    "$PY" tools/llm_test.py expect "$T/exp-bigctx.json" "$T/tiny-bigctx.bin" --tokens $TOK --n $NG
+    run_job $K "$T/clamp.job" "$T/out-clamp.txt" 30 "$T/tiny-bigctx.bin@0x1EC00000"
+    if "$PY" tools/llm_test.py check "$T/exp-bigctx.json" "$T/out-clamp.txt" >/dev/null \
+       && grep -aq 'ENGINE ctx clamped' "$T/out-clamp.txt" \
+       && "$PY" tools/llm_test.py clamp-check "$T/out-clamp.txt" 16384 320 0x1F000000; then
+        echo "PASS ctx_clamp"
     else
-        echo "SKIP tokenizer $m: $FD/$m.bin not found"
+        fail "ctx_clamp"
     fi
-done
-make BUILD=build/llm-tokmut EXTRA_CFLAGS="-DLLM_JOB -DTOK_MUTATE" >/dev/null 2>&1 || fail "tok mutant build"
-for v in base nosubln; do
-    if tok_run build/llm-tokmut/kernel8.img "$T/tiny-$v.bin" "$T/tokref-$v.txt" "mut-$v" >/dev/null; then
+}
+# Tokenizer (FEAT-005): tiny SentencePiece (tiny-base) and byte-level BPE (tiny-nosubln); kind 2
+# (Falcon pre-tokeniser) tiny-falcon against the Python four-stage implementation on the Falcon
+# prompts; each also against the -DTOK_MUTATE kernel (reversed merge priority), which must fail.
+g_tok() { # variant prompts-file
+    v=$1; pr=$2
+    "$PY" tools/ref_tokenizer.py blob "$T/tiny-$v.bin" "$pr" "$T/tokref-$v.txt" || fail "ref_tokenizer $v"
+    if tok_run $K "$T/tiny-$v.bin" "$T/tokref-$v.txt" "tiny-$v" "$pr"; then echo "PASS tokenizer tiny-$v"; else fail "tokenizer tiny-$v"; fi
+    if tok_run build/llm-tokmut/kernel8.img "$T/tiny-$v.bin" "$T/tokref-$v.txt" "mut-$v" "$pr" >/dev/null; then
         fail "tokenizer mutation on tiny-$v was not detected"
     else
         echo "PASS tokenizer mutation detected on tiny-$v"
     fi
-done
-if tok_run build/llm-tokmut/kernel8.img "$T/tiny-falcon.bin" "$T/tokref-falcon.txt" "mut-falcon" "$FPROMPTS" >/dev/null; then
-    fail "tokenizer mutation on tiny-falcon was not detected"
-else
-    echo "PASS tokenizer mutation detected on tiny-falcon"
-fi
-# Mutations: each must make the comparison fail.
-for m in 1 2 3; do
-    mv=base
-    [ $m = 3 ] && mv=int4
-    make BUILD=build/llm-mut$m EXTRA_CFLAGS="-DLLM_JOB -DENGINE_MUTATE=$m" >/dev/null 2>&1 || fail "mutant $m build"
+}
+# Engine mutations: each must make the comparison fail.
+g_mut() { # m
+    m=$1; mv=base
+    [ "$m" = 3 ] && mv=int4
+    "$PY" tools/llm_test.py expect "$T/exp-mut$m.json" "$T/tiny-$mv.bin" --tokens $TOK --n $NG
     run_job build/llm-mut$m/kernel8.img "$T/seq.job" "$T/out-mut$m.txt" 20 "$T/tiny-$mv.bin@0x00800000"
-    if "$PY" tools/llm_test.py check "$T/exp-$mv.json" "$T/out-mut$m.txt" >/dev/null; then
+    if "$PY" tools/llm_test.py check "$T/exp-mut$m.json" "$T/out-mut$m.txt" >/dev/null; then
         fail "mutation $m was not detected"
     else
         echo "PASS mutation_$m detected"
     fi
-done
-# Chat loop (FEAT-006)
-chat_build 8
-for v in base nosubln; do
-    if "$PY" tools/chat_test.py "$T/tiny-$v.bin" build/chat8/kernel8.img --turns "the world|/clear|hello in" --maxgen 8 >"$T/chat-$v.txt"; then
+}
+# Chat loop (FEAT-006): tools/chat_test.py drives the UART prompt loop on QEMU's stdio serial and
+# compares with the host simulation. One kernel (build/chat-t) for every cap (CHATCFG1 block).
+ct() { # out-file model turns args...
+    o=$1; model=$2; turns=$3; shift 3
+    "$PY" tools/chat_test.py "$T/$model.bin" "$@" --turns "$turns" --timeout ${CHAT_T_TIMEOUT:-60} >"$T/$o" 2>&1
+}
+g_chat_tiny() { # variant: SentencePiece (base) and byte-level BPE (nosubln), three turns incl. /clear
+    v=$1
+    if ct "chat-$v.txt" "tiny-$v" "the world|/clear|hello in" $CK --maxgen 8; then
         echo "PASS chat tiny-$v"
     else
         cat "$T/chat-$v.txt"; fail "chat tiny-$v"
     fi
-done
-if "$PY" tools/chat_test.py "$T/tiny-smallctx.bin" build/chat8/kernel8.img --turns "the world|in a|of the|world" --maxgen 8 --expect-reset >"$T/chat-smallctx.txt"; then
-    echo "PASS chat tiny-smallctx reset"
-else
-    cat "$T/chat-smallctx.txt"; fail "chat tiny-smallctx reset"
-fi
-# Repetition penalty: on tiny-odd 24 tokens greedy repeats, so the penalty changes the reply.
-# The normal kernel must match the penalised simulation, a -DCHAT_NOPEN kernel must not.
-chat_build 24
-chat_build 24 -DCHAT_NOPEN -nopen
-if "$PY" tools/chat_test.py "$T/tiny-odd.bin" build/chat24/kernel8.img --turns "the world|hello in" --maxgen 24 >"$T/chat-odd.txt"; then
-    echo "PASS chat tiny-odd repetition penalty"
-else
-    cat "$T/chat-odd.txt"; fail "chat tiny-odd repetition penalty"
-fi
-if "$PY" tools/chat_test.py "$T/tiny-odd.bin" build/chat24-nopen/kernel8.img --turns "the world|hello in" --maxgen 24 >/dev/null; then
-    fail "CHAT_NOPEN kernel matched the penalised simulation (penalty not tested)"
-else
-    echo "PASS chat penalty mutation detected"
-fi
+}
+g_chat_smallctx() {
+    if ct chat-smallctx.txt tiny-smallctx "the world|in a|of the|world" $CK --maxgen 8 --expect-reset; then
+        echo "PASS chat tiny-smallctx reset"
+    else
+        cat "$T/chat-smallctx.txt"; fail "chat tiny-smallctx reset"
+    fi
+}
+g_chat_odd() {
+    if ct chat-odd.txt tiny-odd "the world|hello in" $CK --maxgen 24; then
+        echo "PASS chat tiny-odd repetition penalty"
+    else
+        cat "$T/chat-odd.txt"; fail "chat tiny-odd repetition penalty"
+    fi
+    if ct chat-odd-nopen.txt tiny-odd "the world|hello in" build/chat-t-nopen/kernel8.img --maxgen 24; then
+        fail "CHAT_NOPEN kernel matched the penalised simulation (penalty not tested)"
+    else
+        echo "PASS chat penalty mutation detected"
+    fi
+}
 # Instruct models (FEAT-005): chat template, stop at <|im_end|>, no sentence stop. seed 11 makes the
-# tiny model emit the stop id once (turn 3 of tiny-instruct, turn 3 of tiny-instructsmall); a
-# kernel built with -DCHAT_NOTMPL must not match the simulation.
-"$PY" tools/gen_tiny_model.py "$T/tiny-instruct.bin" --variant instruct --seed 11 || fail "gen tiny-instruct"
-"$PY" tools/gen_tiny_model.py "$T/tiny-instructsmall.bin" --variant instructsmall --seed 11 || fail "gen tiny-instructsmall"
-chat_build 8 -DCHAT_MAXGEN_I=12 -i12
-chat_build 8 "-DCHAT_MAXGEN_I=12 -DCHAT_NOTMPL" -notmpl
-if "$PY" tools/chat_test.py "$T/tiny-instruct.bin" build/chat8-i12/kernel8.img --turns "the world|in a|hello in|/clear|of the" --maxgen-i 12 >"$T/chat-instruct.txt"; then
-    echo "PASS chat tiny-instruct"
-else
-    cat "$T/chat-instruct.txt"; fail "chat tiny-instruct"
-fi
-if "$PY" tools/chat_test.py "$T/tiny-instructsmall.bin" build/chat8-i12/kernel8.img --turns "the world|in a|hello in|of the" --maxgen-i 12 --expect-reset >"$T/chat-instructsmall.txt"; then
-    echo "PASS chat tiny-instructsmall reset"
-else
-    cat "$T/chat-instructsmall.txt"; fail "chat tiny-instructsmall reset"
-fi
-if "$PY" tools/chat_test.py "$T/tiny-instruct.bin" build/chat8-notmpl/kernel8.img --turns "the world|in a" --maxgen-i 12 >/dev/null; then
-    fail "CHAT_NOTMPL kernel matched the templated simulation (template not tested)"
-else
-    echo "PASS chat template mutation detected"
-fi
-# Without a model the chat loop must not start.
-qemu-system-aarch64 -M raspi3b -kernel build/chat8/kernel8.img -serial "file:$T/chat-nomodel.txt" -display none -monitor none >/dev/null 2>&1 &
-pid=$!; sleep 8; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-if grep -aq 'SELFTEST PASS' "$T/chat-nomodel.txt" && ! grep -aq 'ctx=\|> ' "$T/chat-nomodel.txt"; then
-    echo "PASS chat skipped without a model"
-else
-    fail "chat without a model"
-fi
+# tiny instruct model emit the stop id within 12 tokens.
+g_chat_instruct() {
+    if ct chat-instruct.txt tiny-instruct "the world|in a|hello in|/clear|of the" $CK --maxgen 8 --maxgen-i 12; then
+        echo "PASS chat tiny-instruct"
+    else
+        cat "$T/chat-instruct.txt"; fail "chat tiny-instruct"
+    fi
+}
+g_chat_instructsmall() {
+    if ct chat-instructsmall.txt tiny-instructsmall "the world|in a|hello in|of the" $CK --maxgen 8 --maxgen-i 12 --expect-reset; then
+        echo "PASS chat tiny-instructsmall reset"
+    else
+        cat "$T/chat-instructsmall.txt"; fail "chat tiny-instructsmall reset"
+    fi
+}
+g_chat_notmpl() {
+    if ct chat-notmpl.txt tiny-instruct "the world|in a" build/chat-t-notmpl/kernel8.img --maxgen 8 --maxgen-i 12; then
+        fail "CHAT_NOTMPL kernel matched the templated simulation (template not tested)"
+    else
+        echo "PASS chat template mutation detected"
+    fi
+}
+# Without a model the chat loop must not start: the self-test finishes, then nothing follows.
+g_nomodel() {
+    out=$T/chat-nomodel.txt
+    rm -f "$out"
+    qemu-system-aarch64 -M raspi3b -kernel build/chat-full/kernel8.img -serial "file:$out" -display none -monitor none >/dev/null 2>&1 &
+    pid=$!
+    i=0
+    while [ "$i" -lt 600 ]; do
+        grep -aq 'SELFTEST \(PASS\|FAIL\)' "$out" 2>/dev/null && break
+        sleep 0.1; i=$((i + 1))
+    done
+    sleep 1                              # a prompt or ctx= line would appear within this time
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    if grep -aq 'SELFTEST PASS' "$out" && ! grep -aq 'ctx=\|> ' "$out"; then
+        echo "PASS chat skipped without a model"
+    else
+        fail "chat without a model"
+    fi
+}
+GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-instructsmall chat-notmpl nomodel"
+pids=""
+for g in $GROUPS_ORDER; do
+    case $g in
+        engine-*) f="g_engine ${g#engine-}" ;;
+        switch) f=g_switch ;;
+        clamp) f=g_clamp ;;
+        tok-base) f="g_tok base $PROMPTS" ;;
+        tok-nosubln) f="g_tok nosubln $PROMPTS" ;;
+        tok-falcon) f="g_tok falcon $FPROMPTS" ;;
+        mut*) f="g_mut ${g#mut}" ;;
+        chat-base) f="g_chat_tiny base" ;;
+        chat-nosubln) f="g_chat_tiny nosubln" ;;
+        chat-smallctx) f=g_chat_smallctx ;;
+        chat-odd) f=g_chat_odd ;;
+        chat-instruct) f=g_chat_instruct ;;
+        chat-instructsmall) f=g_chat_instructsmall ;;
+        chat-notmpl) f=g_chat_notmpl ;;
+        nomodel) f=g_nomodel ;;
+    esac
+    # shellcheck disable=SC2086
+    ( eval "$f" ) >"$T/res-$g.txt" 2>&1 &
+    pids="$pids $!"
+done
+for p in $pids; do wait "$p"; done
+for g in $GROUPS_ORDER; do cat "$T/res-$g.txt"; done
+cat "$T"/res-*.txt | grep -aq '^FAIL' && rc=1
 exit $rc

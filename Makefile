@@ -46,6 +46,8 @@ test-model:
 	tests/run-modeltests.sh
 test-llm:
 	tests/run-llmtests.sh
+test-llm-real:
+	tests/run-llmtests.sh --slow
 
 run: all
 	scripts/run-qemu.sh
@@ -56,4 +58,4 @@ debug: all
 clean:
 	rm -f $(BUILD)/*.o $(BUILD)/*.elf $(BUILD)/*.img $(BUILD)/*.map
 
-.PHONY: all run debug test test-faults test-model test-llm clean
+.PHONY: all run debug test test-faults test-model test-llm test-llm-real clean

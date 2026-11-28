@@ -17,6 +17,9 @@ and checks the UART output of the QEMU run.
   llm_test.py tok-check REF.txt UART.txt   ids equal the reference lines (tests/ref/tokenizer-*.txt,
         one JSON object {text, ids} per line) and decode(encode(text)) == text, except for
         prompts that contain a special-token literal (those only compare ids)
+  llm_test.py slow-job OUT.job PROMPTS REF.txt [--n N] [--prompts K] [--dbg D]
+        one job: load, the TOK records of PROMPTS, the greedy SEQ records of REF, unload (one boot
+        per real model); check with tok-check and real-check on the same UART file
   llm_test.py l0 UART.txt DUMP.npz      layer-0 x sums vs the ref_hf dump (if present)"""
 import json, os, struct, sys
 import numpy as np
@@ -157,6 +160,15 @@ def cmd_tok_job(out, prompts):
             recs.append(("tok", json.loads(line).encode()))
     recs.append(("unload",))
     write_job(out, recs)
+def cmd_slow_job(out, prompts, ref, n, k, dbg):
+    recs = [("load", 0)]
+    for line in open(prompts, encoding="utf-8"):
+        if line.strip():
+            recs.append(("tok", json.loads(line).encode()))
+    for j, r in enumerate(load_ref(ref, k)):
+        recs.append(("seq", r["prompt_ids"], n, dbg if j == 0 else 0))
+    recs.append(("unload",))
+    write_job(out, recs)
 def cmd_tok_check(ref, uart):
     refs = [json.loads(l) for l in open(ref, encoding="utf-8") if l.strip()]
     got, status = [], []
@@ -257,6 +269,8 @@ if __name__ == "__main__":
     elif cmd == "real-check":
         k, n = opt("--prompts", 0), opt("--n", 16)
         sys.exit(cmd_real_check(a[0], a[1], k, n))
+    elif cmd == "slow-job":
+        cmd_slow_job(a[0], a[1], a[2], opt("--n", 16), opt("--prompts", 0), opt("--dbg", 0))
     elif cmd == "tok-job":
         cmd_tok_job(a[0], a[1])
     elif cmd == "tok-check":
