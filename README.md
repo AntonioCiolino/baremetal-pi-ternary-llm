@@ -37,16 +37,13 @@ Sizes and padding:
 - A 2 MB guard arena (`__guard_start` to `__guard_end`, NOLOAD) is mapped with 4 KB pages and the last page is invalid, so the self-test can place buffers right before it and catch over-reads.
 - `vectors.S` installs `VBAR_EL1`. Any exception prints `EXCEPTION esr= far= elr=` (full 64-bit FAR and ELR) and `SELFTEST FAIL`, then parks.
 `make test-faults` (`tests/run-faulttests.sh`, cases in `src/faulttest.S`) builds one kernel per forbidden access and checks the syndrome and fault address: write to `.text`, write to `.rodata`, execute from `.data`, execute from heap, stack overflow, null read, read at `RAM_END`.
-## Embedding model weights
-The linker script has a `.model` output section (64-byte aligned start, zero-padded to a multiple of 64 at the end, symbols `__model_start` and `__model_end`). Embed a packed weight file with:
-```
-.section .model, "a"
-.balign 64
-model_weights:
-    .incbin "weights.bin"
-```
-100M ternary parameters at 2 bits each are about 25 MB, so the whole model fits below RAM_END with room for activations and stacks. `kernel8.img` grows by the same amount and is loaded by the firmware at 0x80000. The file must already be padded to `ceil(nblocks/4)*16` bytes with `00` fields.
-
+## Model file (`src/model.inc`, `src/model.S`)
+Two delivery modes, same header, same reading code:
+- **Default: separate file.** `boot/config.txt` has `initramfs model.bin 0x00800000` (no `=` in that line), so the firmware loads `model.bin` from the SD card at `MODEL_BASE`. `mmu.S` maps the `MODEL_MAX` (256 MB) bytes from there read-only and never executable. Swap models by changing the file. Whether the Zero 2 W firmware accepts a file this large is untested.
+- **Linked: `-DMODEL_LINKED -DMODEL_FILE=\"path\"`.** `modelblob.S` `.incbin`s the file into the `.model` section (2 MB aligned, read-only). Example: `make EXTRA_CFLAGS='-DMODEL_LINKED -DMODEL_FILE=\"build/m.bin\"'`.
+Header (64 bytes, little endian): `"TERNLLM\0"`, u32 version (1), u32 header size (64), u64 total size, 40 reserved bytes. `model_locate` returns ok, none (first word zero) or invalid (wrong magic, version, header size, or a size above the limit). `main` prints `MODEL none`, `MODEL invalid` or `MODEL ok size=<hex>`.
+`make test-model` (`tests/run-modeltests.sh`) loads valid and broken headers at `MODEL_BASE` with QEMU's loader device and builds the linked variant too. The heap starts above `MODEL_BASE + MODEL_MAX`.
+The packed ternary weights themselves are as described above: 100M parameters at 2 bits are about 25 MB. The file must already be padded to `ceil(nblocks/4)*16` bytes per row with `00` fields.
 MMU and cache setup has only been run under QEMU. It is untested on real hardware.
 
 `make test` builds, runs `src/main.S` under QEMU raspi3b, and requires `SELFTEST PASS`. The self-test compares both kernels with a scalar reference on zero, all +1, all -1, -128 with -1, 1024-block 127 and -128 cases (16-bit overflow), random data, nblocks 0, 1, 2, 17, arbitrary int8 weights, reserved code `10`, and guard-page cases (`guard_act_*`, `guard_w_*`, plus unaligned variants) where buffers end at an unmapped page so any over-read faults. Changing `cmlt` to `cmgt` or dropping the final subtraction makes it fail.

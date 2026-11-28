@@ -8,7 +8,8 @@
 //   .rodata                         4KB pages, read-only, no execute
 //   .data                           4KB pages, read-write, no execute
 //   rest of the first 2MB           unmapped
-//   .model (2MB aligned)            2MB blocks, read-only, no execute
+//   model (file at MODEL_BASE, or    2MB blocks, read-only, no execute
+//     linked .model, 2MB aligned)
 //   other RAM up to RAM_END         2MB blocks, read-write, no execute (heap, KV cache)
 //   .bss + page tables + stack      4KB pages, read-write, no execute; the page below the
 //                                   stack (__stack_guard) is invalid, so overflow faults
@@ -21,6 +22,7 @@
 // RAM_END: top of ARM-visible RAM we map. The Zero 2 W has 512MB shared with the GPU,
 // and ARM gets 512MB - gpu_mem. GPU_MEM_MB must equal gpu_mem in boot/config.txt
 // (tests/run-faulttests.sh checks this). QEMU raspi3b has more RAM, only this much is mapped.
+#include "model.inc"
 .equ GPU_MEM_MB,  16
 .equ RAM_END,     ((512 - GPU_MEM_MB) << 20)
 .equ PERI_START,  0x3F000000
@@ -98,10 +100,16 @@ mmu_init:
     ldr     x1, =__data_end
     ldr     x2, =D_PAGE_RW
     bl      map_pages
-    // Model weights: read-only 2MB blocks from __model_start up to __model_end rounded
-    // up. Empty when no model is linked in.
+    // Model weights: read-only 2MB blocks. Linked build: from __model_start up to
+    // __model_end rounded up. Default build: the MODEL_MAX bytes at MODEL_BASE where the
+    // firmware loads the model file (see model.inc).
+#ifdef MODEL_LINKED
     ldr     x0, =__model_start
     ldr     x1, =__model_end
+#else
+    ldr     x0, =MODEL_BASE
+    ldr     x1, =(MODEL_BASE + MODEL_MAX)
+#endif
     ldr     x4, =0x1FFFFF
     add     x1, x1, x4
     bic     x1, x1, x4

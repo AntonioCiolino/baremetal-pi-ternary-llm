@@ -15,7 +15,7 @@ Done and tested under QEMU only. Nothing has run on real hardware.
 - MMU (`mmu.S`): identity map with W^X (WXN set): `.text` RX, `.rodata` RO, `.data`/`.bss`/heap RW NX, `.model` RO NX on a 2 MB boundary. Unmapped page 0..0x80000 and an unmapped page between `.bss` and the stack. RAM up to `RAM_END` = 512 MB - `GPU_MEM_MB` (496 MB, `gpu_mem=16` in config.txt) is Normal write-back cacheable. Peripherals at 0x3F000000 and 0x40000000 are Device. A 2 MB guard arena has an unmapped last page.
 - Exception vectors (`vectors.S`) print ESR and full 64-bit FAR and ELR, then `SELFTEST FAIL`.
 - Kernels (`ternary.S`): `ternary_dot_i8` and `ternary_dot_packed2`. Packed codes: 00=0, 01=+1, 11=-1, 10 reserved (counts as 0). Both take `nblocks` = elements/16, handle the tail without over-reading, and use no multiply instructions. Packed stream size is `ceil(nblocks/4)*16` bytes with `00` padding.
-- Tests: `make test` or `./build.sh test` runs a QEMU self-test. Expect 121 PASS lines and `SELFTEST PASS`. It includes guard-page over-read tests, including `nblocks == 0`. `make test-faults` runs 7 negative tests for the memory protections plus a `gpu_mem` consistency check. Mutation checks (e.g. `cmlt` to `cmgt`, dropping the final subtraction) make it fail.
+- Tests: `make test` or `./build.sh test` runs a QEMU self-test. Expect 121 PASS lines and `SELFTEST PASS`. It includes guard-page over-read tests, including `nblocks == 0`. `make test-faults` runs 8 negative tests for the memory protections plus a `gpu_mem` consistency check. Mutation checks (e.g. `cmlt` to `cmgt`, dropping the final subtraction) make it fail.
 
 ## Design decisions and fixes to the original snippet
 The user supplied conceptual material, a NEON ternary dot-product snippet and a `start.s`. Corrections made:
@@ -31,11 +31,11 @@ The user supplied conceptual material, a NEON ternary dot-product snippet and a 
 - llama.cpp / bitnet.cpp (local build in `~/bitnet/BitNet/build/bin`) is host-side tooling only: weight conversion, reference outputs (`llama-eval-callback` per-layer dumps), perplexity baseline. It never runs on the Pi.
 - Model target: `1bitLLM/bitnet_b1_58-large` (0.7B, 24 layers, hidden 1536, MLP 4096, 16 heads MHA, vocab 32002, tied embeddings, context 2048, `input_bits: 8`). Estimated about 370 MB with a 2k context. BitNet-b1.58-2B-4T does not fit in 496 MB. TriLM 560M is a possible second check. Open: embedding/head at int8 vs 4-bit; confirm the model converts and runs in the local build.
 
-- Model delivery: a separate file on the SD card, loaded by the firmware with `initramfs <file> <address>` in `boot/config.txt` (documented in the Raspberry Pi config.txt docs). Not linked into `kernel8.img`, so the `.model` section and its 2 MB alignment go away once this is wired up. The kernel validates a header (magic, version, tensor offsets) before use. Not yet verified on hardware: firmware size limit for a ramfs file on the Zero 2 W (about 170-250 MB). Fallback if rejected: `.incbin`.
+- Model delivery: BOTH modes are implemented (`src/model.inc`, `model.S`, `modelblob.S`, `make test-model`, 7 PASS). Default is a separate file on the SD card, loaded by the firmware with `initramfs <file> <address>` in `boot/config.txt` (documented in the Raspberry Pi config.txt docs). `-DMODEL_LINKED -DMODEL_FILE=...` embeds it instead (the `.model` section, 2 MB aligned). The kernel validates a header (magic, version, tensor offsets) before use. Not yet verified on hardware: firmware size limit for a ramfs file on the Zero 2 W (about 170-250 MB). Fallback if rejected: the linked mode.
 - Reference for design: github.com/alesha-pro/llm.asm (MIT, x86-64, Qwen3-0.6B Q8 in pure assembly, bare-metal OS variant loads the model as a Multiboot module). Design reference only, nothing portable.
 
 ## Open items
-- Pick the model load address (clear of the kernel, bss, stack, guard arena, and the heap/KV region) and map it read-only in `mmu.S`.
+- Model load address is `0x00800000` (MODEL_BASE), 256 MB read-only window; heap/KV above `0x10800000`. Tensor table in the header is TBD with the weight format.
 - `gpu_mem=16` and `RAM_END` = 496 MB are untried on hardware. Fallback: `gpu_mem=32`, `GPU_MEM_MB=32`.
 - Real-hardware boot has never been tried. QEMU raspi3b is the only emulator in use.
 - Next step: the model layer (weight format, layers, tokenizer). Target is a 0.6B ternary model in 512 MB; the model choice is TBD.

@@ -26,7 +26,7 @@ endif
 CFLAGS += $(EXTRA_CFLAGS)
 all: $(BUILD)/kernel8.img
 
-$(BUILD)/%.o: src/%.S | $(BUILD)
+$(BUILD)/%.o: src/%.S $(wildcard src/*.inc) | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/kernel8.elf: $(OBJS) $(LDS)
@@ -42,6 +42,8 @@ test: all
 	tests/run-selftest.sh
 test-faults:
 	tests/run-faulttests.sh
+test-model:
+	tests/run-modeltests.sh
 
 run: all
 	scripts/run-qemu.sh
@@ -52,4 +54,4 @@ debug: all
 clean:
 	rm -f $(BUILD)/*.o $(BUILD)/*.elf $(BUILD)/*.img $(BUILD)/*.map
 
-.PHONY: all run debug test test-faults clean
+.PHONY: all run debug test test-faults test-model clean

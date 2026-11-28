@@ -8,3 +8,6 @@ dtoverlay=disable-bt
 disable_commandline_tags=1
 # ARM gets 512 MB minus this. Must equal GPU_MEM_MB in src/mmu.S (RAM_END).
 gpu_mem=16
+# Model file, loaded by the firmware at MODEL_BASE (src/model.inc). Not "=" syntax.
+# Build with -DMODEL_LINKED instead to embed the model in kernel8.img.
+initramfs model.bin 0x00800000

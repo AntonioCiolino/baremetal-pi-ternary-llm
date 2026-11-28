@@ -23,7 +23,7 @@ fault_test:
     ldr     x0, =data_code
     blr     x0
 #elif FAULT_TEST == 4               // execute from the RAM block past the guard arena
-    ldr     x0, =0x01000000
+    ldr     x0, =0x11000000         // above MODEL_BASE + MODEL_MAX
     ldr     w1, =0xD65F03C0         // ret
     str     w1, [x0]
     blr     x0
@@ -36,6 +36,9 @@ fault_test:
 #elif FAULT_TEST == 7               // read from the unmapped gap below the peripherals
     ldr     x0, =0x1F000000         // RAM_END
     ldr     x1, [x0]
+#elif FAULT_TEST == 8               // write to the model region: permission fault
+    ldr     x0, =0x00800000         // MODEL_BASE
+    str     xzr, [x0]
 #else
 #error unknown FAULT_TEST
 #endif

@@ -27,6 +27,7 @@ main:
     movi    v0.16b, #0              // would trap if NEON were disabled
     adr     x0, neon_ok
     bl      uart_puts
+    bl      model_report
 #ifdef FAULT_TEST
     bl      fault_test              // never returns: ends in an exception (see faulttest.S)
 #endif
