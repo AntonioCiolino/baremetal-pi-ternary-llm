@@ -1,0 +1,56 @@
+---
+inclusion: always
+---
+
+# Project context: bare-metal ternary LLM on Raspberry Pi Zero 2 W
+
+This file carries the project history so any Kiro session (cloud agent or local on the Mac) starts with full context. Update it when decisions change.
+
+## Goal
+Bare-metal AArch64 assembly for the Raspberry Pi Zero 2 W (BCM2710A1, 4x Cortex-A53, 512 MB) that runs a ternary (1.58-bit, weights -1/0/+1) LLM. The model is planned to be embedded in `kernel8.img` through the `.model` linker section and `.incbin`. A ~100M-parameter model is about 25 MB packed at 2 bits per weight. There is no SD driver in the code. The Pi firmware loads the kernel from the SD card.
+
+## Status
+Done and tested under QEMU only. Nothing has run on real hardware.
+- Boot: QEMU raspi3b enters at EL2. `boot.S` drops to EL1, sets `CPACR_EL1.FPEN` to enable NEON, and sets `SCTLR_EL1` explicitly. Cores 1-3 are parked.
+- MMU (`mmu.S`): identity map. RAM up to `RAM_END` (448 MB) is Normal write-back cacheable. Peripherals at 0x3F000000 and 0x40000000 are Device. A 2 MB guard arena has an unmapped last page.
+- Exception vectors (`vectors.S`) print ESR, FAR and ELR, then `SELFTEST FAIL`.
+- Kernels (`ternary.S`): `ternary_dot_i8` and `ternary_dot_packed2`. Packed codes: 00=0, 01=+1, 11=-1, 10 reserved (counts as 0). Both take `nblocks` = elements/16, handle the tail without over-reading, and use no multiply instructions. Packed stream size is `ceil(nblocks/4)*16` bytes with `00` padding.
+- Tests: `make test` or `./build.sh test` runs a QEMU self-test. Expect 119 PASS lines and `SELFTEST PASS`. It includes guard-page over-read tests. Mutation checks (e.g. `cmlt` to `cmgt`, dropping the final subtraction) make it fail.
+
+## Design decisions and fixes to the original snippet
+The user supplied conceptual material, a NEON ternary dot-product snippet and a `start.s`. Corrections made:
+- `vzr` is not a register.
+- The `sadalp`, `saddw` and `ssubw` operand shapes were invalid.
+- Widening must be sign-correct (-128 * -1 = +128), so the subtraction happens in 32 bits.
+- Use separate positive and negative 32-bit accumulators.
+- Cortex-A53 has no `sdot`.
+- `arm_control=0x200` is legacy. Use `arm_64bit=1`.
+
+## Open items
+- No gap between the page tables and the stack. A stack overflow corrupts translation tables.
+- The fault handler prints only the low 32 bits of FAR and ELR.
+- `nblocks == 0` is not tested at the guard page.
+- `RAM_END` is hardcoded at 448 MB and `gpu_mem` is unset in `boot/config.txt`. Keep `RAM_END <= 512 MB - gpu_mem`.
+- RAM is mapped RWX.
+- Real-hardware boot has never been tried.
+- Next step: the model layer (weight format, layers, tokenizer). The model choice is TBD.
+
+## Layout
+- `src/`: `boot.S`, `mmu.S`, `vectors.S`, `ternary.S`, `main.S` (self-test)
+- `linker/link.ld`: load address 0x80000, `.model` section, guard arena
+- `boot/config.txt`: Pi boot config (`arm_64bit=1`, `kernel=kernel8.img`, UART enabled, `disable-bt`)
+- `tests/run-selftest.sh`, `scripts/run-qemu.sh`, `scripts/debug-gdb.sh`
+- `docs/debugging.md`: emulation, GDB and SD boot notes
+- `README.md`: kernel, memory map and model embedding details
+
+## Environments and workflow
+- Kiro cloud agent: `/projects/sandbox`. QEMU 9.2.2 and GDB 15.2 live in `.tools/` (not in git).
+- Local Kiro on the user's M2 MacBook: `brew install qemu llvm lld`, then `./build.sh`. `build.sh` adds the keg-only llvm and lld to PATH.
+- Toolchain: `aarch64-none-elf-gcc` if present, else clang + ld.lld + llvm-objcopy.
+- GitHub `main` (AntonioCiolino/baremetal-pi-ternary-llm) is the source of truth. Pull before working and push after.
+- Committing directly to `main` is allowed, except CI workflow files, which go through a PR. The user prefers `main` as the branch name.
+- The `.agents/` directory (subagent plans and reviews) is local to the cloud environment and not in git. Its content is summarized above.
+- Only `.kiro/steering/` is tracked. `.kiro/settings/` is environment-specific.
+
+## Notes
+Running on old Apple Watch S3/S4 hardware was judged impractical (secure boot, undocumented hardware).

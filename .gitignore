@@ -6,3 +6,7 @@ build/*
 *.bin
 *.map
 *.lst
+
+# Kiro: track only steering files
+.kiro/*
+!.kiro/steering/
