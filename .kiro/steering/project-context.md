@@ -63,3 +63,10 @@ The user supplied conceptual material, a NEON ternary dot-product snippet and a 
 
 ## Notes
 Running on old Apple Watch S3/S4 hardware was judged impractical (secure boot, undocumented hardware).
+
+## Final measured results (Mac, QEMU only)
+- `build/kernel8.img` 26,981 bytes (llvm-size text 26,857: .text 20,356, .rodata 6,501, data 0, bss 82,368 plus 2 MB guard arena); the default build already has no model inside. `make test` gives SELFTEST PASS with 175 PASS lines.
+- Packed models: bitnet_b1_58-large 221,424,960 bytes, TriLM 560M 242,288,832 bytes. Budget at ctx 2048: KV 157,286,400 / 133,693,440 bytes, scratch 229,440 / 283,136 bytes, both fit below RAM_END. Details in `docs/size-report.md`.
+- Greedy match vs fp32 HF reference: bitnet 6/6, TriLM 5/6 (near tie from int8 embedding/head); tokenizer 39/39.
+- Versus llm.asm (x86-64, ~24 KB): different ISA and design, design reference only.
+- UNVERIFIED: real-hardware boot, firmware `initramfs` size limit for a 220-240 MB file, `gpu_mem=16` / RAM_END 496 MB, UART RX, real tok/s.

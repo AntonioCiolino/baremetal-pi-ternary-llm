@@ -62,3 +62,9 @@ Notes:
 - Caches and MMU are on after `mmu_init` (see above), so NEON loads run at cached speed on real hardware.
 - `boot/config.txt` uses `arm_64bit=1`. `arm_control=0x200` is a legacy Pi 2/3 option and is not used.
 - The SD card needs `bootcode.bin`, `start.elf` and `fixup.dat` next to `kernel8.img` and `config.txt`.
+
+## Final results and status
+- Size: `build/kernel8.img` 26,981 bytes (text 26,857, no model inside); packed models bitnet_b1_58-large 221,424,960 bytes, TriLM 560M 242,288,832 bytes. Memory budgets and the comparison with the 24 KB x86-64 llm.asm (different ISA, design reference only) are in `docs/size-report.md`.
+- Greedy match under QEMU against the fp32 HF reference: bitnet 6/6, TriLM 5/6 (near tie, int8 embedding/head); tokenizer 39/39. Speed under QEMU 1.73 and 0.29 tok/s.
+- Decisions: assembly only; separate `model.bin` loaded by the firmware by default, linked mode optional; model format v2 (`docs/model-format.md`); int8 KV cache; int8 embedding/head.
+- **Unverified (never run on real hardware):** booting on a Zero 2 W, the firmware `initramfs` size limit for a 220 to 240 MB file (fallback: linked mode), `gpu_mem=16` with `RAM_END` = 496 MB (fallback `gpu_mem=32`), UART RX, real tokens per second.
