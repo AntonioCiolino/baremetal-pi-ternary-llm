@@ -19,7 +19,7 @@ boot 696, mmu 824 (24,576), vectors 2,065, ternary 444, main/self-test 3,016 (37
 
 ## Comparison
 
-The x86-64 reference (alesha-pro/llm.asm) is about 24 KB. This kernel is about 26 KB, 2.5 KB larger, and also contains the MMU with W^X, exception vectors, the self-test, a tokenizer for two schemes (SentencePiece and byte-level BPE), and the UART chat loop. The self-test and its data account for part of the size and are not needed for a production image.
+The x86-64 reference (alesha-pro/llm.asm) is about 24 KB. This kernel is about 26 KB, 2.5 KB larger, and also contains the MMU with W^X, exception vectors, the self-test, a tokenizer for two schemes (SentencePiece and byte-level BPE), and the UART prompt loop. The self-test and its data account for part of the size and are not needed for a production image.
 
 The model is not part of the image by default. It is a separate file loaded by firmware (`initramfs`). With `-DMODEL_LINKED` the model file is added to the image after a 2 MB alignment gap.
 
@@ -50,7 +50,7 @@ Both fit in 496 MB with ctx 2048 (bitnet leaves about 126 MiB of heap, TriLM abo
 bitnet_b1_58-large 6/6, TriLM 560M 5/6 (one near tie moved by int8 embedding/head; `tools/ref_engine.py` on the packed file agrees with the engine). Tokenizer 39/39 prompts equal HF for both models. Speed under QEMU TCG only: 1.73 tok/s (bitnet), 0.29 tok/s (TriLM); real-hardware speed is unmeasured.
 
 ## Comparison with the 24 KB x86-64 reference
-github.com/alesha-pro/llm.asm is a different ISA (x86-64) and a different design (Qwen3-0.6B Q8, no ternary); it is a design reference only, nothing is ported. Its ~24 KB is a figure from that project and was not re-measured here. Our kernel is 26,981 bytes (about 2.9 KB more, 12%) and additionally holds the MMU with W^X, exception vectors, a self-test (a part of the size, removable for production), two tokenizers and a UART chat loop. Model weights are outside both figures.
+github.com/alesha-pro/llm.asm is a different ISA (x86-64) and a different design (Qwen3-0.6B Q8, no ternary); it is a design reference only, nothing is ported. Its ~24 KB is a figure from that project and was not re-measured here. Our kernel is 26,981 bytes (about 2.9 KB more, 12%) and additionally holds the MMU with W^X, exception vectors, a self-test (a part of the size, removable for production), two tokenizers and a UART prompt loop. Model weights are outside both figures.
 
 ## Unverified
 Nothing here has run on real hardware. Unverified: boot on a Zero 2 W, the firmware `initramfs` size limit for a 221 to 242 MB file, `gpu_mem=16` with `RAM_END` = 496 MB, UART RX at 115200, real tok/s.
@@ -66,6 +66,6 @@ Nothing here has run on real hardware. Unverified: boot on a Zero 2 W, the firmw
 | scratch + tokenizer work | about 450 KB (used 0x996DF00 total with KV) |
 | high-water (heap end) | 0x1DB6DF00; 21.5 MB spare below RAM_END |
 | int8 clamp limit | the heap would hold 2323 tokens at most: (182,452,224 - 450,304) / 78,336 |
-- Greedy vs the fp32 HF reference: 5/6 identical (`tests/run-llmtests.sh --real $FD/TriLM_830M.bin tests/ref/TriLM_830M-greedy.txt`). The miss ("The capital of France is", first diff at token 5) is a near tie: HF has 1533 where the engine takes 5112; `tools/ref_engine.py` on the packed file gives the same 5112, so the difference comes from int8 embedding/head quantisation, as for the 560M. Speed under QEMU 0.19 tok/s (not Pi speed). Tokenizer 39/39. One real chat turn each matches `ref_engine`.
+- Greedy vs the fp32 HF reference: 5/6 identical (`tests/run-llmtests.sh --real $FD/TriLM_830M.bin tests/ref/TriLM_830M-greedy.txt`). The miss ("The capital of France is", first diff at token 5) is a near tie: HF has 1533 where the engine takes 5112; `tools/ref_engine.py` on the packed file gives the same 5112, so the difference comes from int8 embedding/head quantisation, as for the 560M. Speed under QEMU 0.19 tok/s (not Pi speed). Tokenizer 39/39. Prompt loop (`run-llmtests.sh --chat`): three turns incl. `/clear` match the `tools/chat_test.py` simulation (greedy with the 1.1 repetition penalty and first-sentence stop); the `-DCHAT_NOSTOP` mutation check is skipped on 830M because its first sentence runs past 16 tokens.
 - Int4 embedding/head (note only, not implemented, not needed): saves about 77 MB (155 MB int8 -> 77 MB), would leave about 99 MB more heap. Not needed since 2048 tokens fit.
 - Margin: the 21.5 MB spare is only about 270 tokens of KV. Real hardware with `gpu_mem=16` untested; if the firmware or GPU takes more, the engine clamps ctx (tested by `ctx_clamp` in `make test-llm`) instead of failing. A 1.1B model is out of scope.
