@@ -13,19 +13,29 @@
 //   48 u32 vocab      52 ctx_len  56 f32 rope_theta   60 f32 norm_eps
 //   64 u32 flags (bit0 tied embeddings, bit1 sub-LN norms, bit2 gated MLP)
 //   68 u32 act_bits (8, or 0 for float activations)   72 activation kind (0 silu)
-//   76 tokenizer kind (0 sentencepiece, 1 byte-level BPE)   80 n_tensors
+//   76 tokenizer kind (0 sentencepiece, 1 byte-level BPE with the GPT-2 scanner, 2 byte-level
+//      BPE with the Falcon pre-tokenizer)   80 n_tensors
 //   84 i32 bos id   88 i32 eos id   92 i32 unk id (-1 = none)   96 u32 reserved
 //  104 u64 tensor table offset   112 u64 tokenizer offset   120 u64 tokenizer size
-//  128 u64 rope table offset (0 = none)   136 u64 rope table size   144..255 reserved
+//  128 u64 rope table offset (0 = none)   136 u64 rope table size
+//  144 u32 chat kind (0 none = continuation model, 1 = template)   148 i32 stop token id
+//      (e.g. <|im_end|>, -1 none)   152 u64 template blob offset (0 none)   160 u64 size
+//      Template blob = three NUL-terminated strings: user-turn prefix, user-turn suffix
+//      (ends with the assistant prefix), separator put before every turn after the first.
+//      168..255 reserved (zero). Old files have zeros in 144..255, so they stay valid.
 // Tensor table entry, 64 bytes, all data offsets 64-byte aligned:
 //    0 u32 id ((layer << 8) | role, layer 0xFFFF for global tensors)   4 u32 type
 //    8 u32 rows   12 u32 cols   16 u64 data offset   24 u64 size in bytes (padded)
 //   32 f32 per-tensor scale   36 u32 row stride in bytes   40 u64 per-row f32 scale offset (0 = none)
+//   48 u32 group size (TT_INT4 only, 0 otherwise)   52..63 reserved
+//   TT_INT4: two signed nibbles per byte (element 2j in the low nibble of byte j, values
+//   -7..7), row stride = ceil(cols/2) rounded up to 64, value = q * scale[row][col/group],
+//   f32 scales, rows * ceil(cols/group) of them at the per-row scale offset (T_RSCALE).
 // MODEL_BASE is 2MB aligned and sits above the kernel, .bss, stack and guard arena
 // (0x80000 to 0x600000). MODEL_MAX is the most mmu.S will map read-only there.
 // Everything above MODEL_BASE + MODEL_MAX up to RAM_END is read-write heap.
 .equ MODEL_BASE,     0x00800000
-.equ MODEL_MAX,      0x15000000
+.equ MODEL_MAX,      0x1D000000      // 464 MiB: Falcon-E-1B (int4 embedding/head) is about 453 MiB
 .equ MODEL_VERSION,  2
 .equ MODEL_HDR_SIZE, 256
 .equ MODEL_MAGIC,    0x004D4C4C4E524554
@@ -56,6 +66,10 @@
 .equ H_TOKSZ,     120
 .equ H_ROPE,      128
 .equ H_ROPESZ,    136
+.equ H_CHAT,      144
+.equ H_STOP,      148
+.equ H_TMPL,      152
+.equ H_TMPLSZ,    160
 .equ HP_BYTES,    80              // header bytes 24..103 are copied to model_state+16
 // Flags.
 .equ FLAG_TIED,   1
@@ -72,11 +86,13 @@
 .equ T_SCALE,     32
 .equ T_STRIDE,    36
 .equ T_RSCALE,    40
+.equ T_GROUP,     48
 // Tensor types.
 .equ TT_TERN2,    0               // 2-bit ternary, 00=0 01=+1 11=-1, 64 weights per 16 bytes
 .equ TT_INT8,     1
 .equ TT_F32,      2
 .equ TT_F16,      3
+.equ TT_INT4,     4               // see the tensor entry notes above
 // Tensor roles (id low byte); global tensors use layer 0xFFFF.
 .equ R_EMBD,      0
 .equ R_OUTPUT,    1

@@ -23,7 +23,7 @@ fault_test:
     ldr     x0, =data_code
     blr     x0
 #elif FAULT_TEST == 4               // execute from the RAM block past the guard arena
-    ldr     x0, =0x1C000000         // heap, above MODEL_BASE + MODEL_MAX
+    ldr     x0, =0x1E000000         // heap, above MODEL_BASE + MODEL_MAX
     ldr     w1, =0xD65F03C0         // ret
     str     w1, [x0]
     blr     x0

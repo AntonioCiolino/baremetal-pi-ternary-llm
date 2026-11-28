@@ -44,8 +44,9 @@ model_locate:
 // model_check(x1 base, x3 size limit) -> w0 status (0 ok, 1 none, 2 invalid), x2 total size
 // (0 unless ok). Checks magic, version, header size, total size, nonzero dimensions,
 // n_heads % n_kv_heads == 0, even head_dim, and that the tensor table, every tensor
-// (data and row scales), the tokenizer blob and the rope table lie inside the file with
-// 64-byte aligned offsets. Preserves x1; clobbers x3-x12.
+// (data and row/group scales; INT4 needs a group size that is a nonzero multiple of 16), the
+// tokenizer blob, the rope table and the chat template block lie inside the file with
+// 64-byte aligned offsets (the template needs no alignment). Preserves x1; clobbers x3-x12.
 model_check:
     ldr     x4, [x1]
     cbz     x4, 1f
@@ -100,7 +101,7 @@ model_check:
     b.hi    2f
     add     x6, x1, x4              // first entry
 3:  ldr     w8, [x6, #T_TYPE]
-    cmp     w8, #TT_F16
+    cmp     w8, #TT_INT4
     b.hi    2f
     ldr     w8, [x6, #T_ROWS]
     cbz     w8, 2f
@@ -117,11 +118,27 @@ model_check:
     add     x11, x10, x11
     cmp     x11, x2
     b.hi    2f
+    ldr     w12, [x6, #T_TYPE]
     ldr     x10, [x6, #T_RSCALE]
-    cbz     x10, 4f
+    cmp     w12, #TT_INT4
+    b.ne    10f
+    cbz     x10, 2f                 // INT4 needs its group scales
+    ldr     w12, [x6, #T_GROUP]
+    cbz     w12, 2f
+    tst     w12, #15
+    b.ne    2f                      // group size must be a multiple of 16
+    add     x5, x9, x12
+    sub     x5, x5, #1
+    udiv    x5, x5, x12             // groups per row
+    mul     x11, x8, x5             // rows * groups (< 2^64)
+    cmp     x11, x2
+    b.hi    2f
+    b       11f
+10: cbz     x10, 4f
+    mov     x11, x8                 // rows
+11: lsl     x11, x11, #2            // 4 bytes per f32 scale (per row, or per row and group)
     cmp     x10, x2
     b.hi    2f
-    lsl     x11, x8, #2             // rows * 4 bytes of per-row scales
     add     x10, x10, x11
     cmp     x10, x2
     b.hi    2f
@@ -147,7 +164,39 @@ model_check:
     add     x4, x4, x5
     cmp     x4, x2
     b.hi    2f
-    mov     w0, #0
+    // Chat template block (instruct models): kind 0 or 1; kind 1 needs the blob inside the
+    // file with at least three NUL bytes, and a stop id of -1 or below the vocabulary size.
+    ldr     w4, [x1, #H_CHAT]
+    cbz     w4, 12f
+    cmp     w4, #1
+    b.hi    2f
+    ldr     x4, [x1, #H_TMPL]
+    ldr     x5, [x1, #H_TMPLSZ]
+    cmp     x5, #3
+    b.lo    2f
+    cmp     x4, x2
+    b.hs    2f
+    cmp     x5, x2
+    b.hi    2f
+    add     x6, x4, x5
+    cmp     x6, x2
+    b.hi    2f
+    add     x6, x1, x4
+    mov     w7, #0
+13: ldrb    w9, [x6], #1
+    cmp     w9, #0
+    cinc    w7, w7, eq
+    subs    x5, x5, #1
+    b.ne    13b
+    cmp     w7, #3
+    b.lo    2f
+    ldr     w4, [x1, #H_STOP]
+    cmn     w4, #1
+    b.eq    12f
+    ldr     w5, [x1, #H_VOCAB]
+    cmp     w4, w5
+    b.hs    2f                      // unsigned: any other negative id is rejected too
+12: mov     w0, #0
     ret
 1:  mov     w0, #1
     mov     x2, #0

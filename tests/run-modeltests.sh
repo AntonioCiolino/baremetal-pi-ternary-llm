@@ -5,8 +5,12 @@
 # Cases: valid v2 files (four tiny variants from tools/gen_tiny_model.py, checking the
 # "MODEL cfg" line and "MODEL unload ok"), bad magic, bad size, bad version, bad table
 # offset, bad tensor offset/type, zero n_heads/n_layers, n_kv_heads not dividing n_heads,
-# no file; linked mode for good, badmagic and bad tensor offset. Exits 0 only if every case
-# prints the right MODEL lines.
+# no file; INT4 tensor group size 0 / not a multiple of 16, chat template block outside the
+# file / without three strings / stop id >= vocab (all rejected), a valid INT4 and a valid
+# chat-template file; linked mode for good, badmagic and bad tensor offset. Optional real
+# model case: if FALCON (default /Volumes/FastDisk/ai/bitnet-baremetal/Falcon-E-1B-Instruct.bin)
+# exists it is loaded at MODEL_BASE and must print the MODEL cfg line of Falcon-E-1B (SKIP if
+# the file is absent). Exits 0 only if every case prints the right MODEL lines.
 cd "$(dirname "$0")/.." || exit 1
 rc=0
 fail() { echo "FAIL: $1" >&2; rc=1; }
@@ -41,6 +45,33 @@ put("badkv.bin", patch(40, "<I", 3))                      # 4 heads % 3 kv heads
 put("oddhead.bin", patch(44, "<I", 15))
 put("nohead.bin", patch(64, "<I", 6))                  # untied flag but no output tensor
 put("zerotensors.bin", patch(80, "<I", 0))
+# INT4 cases patch the first tensor entry that has per-row scales (rows x 4 bytes; with
+# cols <= group the INT4 scale span rows x ceil(cols/group) x 4 is the same size).
+nt = struct.unpack_from("<I", good, 80)[0]
+ent = [table + 64 * i for i in range(nt)
+       if struct.unpack_from("<Q", good, table + 64 * i + 40)[0] != 0][0]
+cols = struct.unpack_from("<I", good, ent + 12)[0]
+assert cols <= 64
+def patch2(*pp):
+    b = bytearray(good)
+    for off, fmt, v in pp: struct.pack_into(fmt, b, off, v)
+    return bytes(b)
+put("int4group0.bin", patch2((ent + 4, "<I", 4), (ent + 48, "<I", 0)))
+put("int4group24.bin", patch2((ent + 4, "<I", 4), (ent + 48, "<I", 24)))
+put("int4ok.bin", patch2((ent + 4, "<I", 4), (ent + 48, "<I", 64)))
+tmpl = b"<|im_start|>user\n\0<|im_end|>\n<|im_start|>assistant\n\0\n\0"
+def with_tmpl(blob, kind=1, stop=5, off=None):
+    b = bytearray(good) + blob + b"\0" * (-len(blob) % 64)
+    struct.pack_into("<Q", b, 16, len(b))
+    struct.pack_into("<IiQQ", b, 144, kind, stop, total if off is None else off, len(blob))
+    return bytes(b)
+put("chatok.bin", with_tmpl(tmpl))
+put("chatstopneg.bin", with_tmpl(tmpl, stop=-1))
+put("chatbadoff.bin", with_tmpl(tmpl, off=total + 4096))
+put("chattwo.bin", with_tmpl(b"a\0b\0"))                # only two NULs
+put("chatstop.bin", with_tmpl(tmpl, stop=300))           # stop id == vocab (300)
+put("chatstopbad.bin", with_tmpl(tmpl, stop=-2))
+put("chatkind2.bin", with_tmpl(tmpl, kind=2))
 PY
 run_qemu() { # kernel [extra qemu args...] -> prints the MODEL line
     k=$1; shift
@@ -49,7 +80,7 @@ run_qemu() { # kernel [extra qemu args...] -> prints the MODEL line
         -display none -monitor none >/dev/null 2>&1 &
     pid=$!
     i=0
-    while [ "$i" -lt 100 ]; do
+    while [ "$i" -lt "${TMAX:-100}" ]; do
         grep -aq 'SELFTEST \(PASS\|FAIL\)' "$out" && break
         sleep 0.1
         i=$((i + 1))
@@ -86,9 +117,25 @@ for v in base gqa untied nosubln; do
     expect "cfg_$v" "$want" "$out"
 done
 for f in badmagic badsize badsize3 badversion badhdrsize badtableoff badtensoroff \
-         badtensoralign badtensortype zeroheads zerolayers badkv oddhead zerotensors; do
+         badtensoralign badtensortype zeroheads zerolayers badkv oddhead zerotensors \
+         int4group0 int4group24 chatbadoff chattwo chatstop chatstopbad chatkind2; do
     expect_invalid "file_$f" "$(run_qemu $K $(loader $f.bin))"
 done
+for f in int4ok chatok chatstopneg; do
+    out=$(run_qemu $K $(loader $f.bin))
+    expect "file_$f" "$(size_of $f.bin)" "$out"
+    expect "cfg_$f" "$CFG FL=7 AB=8 ACT=0 TOK=0 NT=24 BOS=1 EOS=2" "$out"
+    expect "unload_$f" "MODEL unload ok" "$out"
+done
+FALCON=${FALCON:-/Volumes/FastDisk/ai/bitnet-baremetal/Falcon-E-1B-Instruct.bin}
+if [ -f "$FALCON" ]; then
+    out=$(TMAX=600 run_qemu $K -device loader,file="$FALCON",addr=0x00800000,force-raw=on)
+    expect falcon_ok "MODEL ok size=$(printf '%016x' "$(wc -c < "$FALCON" | tr -d ' ')")" "$out"
+    expect falcon_cfg "MODEL cfg L=24 H=2048 F=9216 NH=16 NKV=2 HD=128 V=32768 CTX=2048 THETA=0x49742400 EPS=0x3727c5ac FL=4 AB=8 ACT=0 TOK=2 NT=219 BOS=-1 EOS=11" "$out"
+    expect falcon_unload "MODEL unload ok" "$out"
+else
+    echo "SKIP falcon: $FALCON not found"
+fi
 expect file_nohead_loadfail "MODEL load FAIL" "$(run_qemu $K $(loader nohead.bin))"
 for f in tiny-base badmagic badtensoroff; do
     make BUILD=$T/linked-$f EXTRA_CFLAGS="-DMODEL_LINKED -DMODEL_FILE=\\\"$T/$f.bin\\\"" >/dev/null 2>&1 \
