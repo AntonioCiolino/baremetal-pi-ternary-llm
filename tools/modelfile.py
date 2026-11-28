@@ -129,10 +129,34 @@ def rope_table(ctx, head_dim, theta):
     return np.cos(ang).astype(np.float32).tobytes() + np.sin(ang).astype(np.float32).tobytes()
 
 
-def tok_blob(tokens, scores, types, merges):
-    """Tokenizer blob: u32 n_tokens, n_merges, then offsets (from blob start) of: token
-    offsets u32[n+1], strings, scores f32[n], types u8[n], merge offsets u32[m+1], merge
-    strings ("left right"). Strings are raw bytes."""
+def gpt2_byte_chars():
+    """GPT-2 byte -> unicode character map (the BPE vocab strings use it)."""
+    bs = list(range(33, 127)) + list(range(161, 173)) + list(range(174, 256))
+    cs, n = list(bs), 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + n)
+            n += 1
+    return {b: chr(c) for b, c in zip(bs, cs)}
+TOK_NORMAL, TOK_UNKNOWN, TOK_CONTROL, TOK_USER, TOK_UNUSED, TOK_BYTE = 1, 2, 3, 4, 5, 6
+TOK_HEAD = 56
+def tok_blob(tokens, scores, types, merges, kind=None, added=()):
+    """Tokenizer blob (little endian, all offsets from the blob start, parts 4-byte aligned):
+      u32 n_tokens, n_merges, n_index, n_added, then ten u32 offsets (header is 56 bytes):
+      token offsets u32[n+1] | token strings | scores f32[n] | types u8[n] (llama.cpp
+      token_type) | merge offsets u32[m+1] | merge strings ("left right") | sorted index
+      u32[n_index] | merge table | byte table u32[256] | added ids u32[n_added]
+    sorted index (SentencePiece only, kind 0): ids of the NORMAL (type 1) tokens ordered by
+      (bytes, id), for binary search by string. Empty for BPE.
+    merge table (BPE only): n_merges x 16 bytes {left id, right id, rank, result id} sorted by
+      (left, right); rank = position in the merge list (lowest merges first).
+    byte table: SentencePiece: id of <0xNN> (type 6) or 0xFFFFFFFF; BPE: id of the GPT-2
+      character of byte NN or 0xFFFFFFFF.
+    added ids: tokens matched literally in the raw text before tokenising (HF added tokens),
+      longest first. kind: 0 SentencePiece, 1 byte-level BPE (default: BPE when merges)."""
+    if kind is None:
+        kind = 1 if len(merges) else 0
     def pool(items):
         offs, buf = [0], bytearray()
         for s in items:
@@ -143,20 +167,60 @@ def tok_blob(tokens, scores, types, merges):
     moffs, mstr = pool(merges)
     sc = np.asarray(scores, np.float32).tobytes()
     ty = bytes(types)
-    parts = [toffs, tstr, sc, ty, moffs, mstr]
-    head_len = 4 * 8
-    offs, pos = [], head_len
+    first = {}
+    for i, t in enumerate(tokens):
+        if types[i] == TOK_NORMAL:
+            first.setdefault(t, i)
+    index = []
+    if kind == 0:
+        index = sorted((i for i in range(len(tokens)) if types[i] == TOK_NORMAL),
+                       key=lambda i: (tokens[i], i))
+    mtab = []
+    if kind == 1:
+        for rank, m in enumerate(merges):
+            l, r = m.split(b" ", 1)
+            if l in first and r in first and (l + r) in first:
+                mtab.append((first[l], first[r], rank, first[l + r]))
+        mtab.sort()
+    bt = [0xFFFFFFFF] * 256
+    if kind == 0:
+        for i, t in enumerate(tokens):
+            if types[i] == TOK_BYTE and len(t) == 6 and t.startswith(b"<0x") and t.endswith(b">"):
+                bt[int(t[3:5], 16)] = i
+    else:
+        for b, c in gpt2_byte_chars().items():
+            bt[b] = first.get(c.encode(), 0xFFFFFFFF)
+    added = sorted(added, key=lambda i: (-len(tokens[i]), i))
+    parts = [toffs, tstr, sc, ty, moffs, mstr,
+             np.array(index, np.uint32).tobytes(),
+             b"".join(struct.pack("<IIII", *m) for m in mtab),
+             np.array(bt, np.uint32).tobytes(),
+             np.array(added, np.uint32).tobytes()]
+    offs, pos = [], TOK_HEAD
     for p in parts:
         pos = (pos + 3) & ~3
         offs.append(pos)
         pos += len(p)
-    out = bytearray(pos)
-    struct.pack_into("<II6I", out, 0, len(tokens), len(merges), *offs)
+    out = bytearray((pos + 3) & ~3)
+    struct.pack_into("<IIII10I", out, 0, len(tokens), len(merges), len(index), len(added), *offs)
     for o, p in zip(offs, parts):
         out[o:o + len(p)] = p
+    out += b"\0" * (-len(out) % 4)
     return bytes(out)
-
-
+def tok_parse(blob):
+    """Inverse of tok_blob for the host reference: dict of numpy views and lists."""
+    nt, nm, ni, na = struct.unpack_from("<IIII", blob, 0)
+    o = struct.unpack_from("<10I", blob, 16)
+    toffs = np.frombuffer(blob, np.uint32, nt + 1, o[0])
+    tokens = [bytes(blob[o[1] + toffs[i]:o[1] + toffs[i + 1]]) for i in range(nt)]
+    scores = np.frombuffer(blob, np.float32, nt, o[2])
+    types = np.frombuffer(blob, np.uint8, nt, o[3])
+    n_mtab = (o[8] - o[7]) // 16
+    mtab = np.frombuffer(blob, np.uint32, n_mtab * 4, o[7]).reshape(-1, 4)
+    return dict(tokens=tokens, scores=scores, types=types,
+                index=np.frombuffer(blob, np.uint32, ni, o[6]), mtab=mtab,
+                bytes=np.frombuffer(blob, np.uint32, 256, o[8]),
+                added=[int(x) for x in np.frombuffer(blob, np.uint32, na, o[9])])
 def read_model(buf):
     """Parse a model file (bytes) into (cfg dict, tensors dict {(layer, role): entry},
     helpers). Raises AssertionError on a malformed file (mirrors model_check)."""

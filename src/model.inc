@@ -130,8 +130,14 @@
 .equ S_SCRATCH,   192
 .equ S_SCRATCHSZ, 200
 .equ S_LOADED,    208
+.equ S_TOKW,      216             // tokenizer work area (engine_init carves it from the heap)
+.equ S_TOKWSZ,    224
 .equ S_STATE_SZ,  256
 .equ HEAP_BASE,   (MODEL_BASE + MODEL_MAX)
 // GPU_MEM_MB must equal gpu_mem in boot/config.txt (tests/run-faulttests.sh checks it).
 .equ GPU_MEM_MB,  16
 .equ RAM_END,     ((512 - GPU_MEM_MB) << 20)
+// Tokenizer (src/tokenizer.S, blob format in docs/model-format.md). TOK_MAXTEXT is the longest
+// text tok_encode accepts; the work area is TOK_WORK bytes (36 bytes per text byte plus slack).
+.equ TOK_MAXTEXT, 4096
+.equ TOK_WORK,    (36 * TOK_MAXTEXT + 256)

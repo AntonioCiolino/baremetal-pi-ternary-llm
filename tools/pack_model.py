@@ -61,6 +61,18 @@ def gguf_tokenizer(path):
     return toks, sc, [t & 255 for t in ty], mg
 
 
+def hf_added(hf_dir, toks, ty):
+    """Added tokens of tokenizer.json (matched literally in the raw text by HF): their ids,
+    and the types with the 'special' ones set to control (3), so decode skips them."""
+    tj = json.load(open(os.path.join(hf_dir, "tokenizer.json")))
+    ty, ids = list(ty), []
+    for t in tj["added_tokens"]:
+        # The embedding rows follow the HF ids; the GGUF converter orders <pad>/</line>
+        # differently, so the HF string wins.
+        toks[t["id"]] = t["content"].encode()
+        ids.append(t["id"])
+        ty[t["id"]] = mf.TOK_CONTROL if t["special"] else mf.TOK_USER
+    return ids, ty
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("hf_dir")
@@ -118,7 +130,8 @@ def main():
         t, sc_ = quant_ternary(get(p + "mlp.down_proj.weight"), a.quant)
         w.add_ternary(l, mf.R_DOWN, t, sc_)
         print(f"layer {l} packed", flush=True)
-    w.tok = mf.tok_blob(toks, sc, ty, mg)
+    added, ty = hf_added(a.hf_dir, toks, ty)
+    w.tok = mf.tok_blob(toks, sc, ty, mg, kind=cfg["tok_kind"], added=added)
     if not a.no_rope:
         w.rope = mf.rope_table(cfg["ctx_len"], cfg["head_dim"], cfg["rope_theta"])
     data = w.build()

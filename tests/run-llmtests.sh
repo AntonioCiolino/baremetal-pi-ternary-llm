@@ -10,6 +10,12 @@
 #   --real [MODEL.bin REF.txt] [--n N] [--prompts K]
 #             a packed real model against tests/ref/<model>-greedy.txt (default
 #             bitnet_b1_58-large). Skipped with a message if the model file is absent.
+#   --tok [MODEL.bin REF.txt]
+#             tokenizer only, on a packed real model against the HF ids in
+#             tests/ref/tokenizer-<model>.txt (both real models when no argument).
+#   The default run also checks the tokenizer (FEAT-005): the tiny SentencePiece and BPE
+#   vocabularies against tools/ref_tokenizer.py (tests/ref/tokenizer-prompts.txt), the real
+#   models when present, and two mutations (-DTOK_MUTATE: reversed merge priority).
 # Tolerance (tools/llm_test.py check): greedy tokens exact, top-1 exact, each top-5 logit
 # within 1e-4 * max|ref logit|, logit sum within 1e-4 * sum|ref logit|.
 cd "$(dirname "$0")/.." || exit 1
@@ -42,6 +48,27 @@ run_job() { # kernel job out timeout_s loader-file@addr...
 }
 make BUILD=build/llm EXTRA_CFLAGS=-DLLM_JOB >/dev/null 2>&1 || { echo "FAIL: llm build" >&2; exit 1; }
 K=build/llm/kernel8.img
+PROMPTS=tests/ref/tokenizer-prompts.txt
+tok_run() { # kernel model.bin ref name -> runs the tokenizer job and compares; returns 1 on mismatch
+    k=$1; model=$2; ref=$3; name=$4
+    "$PY" tools/llm_test.py tok-job "$T/tok.job" "$PROMPTS" || return 1
+    run_job "$k" "$T/tok.job" "$T/tok-$name.txt" ${TOK_TIMEOUT:-300} "$model@0x00800000"
+    "$PY" tools/llm_test.py tok-check "$ref" "$T/tok-$name.txt"
+}
+if [ "$1" = "--tok" ]; then
+    shift
+    if [ $# -ge 2 ]; then set -- "$1" "$2"; else set -- "$FD/bitnet_b1_58-large.bin" tests/ref/tokenizer-bitnet_b1_58-large.txt "$FD/TriLM_560M.bin" tests/ref/tokenizer-TriLM_560M.txt; fi
+    while [ $# -ge 2 ]; do
+        if [ -f "$1" ]; then
+            n=$(basename "$1" .bin)
+            if tok_run $K "$1" "$2" "$n"; then echo "PASS tokenizer $n"; else fail "tokenizer $n"; fi
+        else
+            echo "SKIP: $1 not found"
+        fi
+        shift 2
+    done
+    exit $rc
+fi
 if [ "$1" = "--real" ]; then
     shift
     MODEL=$FD/bitnet_b1_58-large.bin
@@ -80,6 +107,27 @@ if "$PY" tools/llm_test.py check "$T/exp-switch.json" "$T/out-switch.txt"; then
 else
     fail "model_switch"
 fi
+# Tokenizer (FEAT-005): tiny SentencePiece (tiny-base) and byte-level BPE (tiny-nosubln) against
+# the Python reference on the model's own tokenizer blob, then the real models if present.
+for v in base nosubln; do
+    "$PY" tools/ref_tokenizer.py blob "$T/tiny-$v.bin" "$PROMPTS" "$T/tokref-$v.txt" || fail "ref_tokenizer $v"
+    if tok_run $K "$T/tiny-$v.bin" "$T/tokref-$v.txt" "tiny-$v"; then echo "PASS tokenizer tiny-$v"; else fail "tokenizer tiny-$v"; fi
+done
+for m in bitnet_b1_58-large TriLM_560M; do
+    if [ -f "$FD/$m.bin" ]; then
+        if tok_run $K "$FD/$m.bin" "tests/ref/tokenizer-$m.txt" "$m"; then echo "PASS tokenizer $m"; else fail "tokenizer $m"; fi
+    else
+        echo "SKIP tokenizer $m: $FD/$m.bin not found"
+    fi
+done
+make BUILD=build/llm-tokmut EXTRA_CFLAGS="-DLLM_JOB -DTOK_MUTATE" >/dev/null 2>&1 || fail "tok mutant build"
+for v in base nosubln; do
+    if tok_run build/llm-tokmut/kernel8.img "$T/tiny-$v.bin" "$T/tokref-$v.txt" "mut-$v" >/dev/null; then
+        fail "tokenizer mutation on tiny-$v was not detected"
+    else
+        echo "PASS tokenizer mutation detected on tiny-$v"
+    fi
+done
 # Mutations: each must make the comparison fail.
 for m in 1 2; do
     make BUILD=build/llm-mut$m EXTRA_CFLAGS="-DLLM_JOB -DENGINE_MUTATE=$m" >/dev/null 2>&1 || fail "mutant $m build"

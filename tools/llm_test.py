@@ -13,6 +13,10 @@ and checks the UART output of the QEMU run.
   llm_test.py real-job OUT.job REF.txt [--n N] [--prompts K] [--dbg D]
   llm_test.py real-check REF.txt UART.txt [--prompts K] [--n N]
         greedy tokens vs tests/ref/<model>-greedy.txt (gen_ids), per prompt.
+  llm_test.py tok-job OUT.job PROMPTS      load, one TOK record per prompt (tokenizer test), unload
+  llm_test.py tok-check REF.txt UART.txt   ids equal the reference lines (tests/ref/tokenizer-*.txt,
+        one JSON object {text, ids} per line) and decode(encode(text)) == text, except for
+        prompts that contain a special-token literal (those only compare ids)
   llm_test.py l0 UART.txt DUMP.npz      layer-0 x sums vs the ref_hf dump (if present)"""
 import json, os, struct, sys
 import numpy as np
@@ -28,6 +32,9 @@ def write_job(path, recs):
             body += struct.pack("<IIII", 2, len(toks), ngen, dbg) + struct.pack(f"<{len(toks)}I", *toks)
         elif r[0] == "unload":
             body += struct.pack("<I", 3)
+        elif r[0] == "tok":
+            t = r[1]
+            body += struct.pack("<II", 4, len(t)) + t + b"\0" * (-len(t) % 4)
     data = MAGIC + struct.pack("<II", len(recs), 16 + len(body)) + body
     data += b"\0" * (-len(data) % 16)
     assert len(data) <= 0x4000, "job too large"
@@ -141,6 +148,52 @@ def cmd_real_check(ref, uart, k, n):
               + f" top5 {[(i, round(v, 4)) for i, v in r['top5']]}"
               + f" ({r.get('ms')} ms, {r.get('fwd')} forwards, {tps:.3f} tok/s)")
     return 0 if ok else 1
+SPECIALS = ("<s>", "</s>", "<unk>", "<|endoftext|>", "<|end|>", "<|padding|>")
+def cmd_tok_job(out, prompts):
+    recs = [("load", 0)]
+    for line in open(prompts, encoding="utf-8"):
+        if line.strip():
+            recs.append(("tok", json.loads(line).encode()))
+    recs.append(("unload",))
+    write_job(out, recs)
+def cmd_tok_check(ref, uart):
+    refs = [json.loads(l) for l in open(ref, encoding="utf-8") if l.strip()]
+    got, status = [], []
+    for line in open(uart, "rb").read().decode("latin-1").splitlines():
+        line = line.strip()
+        if line.startswith("TOK n="):
+            head, ids = line.split(" ids:")
+            got.append(dict(ids=[int(t) for t in ids.split()], n=int(head.split("=")[1])))
+        elif line.startswith("TOK dec "):
+            f = line.split()
+            got[-1]["dec"] = bytes.fromhex(f[3]) if len(f) > 3 else b""
+            if int(f[2]) != len(got[-1]["dec"]):
+                got[-1]["dec"] = None
+        elif line.startswith("TOK FAIL") or line.startswith(("ENGINE FAIL", "LLM load FAIL")):
+            status.append(line)
+        elif line == "LLMJOB END":
+            status.append(line)
+    ok = status == ["LLMJOB END"]
+    for s in status:
+        if s != "LLMJOB END":
+            print("FAIL", s)
+    if len(got) != len(refs):
+        print(f"FAIL {len(got)} tokenizer results, want {len(refs)}")
+        ok = False
+    bad = 0
+    for g, r in zip(got, refs):
+        text = r["text"]
+        problems = []
+        if g["ids"] != r["ids"]:
+            problems.append(f"ids {g['ids']} != ref {r['ids']}")
+        if not any(sp in text for sp in SPECIALS) and g.get("dec") != text.encode():
+            problems.append(f"decode {g.get('dec')!r} != {text.encode()!r}")
+        if problems:
+            bad += 1
+            print(f"FAIL {text!r}: " + "; ".join(problems))
+    n = min(len(got), len(refs))
+    print(f"tokenizer: {n - bad}/{len(refs)} prompts match ids and round trip")
+    return 0 if ok and not bad and len(got) == len(refs) else 1
 def cmd_l0(uart, dump):
     rows = []
     for line in open(uart, "rb").read().decode("latin-1").splitlines():
@@ -188,5 +241,9 @@ if __name__ == "__main__":
     elif cmd == "real-check":
         k, n = opt("--prompts", 0), opt("--n", 16)
         sys.exit(cmd_real_check(a[0], a[1], k, n))
+    elif cmd == "tok-job":
+        cmd_tok_job(a[0], a[1])
+    elif cmd == "tok-check":
+        sys.exit(cmd_tok_check(a[0], a[1]))
     elif cmd == "l0":
         sys.exit(cmd_l0(a[0], a[1]))

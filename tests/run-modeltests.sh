@@ -81,7 +81,7 @@ for v in base gqa untied nosubln; do
     base)    want="$CFG FL=7 AB=8 ACT=0 TOK=0 NT=24 BOS=1 EOS=2" ;;
     gqa)     want="MODEL cfg L=2 H=64 F=128 NH=4 NKV=2 HD=16 V=300 CTX=128 THETA=0x461c4000 EPS=0x3727c5ac FL=7 AB=8 ACT=0 TOK=0 NT=24 BOS=1 EOS=2" ;;
     untied)  want="$CFG FL=6 AB=8 ACT=0 TOK=0 NT=25 BOS=1 EOS=2" ;;
-    nosubln) want="$CFG FL=5 AB=0 ACT=0 TOK=1 NT=20 BOS=1 EOS=2" ;;
+    nosubln) want="$CFG FL=5 AB=0 ACT=0 TOK=1 NT=20 BOS=-1 EOS=2" ;;
     esac
     expect "cfg_$v" "$want" "$out"
 done

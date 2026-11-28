@@ -18,6 +18,43 @@ import modelfile as mf
 VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf")
 
 
+SP_PIECES = ["\u2581", "\u2581t", "\u2581th", "\u2581the", "th", "the", "he", "\u2581a", "a", "t", "h",
+             "e", "\u2581s", "s", "\u2581in", "in", "ing", "i", "n", "g", "\u2581i", "\u2581is", "is",
+             "\u2581o", "o", "\u2581of", "of", "f", "\u2581w", "w", "r", "l", "d", "\u2581world",
+             "\u2581wor", "orl", "ld", "or", "rl", "\u2581h", "\u2581he"]
+BPE_MERGES = ["\u0120 t", "h e", "\u0120t he", "i n", "in g", "\u0120 a", "a n", "an d", "\u0120a nd",
+              "\u0120 w", "o r", "l d", "w or", "\u0120 th", "\u0120th e", "\u0120 s", "\u0120 i",
+              "\u0120i n", "\u0120in g", "\u0120 o", "\u0120o f", "\u0120 of", "e r", "t h", "\u0120 h"]
+def tiny_vocab(V, kind):
+    """Synthetic tokenizer blob. kind 0 (SentencePiece): <unk> <s> </s>, 256 <0xNN> byte
+    tokens, SP_PIECES with descending scores, filler pieces; no merges. kind 1 (byte-level
+    BPE): 256 GPT-2 byte characters, one token per merge, filler, then the added tokens
+    '  ' and '   ' (type user-defined) and a control token."""
+    if kind == 0:
+        toks = [b"<unk>", b"<s>", b"</s>"] + [b"<0x%02X>" % i for i in range(256)]
+        ty = [mf.TOK_UNKNOWN, mf.TOK_CONTROL, mf.TOK_CONTROL] + [mf.TOK_BYTE] * 256
+        sc = [0.0] * 259
+        for i, pc in enumerate(SP_PIECES):
+            toks.append(pc.encode())
+            ty.append(mf.TOK_NORMAL)
+            sc.append(-float(i) - 1.0)
+        while len(toks) < V:
+            toks.append(b"zz%d" % len(toks))
+            ty.append(mf.TOK_NORMAL)
+            sc.append(-100.0)
+        return mf.tok_blob(toks, sc, ty, [], kind=0, added=[0, 1, 2])
+    cm = mf.gpt2_byte_chars()
+    toks = [cm[b].encode() for b in range(256)]
+    merges = [m.encode() for m in BPE_MERGES]
+    for m in merges:
+        toks.append(m.replace(b" ", b""))
+    ty = [mf.TOK_NORMAL] * len(toks)
+    while len(toks) < V - 3:
+        toks.append(b"zz%d" % len(toks))
+        ty.append(mf.TOK_NORMAL)
+    toks += [b"  ", b"   ", b"<|end|>"]
+    ty += [mf.TOK_USER, mf.TOK_USER, mf.TOK_CONTROL]
+    return mf.tok_blob(toks, [0.0] * V, ty, merges, kind=1, added=[V - 3, V - 2, V - 1])
 def make(variant="base", seed=1):
     rng = np.random.default_rng(seed)
     if variant in ("odd", "oddf"):
@@ -34,7 +71,7 @@ def make(variant="base", seed=1):
     cfg = dict(n_layers=L, hidden=H, ffn=F, n_heads=NH, n_kv_heads=NKV, head_dim=HD, vocab=V,
                ctx_len=CTX, rope_theta=10000.0, norm_eps=1e-5, flags=flags,
                act_bits=0 if fp else 8, act_kind=0,
-               tok_kind=1 if fp else 0, bos=1, eos=2, unk=0)
+               tok_kind=1 if fp else 0, bos=-1 if fp else 1, eos=2, unk=0)
     w = mf.Writer(cfg)
 
     def tern(r, c):
@@ -68,9 +105,7 @@ def make(variant="base", seed=1):
         if flags & mf.FLAG_SUBLN:
             w.add_f32(l, mf.R_FSUBNORM, norm(F))
         w.add_ternary(l, mf.R_DOWN, tern(H, F), 0.02 + 0.01 * rng.random())
-    toks = [bytes([i]) for i in range(256)] + [b"tok%d" % i for i in range(V - 256)]
-    merges = [b"t o", b"to k"]
-    w.tok = mf.tok_blob(toks, [0.0] * V, [1] * V, merges)
+    w.tok = tiny_vocab(V, cfg["tok_kind"])
     w.rope = mf.rope_table(CTX, HD, 10000.0)
     return w.build()
 

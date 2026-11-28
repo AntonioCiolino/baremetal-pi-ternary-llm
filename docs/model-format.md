@@ -80,13 +80,29 @@ NEOX pairing (element i with i + head_dim/2). Optional for `model_load`, require
 (`src/engine.S` has no sin/cos; `engine_init` fails without a table of at least ctx_len x head_dim x 4 bytes).
 
 ## Tokenizer blob
-u32 n_tokens, u32 n_merges, then six u32 offsets from the blob start: token offsets
-(u32[n_tokens+1], into the string pool), token strings, scores (f32[n_tokens]), types
-(u8[n_tokens], llama.cpp token_type), merge offsets (u32[n_merges+1]), merge strings (`"left right"`).
-Each part is 4-byte aligned. Strings are the GGUF strings (UTF-8; SentencePiece pieces use U+2581,
-the BPE vocab uses the GPT-2 byte-to-unicode mapping). FEAT-005 may extend this; the blob is
-opaque to `model.S`.
-
+Little endian, all offsets from the blob start, every part 4-byte aligned, opaque to `model.S`
+(parsed by `src/tokenizer.S`, written by `tools/modelfile.py tok_blob`). Header (56 bytes): u32
+n_tokens (equals the header vocab), n_merges, n_index, n_added, then ten u32 offsets, in this
+order: token offsets (u32[n_tokens+1], into the string pool), token strings, scores (f32[n_tokens]),
+types (u8[n_tokens], llama.cpp token_type: 1 normal, 2 unknown, 3 control, 4 user defined, 6 byte),
+merge offsets (u32[n_merges+1]), merge strings (`"left right"`, informational), sorted index,
+merge table, byte table, added ids.
+- Sorted index (SentencePiece only; empty for BPE): ids of the normal (type 1) tokens ordered by
+  (string bytes, id). `tk_find` binary searches it; no hash tables.
+- Merge table (BPE only): n entries of 16 bytes `{left id, right id, rank, result id}` sorted by
+  (left, right); rank is the position in the merge list (lowest merges first). Merges whose pieces
+  are not all vocabulary tokens are dropped. The entry count is derived from the offsets.
+- Byte table: u32[256]. SentencePiece: id of `<0xNN>` (type 6). BPE: id of the GPT-2 byte
+  character of byte NN. 0xFFFFFFFF = missing (encode then uses the unk id).
+- Added ids: tokens that are matched literally in the raw text before tokenising (HF
+  `added_tokens`: `<s>`, `</s>`, and TriLM's runs of 2 to 24 spaces), longest first. `pack_model.py`
+  takes them from tokenizer.json, uses the HF string for their id (the GGUF converter swaps
+  `<pad>` and `</line>`), and sets the type of `special` ones to 3 so decode skips them.
+Strings are the GGUF strings (UTF-8; SentencePiece pieces use U+2581, the BPE vocab uses the
+GPT-2 byte-to-unicode mapping). The tokenizer work area (`TOK_WORK` = 36 x `TOK_MAXTEXT` + 256
+bytes, `TOK_MAXTEXT` = 4096) is carved by `engine_init` from the heap and published in
+`model_state` (S_TOKW, S_TOKWSZ). Algorithms and deviations: header comment of `src/tokenizer.S`
+and `docs/model-notes.md` section 8.
 ## Validation (`model_check`, run by `model_locate` and `model_load`)
 Magic, version 2, header size 256, total size >= 256, multiple of 64 and not above the window;
 layers, hidden, ffn, vocab, ctx, n_heads, n_kv_heads, head_dim, n_tensors nonzero; n_heads %

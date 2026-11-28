@@ -2,7 +2,7 @@
   "id": "FEAT-005",
   "type": "feat",
   "description": "BPE/sentencepiece tokenizer in assembly, encode and decode, driven by tokenizer data in the model file (type flag in the header selects llama-style sentencepiece for bitnet_b1_58-large or byte-level BPE for TriLM; confirm each from docs/model-notes.md). Depends on FEAT-002 (data layout) and FEAT-004 (to test end to end). Open item 7.",
-  "status": "pending",
+  "status": "completed",
   "steps": [
     "Define the tokenizer blob in docs/model-format.md and tools/pack_model.py if FEAT-002 left it open: piece strings with offsets, scores (sentencepiece) or merge ranks (BPE), byte-fallback ids, special token ids (bos/eos/unk), and a sorted-by-bytes index for lookup (binary search in assembly, no hash tables).",
     "Create src/tokenizer.S: tok_decode(id, out buf) -> length (handles sentencepiece U+2581 space marker, <0xNN> byte tokens, specials); tok_encode(text, len, out ids) -> count implementing the merge algorithm of the model's tokenizer (sentencepiece: greedy highest-score pair merge over characters with byte fallback; BPE: lowest-rank merge over bytes after the pre-tokenisation rule documented in notes, state exactly which pre-tokeniser regex is approximated and mark deviations). Working memory comes from the engine heap allocator.",
@@ -16,5 +16,5 @@
     "export PATH=/opt/homebrew/bin:/opt/homebrew/opt/llvm/bin:$PATH && make test && make test-faults && make test-model && make test-llm"
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "src/tokenizer.S (3,936 bytes text): tok_encode/tok_decode/tok_decode_seq driven by an extended tokenizer blob (docs/model-format.md: sorted index, BPE pair table, byte table, added-token ids; tools/modelfile.tok_blob). Both real models were repacked (pack_model.py, files on FastDisk replaced; any older packed model must be repacked). engine_init now carves TOK_WORK (36*4096+256 bytes) and publishes S_TOKW/S_TOKWSZ in model_state; encode needs a loaded model plus engine_init, text <= 4096 bytes. Tests: 39 prompts (tests/ref/tokenizer-prompts.txt, JSON string per line); HF ids in tests/ref/tokenizer-bitnet_b1_58-large.txt and tokenizer-TriLM_560M.txt (tools/ref_tokenizer.py hf). QEMU: 39/39 ids and decode(encode(x))==x for bitnet_b1_58-large, TriLM_560M, tiny-base (SentencePiece) and tiny-nosubln (BPE; expected ids from tools/ref_tokenizer.py blob, which equals HF on both real models for all 39). Mutation -DTOK_MUTATE (reversed merge priority) detected on both tiny vocabs. make test-llm now 17 PASS lines (was 9), make test 175 PASS + SELFTEST PASS, make test-faults green (8 + gpu_mem), make test-model 32 PASS (cfg_nosubln expectation changed to BOS=-1: tiny BPE variants now have bos -1 like TriLM). --real engine run still matches reference (bitnet, 2 prompts x 2 tokens, 1.5 tok/s). Deviations (documented in docs/model-notes.md s8): non-ASCII Unicode classes from a range table, no NFC, merge priority from GGUF scores for SentencePiece, <pad>/</line> ids follow tokenizer.json. Token ids of specials in text are only produced by literal match, as HF. No blockers."
 }

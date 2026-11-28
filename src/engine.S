@@ -85,6 +85,7 @@
 .equ E_HCTX,    344             // header ctx_len
 .equ E_SYM,     352             // dims by symbol: 1, H, QD, KVD, F, V
 .equ E_KVSZ,    400
+.equ E_TOKW,    408             // tokenizer work area (TOK_WORK bytes)
 .equ E_SIZE,    448
 .global engine_init
 .global engine_reset
@@ -390,6 +391,8 @@ engine_init:
     ldr     x0, [x20, #E_V]
     lsl     x0, x0, #2
     ALLOC   E_LOG
+    ldr     x0, =TOK_WORK
+    ALLOC   E_TOKW
     // KV cache: per token n_layers * (2 * kv_dim bytes + 2 * n_kv_heads * 4 bytes).
     ldr     x0, =RAM_END
     cmp     x21, x0
@@ -437,6 +440,10 @@ engine_init:
     str     x0, [x20, #E_KVSZ]
     str     x23, [x19, #S_KV]
     str     x0, [x19, #S_KVSZ]
+    ldr     x1, [x20, #E_TOKW]
+    str     x1, [x19, #S_TOKW]
+    ldr     x1, =TOK_WORK
+    str     x1, [x19, #S_TOKWSZ]
     ldr     x1, [x20, #E_HBASE]
     str     x1, [x19, #S_SCRATCH]
     sub     x0, x23, x1

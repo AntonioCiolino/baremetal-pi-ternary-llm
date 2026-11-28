@@ -7,12 +7,15 @@
 //            -> feeds the prompt from position 0, prints top-5 and the sum of the
 //               logits after the prompt, then n_gen greedy tokens and the time
 //   3 UNLOAD u32 kind -> model_unload
+//   4 TOK    u32 kind, u32 n_bytes, text[n_bytes] (padded to 4) -> tok_encode (BOS on), then
+//            tok_decode_seq of the ids
 // Output lines (parsed by tools/llm_test.py):
 //   LLM load ok base=<hex64> | LLM load FAIL
 //   ENGINE ok ctx=<dec> kv=<hex64> heap=<hex64> used=<hex64> | ENGINE FAIL <code>
 //   LLM top5 <id>:<f32 hex> x5        LLM sum=<f32 hex>
 //   LLM gen <id> ...                  LLM time ms=<dec> fwd=<dec>
 //   LLM unload ok                     LLMJOB END
+//   TOK n=<dec> ids: <id> ...         TOK dec <len> <hex bytes>      TOK FAIL <code>
 // The job is copied into .bss first: the engine heap may reach RAM_END.
 #ifdef LLM_JOB
 #include "model.inc"
@@ -61,6 +64,8 @@ llm_job:
     b.eq    30f
     cmp     w0, #3
     b.eq    60f
+    cmp     w0, #4
+    b.eq    40f
     adr     x0, m_badrec
     bl      uart_puts
     add     x28, x28, #1
@@ -189,6 +194,73 @@ llm_job:
     bl      uart_puts
     add     x28, x28, #1
     b       10b
+    // TOK
+40: ldr     w21, [x19], #4
+    mov     x23, x19
+    add     x19, x19, x21
+    add     x19, x19, #3
+    and     x19, x19, #-4
+    mov     x0, x23
+    mov     x1, x21
+    ldr     x2, =tok_ids
+    mov     x3, #4200
+    mov     w4, #1
+    bl      tok_encode
+    cmp     x0, #0
+    b.lt    48f
+    mov     x24, x0
+    adr     x0, m_tn
+    bl      uart_puts
+    mov     x0, x24
+    bl      uart_put_dec
+    adr     x0, m_tids
+    bl      uart_puts
+    ldr     x25, =tok_ids
+    mov     x26, #0
+41: cmp     x26, x24
+    b.hs    42f
+    mov     w0, #' '
+    bl      uart_putc
+    ldr     w0, [x25, x26, lsl #2]
+    bl      uart_put_dec
+    add     x26, x26, #1
+    b       41b
+42: adr     x0, m_nl
+    bl      uart_puts
+    ldr     x0, =tok_ids
+    mov     x1, x24
+    ldr     x2, =tok_out
+    mov     x3, #20000
+    bl      tok_decode_seq
+    cmp     x0, #0
+    b.lt    48f
+    mov     x24, x0
+    adr     x0, m_tdec
+    bl      uart_puts
+    mov     x0, x24
+    bl      uart_put_dec
+    mov     w0, #' '
+    bl      uart_putc
+    ldr     x25, =tok_out
+    mov     x26, #0
+43: cmp     x26, x24
+    b.hs    44f
+    ldrb    w0, [x25, x26]
+    bl      put_hex8
+    add     x26, x26, #1
+    b       43b
+44: adr     x0, m_nl
+    bl      uart_puts
+    b       10b
+48: mov     x21, x0
+    adr     x0, m_tfail
+    bl      uart_puts
+    neg     x0, x21
+    bl      uart_put_dec
+    adr     x0, m_nl
+    bl      uart_puts
+    add     x28, x28, #1
+    b       10b
     // UNLOAD
 60: bl      model_unload
     adr     x0, m_unl
@@ -208,6 +280,24 @@ llm_job:
     ldp     x27, x28, [sp, #80]
     ldp     x29, x30, [sp], #112
     ret
+put_hex8:
+    stp     x29, x30, [sp, #-32]!
+    str     x19, [sp, #16]
+    mov     w19, w0
+    lsr     w0, w19, #4
+    bl      put_nib
+    and     w0, w19, #15
+    bl      put_nib
+    ldr     x19, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
+put_nib:
+    cmp     w0, #10
+    b.lo    1f
+    add     w0, w0, #87
+    b       uart_putc
+1:  add     w0, w0, #48
+    b       uart_putc
 // top5(): prints the five largest logits (ties to the lowest id) and the sum of all logits.
 top5:
     stp     x29, x30, [sp, #-64]!
@@ -292,10 +382,16 @@ m_full:   .asciz " ctxfull"
 m_time:   .asciz "LLM time ms="
 m_fwd:    .asciz " fwd="
 m_ffail:  .asciz "LLM forward FAIL\r\n"
+m_tn:     .asciz "TOK n="
+m_tids:   .asciz " ids:"
+m_tdec:   .asciz "TOK dec "
+m_tfail:  .asciz "TOK FAIL "
 m_unl:    .asciz "LLM unload ok\r\n"
 m_nl:     .asciz "\r\n"
 .section .bss
 .balign 16
 top_ids:  .skip 64
+tok_ids:  .skip 4200 * 4
+tok_out:  .skip 20000
 job_buf:  .skip JOB_MAX
 #endif
