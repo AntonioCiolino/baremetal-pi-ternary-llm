@@ -1,5 +1,7 @@
 // Minimal AArch64 boot stub for Raspberry Pi Zero 2 W (BCM2710A1).
-// Parks cores 1-3, sets the stack, zeroes .bss, prints over PL011 (UART0).
+// Parks cores 1-3, drops to EL1, writes a known SCTLR_EL1, enables NEON, sets the stack,
+// zeroes .bss, installs the exception vectors, enables MMU and caches (mmu.S), then
+// inits the PL011 (UART0) and calls main.
 // Peripheral base on BCM2710 is 0x3F000000.
 
 .equ PERI_BASE, 0x3F000000
@@ -42,6 +44,13 @@ _start:
     msr     elr_el2, x0
     eret
 8:
+    // SCTLR_EL1 = RES1 bits only (0x30D00800): M=0 MMU off, C=0 D-cache off, I=0 I-cache
+    // off, A=0 no alignment checks, SA/SA0=0, WXN=0, EE=0 little endian, E0E=0. This
+    // removes any dependence on the state firmware or the EL2 drop left behind.
+    ldr     x0, =0x30D00800
+    msr     sctlr_el1, x0
+    isb
+
     // Enable FP/NEON at EL1 (CPACR_EL1.FPEN = 0b11).
     mov     x0, #(3 << 20)
     msr     cpacr_el1, x0
@@ -57,6 +66,10 @@ _start:
     str     xzr, [x0], #8
     b       1b
 2:
+    ldr     x0, =vector_table
+    msr     vbar_el1, x0
+    isb
+    bl      mmu_init            // MMU, I/D caches on; the UART is mapped as Device
     bl      uart_init
     bl      main
 park:
