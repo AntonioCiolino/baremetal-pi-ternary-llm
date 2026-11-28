@@ -66,7 +66,7 @@ tok_run() { # kernel model.bin ref name -> runs the tokenizer job and compares; 
 }
 if [ "$1" = "--tok" ]; then
     shift
-    if [ $# -ge 2 ]; then set -- "$1" "$2"; else set -- "$FD/bitnet_b1_58-large.bin" tests/ref/tokenizer-bitnet_b1_58-large.txt "$FD/TriLM_560M.bin" tests/ref/tokenizer-TriLM_560M.txt; fi
+    if [ $# -ge 2 ]; then set -- "$1" "$2"; else set -- "$FD/bitnet_b1_58-large.bin" tests/ref/tokenizer-bitnet_b1_58-large.txt "$FD/TriLM_560M.bin" tests/ref/tokenizer-TriLM_560M.txt "$FD/TriLM_830M.bin" tests/ref/tokenizer-TriLM_830M.txt; fi
     while [ $# -ge 2 ]; do
         if [ -f "$1" ]; then
             n=$(basename "$1" .bin)
@@ -127,13 +127,27 @@ if "$PY" tools/llm_test.py check "$T/exp-switch.json" "$T/out-switch.txt"; then
 else
     fail "model_switch"
 fi
+# Engine ctx clamp (FEAT-004 path 'ENGINE ctx clamped'): tiny-bigctx has header ctx 16384 and is
+# loaded at 0x1EC00000, so the heap above it is 2 MB (RAM_END 0x1F000000) and the int8 KV cache
+# for 16384 tokens (320 bytes per token) cannot fit. Expect the clamp message, a smaller ctx that
+# is exactly what fits, KV end <= RAM_END, and the same tokens/logits as the Python reference.
+"$PY" tools/llm_test.py job "$T/clamp.job" "load:0x1EC00000;seq:$TOK:$NG;unload"
+"$PY" tools/llm_test.py expect "$T/exp-bigctx.json" "$T/tiny-bigctx.bin" --tokens $TOK --n $NG
+run_job $K "$T/clamp.job" "$T/out-clamp.txt" 30 "$T/tiny-bigctx.bin@0x1EC00000"
+if "$PY" tools/llm_test.py check "$T/exp-bigctx.json" "$T/out-clamp.txt" >/dev/null \
+   && grep -aq 'ENGINE ctx clamped' "$T/out-clamp.txt" \
+   && "$PY" tools/llm_test.py clamp-check "$T/out-clamp.txt" 16384 320 0x1F000000; then
+    echo "PASS ctx_clamp"
+else
+    fail "ctx_clamp"
+fi
 # Tokenizer (FEAT-005): tiny SentencePiece (tiny-base) and byte-level BPE (tiny-nosubln) against
 # the Python reference on the model's own tokenizer blob, then the real models if present.
 for v in base nosubln; do
     "$PY" tools/ref_tokenizer.py blob "$T/tiny-$v.bin" "$PROMPTS" "$T/tokref-$v.txt" || fail "ref_tokenizer $v"
     if tok_run $K "$T/tiny-$v.bin" "$T/tokref-$v.txt" "tiny-$v"; then echo "PASS tokenizer tiny-$v"; else fail "tokenizer tiny-$v"; fi
 done
-for m in bitnet_b1_58-large TriLM_560M; do
+for m in bitnet_b1_58-large TriLM_560M TriLM_830M; do
     if [ -f "$FD/$m.bin" ]; then
         if tok_run $K "$FD/$m.bin" "tests/ref/tokenizer-$m.txt" "$m"; then echo "PASS tokenizer $m"; else fail "tokenizer $m"; fi
     else

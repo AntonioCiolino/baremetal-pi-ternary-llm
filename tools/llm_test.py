@@ -217,6 +217,21 @@ def cmd_l0(uart, dump):
             print(f"layer 0 pos {p}: sum engine {s:.5g} ref {rs:.5g} | sumsq engine {ss:.6g} ref {rss:.6g}"
                   f" (rel {abs(ss - rss) / max(rss, 1e-30):.2e})")
     return 0
+def cmd_clamp_check(uart, hdr_ctx, per_tok, ram_end):
+    """The clamped engine ctx must be below the header ctx, KV size = ctx * per_tok, the heap end
+    must not pass RAM_END, and one more token must not have fitted (leftover < one token + slack)."""
+    st = [l for l in open(uart, "rb").read().decode("latin-1").splitlines() if l.startswith("ENGINE ok")]
+    if not st:
+        print("FAIL no ENGINE ok line")
+        return 1
+    f = dict(t.split("=") for t in st[0].split()[2:])
+    ctx, kv, heap, used = int(f["ctx"]), int(f["kv"], 16), int(f["heap"], 16), int(f["used"], 16)
+    left = ram_end - (heap + used)
+    print(f"clamp: ctx {ctx} of {hdr_ctx}, kv {kv} bytes, heap {heap:#x}, used {used:#x}, left {left}")
+    ok = 0 < ctx < hdr_ctx and 0 <= kv - ctx * per_tok < 256 and left >= 0 and left < per_tok + 512
+    if not ok:
+        print("FAIL clamp numbers")
+    return 0 if ok else 1
 if __name__ == "__main__":
     a = sys.argv[1:]
     def opt(name, default, conv=int):
@@ -245,5 +260,7 @@ if __name__ == "__main__":
         cmd_tok_job(a[0], a[1])
     elif cmd == "tok-check":
         sys.exit(cmd_tok_check(a[0], a[1]))
+    elif cmd == "clamp-check":
+        sys.exit(cmd_clamp_check(a[0], int(a[1]), int(a[2]), int(a[3], 0)))
     elif cmd == "l0":
         sys.exit(cmd_l0(a[0], a[1]))

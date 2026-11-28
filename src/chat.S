@@ -10,8 +10,19 @@
 // When a token is about to be fed at pos == ctx the loop prints "ctx full, reset", calls
 // engine_init (which resets position and sampler state and re-carves the same heap areas)
 // and feeds the token at position 0; earlier context is gone.
-// Build flags (tests only): -DCHAT_MAXGEN=n token cap per turn (default 64);
-// -DCHAT_TRACE adds "CHAT prompt: <ids>" and "CHAT gen: <ids>" lines before ctx=.
+// Reply rules (generation):
+//   - repetition penalty 1.1 before every argmax: each distinct token among the last
+//     CHAT_HIST (64) tokens of the current context gets logit / 1.1 if positive, logit * 1.1
+//     otherwise (llama.cpp's rule). The history is cleared with the context.
+//   - stop after the first sentence: once a printed token ends in '.', '!' or '?', the next
+//     token stops the reply if it starts with a space; a token containing a newline stops
+//     it once anything other than spaces has been printed. The stopping token is neither
+//     printed nor fed, so the context ends with the reply. CHAT_MAXGEN is still a hard cap.
+//   - "/clear" on its own line empties the context (KV cache, position, history) and
+//     prints "context cleared" and "ctx=0/<ctx>". Otherwise the context persists.
+// Build flags: -DCHAT_MAXGEN=n token cap per turn (default 64); -DCHAT_NOPEN disables the
+// penalty, -DCHAT_NOSTOP the sentence stop (both for experiments); -DCHAT_TRACE (tests)
+// adds "CHAT prompt: <ids>" and "CHAT gen: <ids>" lines before ctx=.
 #include "model.inc"
 #ifndef CHAT_MAXGEN
 #define CHAT_MAXGEN 64
@@ -19,7 +30,11 @@
 .equ CHAT_LINE,  256
 .equ CHAT_IDS,   (CHAT_LINE + 8)
 .equ CHAT_DEC,   256
-.equ E_CTX,      64                 // engine_state field (engine.S)
+.equ E_V,        56                 // engine_state fields (engine.S)
+.equ E_CTX,      64
+.equ E_LOG,      208
+.equ CHAT_HIST,  64                 // repetition penalty window, tokens (power of two)
+.equ PEN_1_1,    0x3F8CCCCD         // 1.1f
 .global chat_main
 .section .text
 // chat_feed(w0 = token) -> x0 = logits, 0 on error. Uses x20 = engine_state, x21 = pos.
@@ -36,16 +51,62 @@ chat_feed:
     bl      engine_init
     cbnz    w0, 9f
     mov     x21, #0
+    ldr     x1, =chat_hist_n
+    str     xzr, [x1]
 1:  mov     w0, w19
     mov     w1, w21
     bl      engine_forward
     cbz     x0, 9f
     add     x21, x21, #1
+    ldr     x1, =chat_hist_n        // history ring: last CHAT_HIST fed tokens
+    ldr     x2, [x1]
+    and     x3, x2, #(CHAT_HIST - 1)
+    ldr     x4, =chat_hist
+    str     w19, [x4, x3, lsl #2]
+    add     x2, x2, #1
+    str     x2, [x1]
     b       2f
 9:  mov     x0, #0
 2:  ldp     x19, x22, [sp, #16]
     ldp     x29, x30, [sp], #32
     ret
+// chat_penalize(): applies the repetition penalty to the current logits, once per distinct
+// token in the history. Uses x20 = engine_state. Clobbers x0-x7, s0, s1.
+chat_penalize:
+    ldr     x0, [x20, #E_LOG]
+    ldr     x1, [x20, #E_V]
+    ldr     x2, =chat_hist
+    ldr     x3, =chat_hist_n
+    ldr     x3, [x3]
+    mov     x4, #CHAT_HIST
+    cmp     x3, x4
+    csel    x3, x3, x4, lo          // valid entries = min(fed, CHAT_HIST)
+    ldr     w5, =PEN_1_1
+    fmov    s1, w5
+    mov     x4, #0
+1:  cmp     x4, x3
+    b.hs    9f
+    ldr     w5, [x2, x4, lsl #2]
+    mov     x6, #0
+2:  cmp     x6, x4                  // already handled earlier in the window?
+    b.hs    3f
+    ldr     w7, [x2, x6, lsl #2]
+    cmp     w7, w5
+    b.eq    5f
+    add     x6, x6, #1
+    b       2b
+3:  cmp     x5, x1
+    b.hs    5f
+    ldr     s0, [x0, x5, lsl #2]
+    fcmp    s0, #0.0
+    b.gt    4f
+    fmul    s0, s0, s1
+    b       6f
+4:  fdiv    s0, s0, s1
+6:  str     s0, [x0, x5, lsl #2]
+5:  add     x4, x4, #1
+    b       1b
+9:  ret
 // chat_ids(x0 = ids, x1 = count): prints " id" for each (trace only).
 #ifdef CHAT_TRACE
 chat_ids:
@@ -117,7 +178,29 @@ chat_main:
 14: adr     x0, m_nl
     bl      uart_puts
     cbz     x22, 10b
-    // encode
+    // "/clear": empty the context
+    cmp     x22, #6
+    b.ne    40f
+    adr     x1, s_clear
+    mov     x2, #0
+41: ldrb    w3, [x23, x2]
+    ldrb    w4, [x1, x2]
+    cmp     w3, w4
+    b.ne    40f
+    add     x2, x2, #1
+    cmp     x2, #6
+    b.lo    41b
+    ldr     x0, =model_state
+    bl      engine_init
+    cbnz    w0, 91f
+    mov     x21, #0
+    ldr     x0, =chat_hist_n
+    str     xzr, [x0]
+    adr     x0, m_cleared
+    bl      uart_puts
+    bl      chat_status
+    b       10b
+40: // encode
     mov     x0, x23
     mov     x1, x22
     mov     x2, x27
@@ -150,28 +233,61 @@ chat_main:
     b.lo    16b
     // generate
     mov     x25, #0                 // generated count
+    mov     x19, #0                 // non-space bytes printed this turn
+    mov     x22, #0                 // 1 when the last printed token ended a sentence
 17: cmp     x25, #CHAT_MAXGEN
     b.hs    20f
+#ifndef CHAT_NOPEN
+    bl      chat_penalize
+#endif
     bl      engine_argmax
     mov     w24, w0
     ldr     x1, =model_state
     ldr     w2, [x1, #S_EOS]
     cmp     w24, w2
     b.eq    20f
-    str     w24, [x28, x25, lsl #2]
-    add     x25, x25, #1
     mov     w0, w24
     ldr     x1, =chat_dec
     mov     x2, #CHAT_DEC
     bl      tok_decode
     cmp     x0, #0
-    b.le    19f
-    mov     x26, x0
+    csel    x26, x0, xzr, gt        // decoded bytes, 0 if none
+#ifndef CHAT_NOSTOP
+    cbz     x26, 30f
+    ldr     x23, =chat_dec
+    cbz     x19, 32f                // newline stops only after printed text
+    mov     x1, #0
+31: ldrb    w2, [x23, x1]
+    cmp     w2, #'\n'
+    b.eq    20f
+    add     x1, x1, #1
+    cmp     x1, x26
+    b.lo    31b
+32: cbz     x22, 30f                // sentence ended and this token starts a new word
+    ldrb    w2, [x23]
+    cmp     w2, #' '
+    b.eq    20f
+30:
+#endif
+    str     w24, [x28, x25, lsl #2]
+    add     x25, x25, #1
+    cbz     x26, 19f
     ldr     x23, =chat_dec
 18: ldrb    w0, [x23], #1
+    cmp     w0, #' '
+    cinc    x19, x19, hi
     bl      uart_putc
     subs    x26, x26, #1
     b.ne    18b
+    ldurb   w0, [x23, #-1]
+    mov     x22, #1
+    cmp     w0, #'.'
+    b.eq    19f
+    cmp     w0, #'!'
+    b.eq    19f
+    cmp     w0, #'?'
+    b.eq    19f
+    mov     x22, #0
 19: mov     w0, w24
     bl      chat_feed
     cbnz    x0, 17b
@@ -231,6 +347,8 @@ m_ctx:      .asciz "ctx="
 m_nl:       .asciz "\r\n"
 m_bs:       .asciz "\b \b"
 m_full:     .asciz "ctx full, reset\r\n"
+m_cleared:  .asciz "context cleared\r\n"
+s_clear:    .ascii "/clear"
 m_encfail:  .asciz "CHAT encode failed\r\n"
 m_fwdfail:  .asciz "CHAT forward failed\r\n"
 m_loadfail: .asciz "CHAT model load failed\r\n"
@@ -245,3 +363,6 @@ chat_line:     .skip CHAT_LINE
 chat_ids_buf:  .skip (CHAT_IDS * 4)
 chat_gen_buf:  .skip (CHAT_MAXGEN * 4 + 16)
 chat_dec:      .skip CHAT_DEC
+.balign 8
+chat_hist_n:   .skip 8              // tokens fed since the context was last emptied
+chat_hist:     .skip (CHAT_HIST * 4)

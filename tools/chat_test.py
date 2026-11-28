@@ -8,7 +8,12 @@ parses the "CHAT prompt/gen" trace lines and "ctx=P/N" status lines, and compare
 host simulation (tools/ref_engine.py greedy over the same token stream, same reset rule: a
 token fed at pos == ctx resets the context first). Also checks the printed reply equals the
 decoded generated ids, that ctx=0/N is printed at start, and (--expect-reset) that at least
-one 'ctx full, reset' occurred."""
+one 'ctx full, reset' occurred.
+The simulation follows the reply rules in src/chat.S: repetition penalty 1.1 over the distinct
+tokens of the last 64 context tokens, stop after the first sentence (a token starting with a
+space after a token ending in . ! ?) or at a newline once text was printed, and "/clear"
+turns that empty the context. --nopen / --nostop model kernels built with -DCHAT_NOPEN /
+-DCHAT_NOSTOP."""
 import os, re, subprocess, sys, time, threading, queue
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -26,7 +31,14 @@ def decode_tok(bt, i):
         inv = {v: k for k, v in mf.gpt2_byte_chars().items()}
         return bytes(inv[c] for c in s.decode() if c in inv)
     return s
-def simulate(path, turns, maxgen):
+PEN = np.float32(1.1)
+HIST = 64
+def penalize(logits, seq):
+    for t in set(seq[-HIST:]):
+        if 0 <= t < len(logits):
+            l = np.float32(logits[t])
+            logits[t] = l * PEN if l <= 0 else l / PEN
+def simulate(path, turns, maxgen, pen=True, stop=True):
     buf = open(path, "rb").read()
     m = re_.Model(buf)
     bt = rt.BlobTok(buf)
@@ -42,19 +54,35 @@ def simulate(path, turns, maxgen):
         seq.append(t)
         return r
     for text in turns:
+        if text == "/clear":
+            seq = []
+            out.append(dict(clear=True, pos=0, ctx=ctx))
+            continue
         ids = bt.encode(text)
         if seq and bt.bos >= 0 and ids and ids[0] == bt.bos:
             ids = ids[1:]
         for t in ids:
             feed(t)
         gen, reply = [], b""
+        printed, pend = 0, False
         while len(gen) < maxgen:
-            logits = re_.forward(m, seq, 0)[0]
+            logits = np.array(re_.forward(m, seq, 0)[0], dtype=np.float32)
+            if pen:
+                penalize(logits, seq)
             t = int(np.argmax(logits))
             if t == eos:
                 break
+            d = decode_tok(bt, t)
+            if stop and d:
+                if printed and b"\n" in d:
+                    break
+                if pend and d[:1] == b" ":
+                    break
             gen.append(t)
-            reply += decode_tok(bt, t)
+            reply += d
+            if d:
+                printed += sum(1 for c in d if c > 0x20)
+                pend = d[-1:] in (b".", b"!", b"?")
             feed(t)
         out.append(dict(prompt=ids, gen=gen, reply=reply, pos=len(seq), ctx=ctx))
     return out, resets
@@ -68,11 +96,14 @@ def main():
     maxgen = opt("--maxgen", 8, int)
     timeout = opt("--timeout", 120, float)
     addr = opt("--model-addr", "0x00800000", str)
-    want_reset = "--expect-reset" in a
-    if want_reset:
-        a.remove("--expect-reset")
+    flags = {}
+    for f in ("--expect-reset", "--nopen", "--nostop"):
+        flags[f] = f in a
+        if flags[f]:
+            a.remove(f)
+    want_reset = flags["--expect-reset"]
     model, kernel = a[0], a[1]
-    exp, nres = simulate(model, turns, maxgen)
+    exp, nres = simulate(model, turns, maxgen, pen=not flags["--nopen"], stop=not flags["--nostop"])
     p = subprocess.Popen(["qemu-system-aarch64", "-M", "raspi3b", "-kernel", kernel, "-device",
                           f"loader,file={model},addr={addr},force-raw=on", "-serial", "stdio",
                           "-display", "none", "-monitor", "none"],
@@ -116,6 +147,13 @@ def main():
         bad(f"{len(parts)} turn outputs, want {len(turns)}")
     prev = 0
     for i, (e, part) in enumerate(zip(exp, parts)):
+        if e.get("clear"):
+            if b"context cleared\r\nctx=0/%d" % e["ctx"] not in part:
+                bad(f"turn {i}: /clear did not print 'context cleared' and ctx=0/{e['ctx']}")
+            elif ok:
+                print(f"PASS chat turn {i}: /clear, ctx=0/{e['ctx']}")
+            prev = 0
+            continue
         m1 = re.search(rb"CHAT prompt:([ 0-9]*)\r\n", part)
         m2 = re.search(rb"\r\nCHAT gen:([ 0-9]*)\r\nctx=(\d+)/(\d+)(?:\r\n|$)", part)
         if not m1 or not m2 or m2.start() < m1.end():

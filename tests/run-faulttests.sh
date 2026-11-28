@@ -38,7 +38,7 @@ export PATH="/opt/homebrew/bin:$(brew --prefix llvm 2>/dev/null)/bin:$PATH"
 run_case 1 write_text      9600004f sym:fault_test
 run_case 2 write_rodata    9600004f sym:ro_word
 run_case 3 exec_data       8600000f sym:data_code
-run_case 4 exec_heap       8600000e 0000000011000000
+run_case 4 exec_heap       8600000e 000000001c000000
 run_case 5 stack_overflow  96000047 00000000002
 run_case 6 null_read       96000007 0000000000000000
 run_case 7 unmapped_gap    96000006 000000001f000000

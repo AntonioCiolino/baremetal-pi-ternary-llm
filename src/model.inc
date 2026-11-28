@@ -25,7 +25,7 @@
 // (0x80000 to 0x600000). MODEL_MAX is the most mmu.S will map read-only there.
 // Everything above MODEL_BASE + MODEL_MAX up to RAM_END is read-write heap.
 .equ MODEL_BASE,     0x00800000
-.equ MODEL_MAX,      0x10000000
+.equ MODEL_MAX,      0x15000000
 .equ MODEL_VERSION,  2
 .equ MODEL_HDR_SIZE, 256
 .equ MODEL_MAGIC,    0x004D4C4C4E524554
