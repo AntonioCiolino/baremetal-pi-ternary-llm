@@ -31,7 +31,11 @@ The user supplied conceptual material, a NEON ternary dot-product snippet and a 
 - llama.cpp / bitnet.cpp (local build in `~/bitnet/BitNet/build/bin`) is host-side tooling only: weight conversion, reference outputs (`llama-eval-callback` per-layer dumps), perplexity baseline. It never runs on the Pi.
 - Model target: `1bitLLM/bitnet_b1_58-large` (0.7B, 24 layers, hidden 1536, MLP 4096, 16 heads MHA, vocab 32002, tied embeddings, context 2048, `input_bits: 8`). Estimated about 370 MB with a 2k context. BitNet-b1.58-2B-4T does not fit in 496 MB. TriLM 560M is a possible second check. Open: embedding/head at int8 vs 4-bit; confirm the model converts and runs in the local build.
 
+- Model delivery: a separate file on the SD card, loaded by the firmware with `initramfs <file> <address>` in `boot/config.txt` (documented in the Raspberry Pi config.txt docs). Not linked into `kernel8.img`, so the `.model` section and its 2 MB alignment go away once this is wired up. The kernel validates a header (magic, version, tensor offsets) before use. Not yet verified on hardware: firmware size limit for a ramfs file on the Zero 2 W (about 170-250 MB). Fallback if rejected: `.incbin`.
+- Reference for design: github.com/alesha-pro/llm.asm (MIT, x86-64, Qwen3-0.6B Q8 in pure assembly, bare-metal OS variant loads the model as a Multiboot module). Design reference only, nothing portable.
+
 ## Open items
+- Pick the model load address (clear of the kernel, bss, stack, guard arena, and the heap/KV region) and map it read-only in `mmu.S`.
 - `gpu_mem=16` and `RAM_END` = 496 MB are untried on hardware. Fallback: `gpu_mem=32`, `GPU_MEM_MB=32`.
 - Real-hardware boot has never been tried. QEMU raspi3b is the only emulator in use.
 - Next step: the model layer (weight format, layers, tokenizer). Target is a 0.6B ternary model in 512 MB; the model choice is TBD.
