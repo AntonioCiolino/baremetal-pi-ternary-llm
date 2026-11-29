@@ -53,6 +53,16 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     at a longer context). The ternary matvecs move about 1600 MB/s, about 88% of the read rate: the
     engine is now memory-bound. `/clock` after it: 61.2 C, 1000 MHz, flags 0. Short Falcon turns
     3.3 tok/s; after `/clear` a turn fed 16 of 61 prompt ids (system-turn cache) in 4.8 s.
+  - loop guard (instruct replies): when the last 16 generated ids repeat 16 consecutive ids that
+    start earlier in the same reply, the reply ends as at the cap (Falcon looped a 60-70 token
+    paragraph that the 64-token penalty window could not see). Any key ends a reply.
+  - slow tier after v4 + system-turn cache (2026-11-29): bitnet 6/6, TriLM 560M 5/6, TriLM 830M 5/6,
+    Falcon 3/6, tokenizers and chat all PASS (unchanged).
+  - 1200 MHz (`--overclock 1200`, firmware voltage 1250 mV, core 250 MHz, SDRAM 400 MHz): `/bench`
+    compute rows +20% (`ternary L1 4 cores` 2774 MB/s), memory rows unchanged (`ternary DRAM 4 cores`
+    1822). The first question then faulted twice at the same place (ternary_dot_packed2 activation
+    load, far 0x1F000000 = RAM_END) after `SELFTEST PASS`; the same kernel at 1000 MHz answers.
+    Dropped: 1200 MHz gains only the compute-bound 4-5% of a token. Next lever: core_freq (250 now).
   - software prefetch (2026-11-29, `/bench` rows `DRAM pfN`): no prfm 1869 MB/s, prfm 256 / 512 /
     1024 bytes ahead 1818 / 1795 / 1803 MB/s on 4 cores. The A53's hardware prefetcher already keeps
     the stream at the memory read rate (1837 MB/s); explicit prfm only costs issue slots. The default
@@ -104,7 +114,7 @@ Four cores, `gpu_mem=16`, serial console at 115200.
 | `make test` | 211 PASS, `SELFTEST PASS` |
 | `make test-faults` | 11 PASS (10 forbidden accesses plus the `gpu_mem` check) |
 | `make test-model` | 51 PASS |
-| `make test-llm` | 56 PASS in about 5 s |
+| `make test-llm` | 59 PASS in about 5 s |
 | `make test-llm-real` | four real models, about 6 minutes |
 
 ## Model quality against the fp32 reference (QEMU, 6 greedy prompts)

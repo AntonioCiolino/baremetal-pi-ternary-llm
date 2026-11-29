@@ -47,6 +47,14 @@ def decode_tok(bt, i):
 MAXGEN_I = 256                       # --maxgen-i (kernel -DCHAT_MAXGEN_I)
 PEN = np.float32(1.1)
 HIST = 64
+LOOP_N = 16                             # src/chat.S loop guard (instruct replies)
+def loop_hit(gen):
+    """src/chat.S chat_loopchk: the last LOOP_N ids equal LOOP_N ids that start earlier."""
+    n = len(gen)
+    if n < LOOP_N + 1:
+        return False
+    tail = gen[n - LOOP_N:]
+    return any(gen[j:j + LOOP_N] == tail for j in range(n - LOOP_N))
 def penalize(logits, seq):
     for t in set(seq[-HIST:]):
         if 0 <= t < len(logits):
@@ -211,7 +219,7 @@ def simulate_instruct(m, bt, turns, maxgen_i, pen=True):
             ids = ids[1:]
         for t in ids:
             feed(t)
-        gen, reply = [], b""
+        gen, reply, looped = [], b"", False
         while len(gen) < maxgen_i:
             logits = np.array(ss.logits(x), dtype=np.float32)
             if pen:
@@ -225,7 +233,10 @@ def simulate_instruct(m, bt, turns, maxgen_i, pen=True):
                 break
             reply += decode_tok(bt, t)
             feed(t)
-        if len(gen) == maxgen_i and (not gen or gen[-1] != stop) and stop >= 0:
+            if loop_hit(gen):
+                looped = True                   # loop guard: ends like the cap
+                break
+        if (len(gen) == maxgen_i or looped) and (not gen or gen[-1] != stop) and stop >= 0:
             gen.append(stop)                    # cap reached: the stop id is fed too (src/chat.S 75:)
             feed(stop)
         out.append(dict(prompt=ids, gen=gen, reply=reply, pos=len(seq), ctx=ctx, timing=sst.timing))
@@ -329,6 +340,8 @@ def follow(env, turns, kernel, maxgen, maxgen_i, margin, pen=True, stop=True):
                     break
                 reply += env.decode(k)
                 feed(k)
+                if loop_hit(gen):
+                    break                   # loop guard: ends like the cap (stop id below)
                 continue
             if k == eos or ends(k):         # the kernel would not have emitted it
                 errs.append(f"turn {turn} step {len(gen) - 1}: kernel token {k} should end the reply")
@@ -339,7 +352,7 @@ def follow(env, turns, kernel, maxgen, maxgen_i, margin, pen=True, stop=True):
                 printed += sum(1 for c in d if c > 0x20)
                 pend = d[-1:] in (b".", b"!", b"?")
             feed(k)
-        else:
+        if len(gen) >= cap or (env.instruct and gen and gen[-1] != stp and loop_hit(gen)):
             if env.instruct and stp >= 0 and (not gen or gen[-1] != stp):
                 if i < len(kg) and kg[i] == stp:
                     i += 1

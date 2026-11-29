@@ -161,7 +161,7 @@ make                 # build/kernel8.img (38,548 bytes)
 make test            # 211 PASS lines + SELFTEST PASS
 make test-faults     # 11 PASS: forbidden accesses must fault, gpu_mem matches RAM_END
 make test-model      # 51 PASS: model file validation
-make test-llm        # 56 PASS in about 5 s: engine, tokenizer, prompt loop on tiny models
+make test-llm        # 59 PASS in about 5 s: engine, tokenizer, prompt loop on tiny models
 make test-llm-real   # slow tier: the real packed models (minutes)
 make test-sboot      # serial boot stub under QEMU (seconds)
 ```

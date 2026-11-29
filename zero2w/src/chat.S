@@ -55,6 +55,10 @@
 // (<|im_end|>: not printed, but fed, so the context ends with it as in the chat template; the
 // separator of the next turn supplies the '\n'), or after CHAT_MAXGEN_I (default 1024) tokens.
 // When the cap is reached instead, the stop id is fed and listed too (-DCHAT_CAPNOSTOP: not).
+// Loop guard: after each printed token, when the last LOOP_N (16) generated ids equal LOOP_N
+// consecutive ids starting earlier in the same reply, the reply ends as at the cap (stop id fed;
+// -DCHAT_NOLOOP turns it off, mutation test). Any key received while a reply is generated ends it
+// before the next token (continuation: as a stop; instruct: as the cap); the key is dropped.
 // "CHAT gen:" lists the generated ids including that stop id. A context-full reset in the
 // middle of an instruct turn drops everything before it, including the BOS and the first
 // '<|im_start|>' of an earlier turn; the turn continues at position 0.
@@ -87,6 +91,7 @@
 .equ SAMP_KMAX,  64                 // largest /topk
 .equ SAMP_KDEF,  40                 // default /topk
 .equ CHAT_HIST,  64                 // repetition penalty window, tokens (power of two)
+.equ LOOP_N,     16                 // loop guard: an instruct reply ends when its last LOOP_N ids repeat
 .equ PEN_1_1,    0x3F8CCCCD         // 1.1f
 .equ SYS_IDS,    512                // longest system part kept in the system-turn cache, ids
 .global chat_main
@@ -198,6 +203,31 @@ chat_penalize:
 5:  add     x4, x4, #1
     b       1b
 9:  ret
+// chat_loopchk(x0 = gen ids, x1 = n) -> w0 = 1 when the last LOOP_N ids equal LOOP_N consecutive
+// ids that start earlier in the same reply (gen[j..j+LOOP_N) == gen[n-LOOP_N..n), j < n-LOOP_N).
+// Clobbers x0-x7.
+chat_loopchk:
+    cmp     x1, #(LOOP_N + 1)
+    b.lo    8f
+    sub     x2, x1, #LOOP_N         // tail start
+    add     x2, x0, x2, lsl #2
+    mov     x3, x0                  // candidate start
+1:  cmp     x3, x2
+    b.hs    8f
+    mov     x4, #0
+2:  ldr     w5, [x3, x4, lsl #2]
+    ldr     w6, [x2, x4, lsl #2]
+    cmp     w5, w6
+    b.ne    3f
+    add     x4, x4, #1
+    cmp     x4, #LOOP_N
+    b.lo    2b
+    mov     w0, #1
+    ret
+3:  add     x3, x3, #4
+    b       1b
+8:  mov     w0, #0
+    ret
 // chat_ids(x0 = ids, x1 = count): prints " id" for each (trace only).
 #ifdef CHAT_TRACE
 chat_ids:
@@ -672,6 +702,8 @@ chat_main:
     cmp     x25, #CHAT_MAXGEN
 #endif
     b.hs    20f
+    bl      uart_poll               // any key ends the reply (the byte is dropped)
+    tbz     w0, #31, 20f
 #ifndef CHAT_NOPEN
     bl      chat_penalize
 #endif
@@ -810,6 +842,8 @@ chat_main:
     cmp     x25, #CHAT_MAXGEN_I
 #endif
     b.hs    75f
+    bl      uart_poll               // any key ends the reply like the cap (stop id fed)
+    tbz     w0, #31, 75f
 #ifndef CHAT_NOPEN
     bl      chat_penalize
 #endif
@@ -845,8 +879,14 @@ chat_main:
     b       73b
 74: mov     w0, w24
     bl      chat_feed
-    cbnz    x0, 71b
-    b       80b
+    cbz     x0, 80b
+#ifndef CHAT_NOLOOP
+    mov     x0, x28
+    mov     x1, x25
+    bl      chat_loopchk            // the reply repeats itself: end it like the cap
+    cbnz    w0, 75f
+#endif
+    b       71b
     // cap reached without a stop: feed the stop id (when the model has one) so the context ends
     // as after a natural stop; the next turn's separator supplies the '\n'. -DCHAT_CAPNOSTOP
     // (mutation test) keeps the old behaviour.

@@ -26,6 +26,7 @@
 .global uart_putc
 .global uart_putc_text
 .global uart_getc
+.global uart_poll
 .global uart_put_hex32
 .global uart_put_hex64
 .global uart_put_dec
@@ -261,6 +262,18 @@ uart_putc:
     str     w0, [x2]
     ret
 
+// uart_poll -> w0 = the next received byte, or -1 when none is waiting (does not block).
+// Clobbers x1-x2.
+uart_poll:
+    ldr     x1, =UART0_FR
+    ldr     x2, =UART0_DR
+    ldr     w0, [x1]
+    tbnz    w0, #4, 1f              // RXFE: nothing received
+    ldr     w0, [x2]
+    and     w0, w0, #0xFF
+    ret
+1:  mov     w0, #-1
+    ret
 // Blocks until a byte arrives (checks UARTFR.RXFE, sleeps in wfi until the RX interrupt
 // is pending), returns it in w0. Clobbers x1-x2.
 uart_getc:

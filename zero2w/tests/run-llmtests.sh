@@ -217,7 +217,8 @@ build_all "build/llm|-DLLM_JOB" "build/llm-1c|-DLLM_JOB -DSINGLE_CORE" "build/ll
     "build/chat-t-capnostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_CAPNOSTOP" \
     "build/chat-t-nosys|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSYS" \
     "build/chat-t-sampmut|-DNO_SELFTEST -DCHAT_TRACE -DSAMP_MUTATE" \
-    "build/chat-t-syscmut|-DNO_SELFTEST -DCHAT_TRACE -DSYSC_MUTATE"
+    "build/chat-t-syscmut|-DNO_SELFTEST -DCHAT_TRACE -DSYSC_MUTATE" \
+    "build/chat-t-noloop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOPEN -DCHAT_NOLOOP"
 "$PY" tools/gen_tiny_model.py --all "$T" || fail "gen_tiny_model.py"
 TOK=1,17,42,99,250,3,7
 NG=8
@@ -417,6 +418,20 @@ g_chat_lineedit() {
         cat "$T/chat-lineedit.txt"; fail "chat line editor"
     fi
 }
+# Loop guard: without the penalty tiny-instruct loops with period 7; the reply must end (stop id
+# fed) once its last 16 ids repeat, as in the simulation. -DCHAT_NOLOOP runs to the cap: no match.
+g_chat_loop() {
+    if ct chat-loop.txt tiny-instruct "the world|hello in" build/chat-t-nopen/kernel8.img --nopen --maxgen 8 --maxgen-i 200; then
+        echo "PASS chat loop guard ends a repeating reply"
+    else
+        cat "$T/chat-loop.txt"; fail "chat loop guard"
+    fi
+    if ct chat-loop-mut.txt tiny-instruct "the world|hello in" build/chat-t-noloop/kernel8.img --nopen --maxgen 8 --maxgen-i 200; then
+        fail "CHAT_NOLOOP kernel matched the simulation (loop guard not tested)"
+    else
+        echo "PASS chat loop guard mutation detected"
+    fi
+}
 g_chat_instructsmall() {
     if ct chat-instructsmall.txt tiny-instructsmall "the world|in a|hello in|of the" $CK --maxgen 8 --maxgen-i 12 --expect-reset; then
         echo "PASS chat tiny-instructsmall reset"
@@ -500,7 +515,7 @@ g_nomodel() {
         fail "chat without a model"
     fi
 }
-GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-system chat-lineedit chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
+GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-system chat-lineedit chat-loop chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
 pids=""
 for g in $GROUPS_ORDER; do
     case $g in
@@ -519,6 +534,7 @@ for g in $GROUPS_ORDER; do
         chat-instruct) f=g_chat_instruct ;;
         chat-system) f=g_chat_system ;;
         chat-lineedit) f=g_chat_lineedit ;;
+        chat-loop) f=g_chat_loop ;;
         chat-instructsmall) f=g_chat_instructsmall ;;
         chat-notmpl) f=g_chat_notmpl ;;
         chat-cap) f=g_chat_cap ;;
