@@ -23,6 +23,11 @@
 #   (Falcon pre-tokeniser): tiny-falcon against the Python four-stage implementation, the real
 #   Falcon file against tests/ref/tokenizer-Falcon-E-1B-Instruct.txt (SKIP if absent), and the
 #   mutation also on tiny-falcon; prompts tests/ref/tokenizer-prompts-falcon.txt.
+#   Kind 3 (Qwen pre-tokeniser, FEAT-001 of pi5-qwen-coder): tiny-qwen2 against the Python regex
+#   implementation on tests/ref/tokenizer-prompts-qwen.txt (+ mutation); the real Qwen2.5-Coder file
+#   against tests/ref/tokenizer-Qwen2.5-Coder.txt (HF ids, same for Qwen3) in --tok, SKIP if absent.
+#   Engine: tiny-qwen2 (q/k/v biases) and tiny-qwen3 (per-head q/k RMSNorm, q dim != hidden) against
+#   tools/ref_engine.py, mutations ENGINE_MUTATE=5 (no bias) and =6 (no qk-norm) must fail.
 #   --chat [MODEL.bin]
 #             one chat turn (prompt line over the UART, 4 tokens) on a packed real model
 #             (default bitnet_b1_58-large) against tools/ref_engine.py. SKIP if absent.
@@ -91,6 +96,7 @@ build_all() { # "dir|flags" ... in parallel; exits on any failure
 }
 PROMPTS=tests/ref/tokenizer-prompts.txt
 FPROMPTS=tests/ref/tokenizer-prompts-falcon.txt   # kind 2 (Falcon): the 39 prompts plus punctuation, digits, chat template
+QPROMPTS=tests/ref/tokenizer-prompts-qwen.txt     # kind 3 (Qwen): code, digits, contractions, tabs, CRLF, FIM and ChatML literals, non-ASCII
 K=$BD/llm/kernel8.$KEXT
 CK=$BD/chat-t/kernel8.$KEXT
 tok_run() { # kernel model.bin ref name [prompts] -> runs the tokenizer job and compares; returns 1 on mismatch
@@ -102,14 +108,14 @@ tok_run() { # kernel model.bin ref name [prompts] -> runs the tokenizer job and 
 if [ "$1" = "--tok" ]; then
     shift
     build_all "$BD/llm|-DLLM_JOB"
-    if [ $# -ge 2 ]; then set -- "$1" "$2"; else set -- "$FD/bitnet_b1_58-large.bin" tests/ref/tokenizer-bitnet_b1_58-large.txt "$FD/TriLM_560M.bin" tests/ref/tokenizer-TriLM_560M.txt "$FD/TriLM_830M.bin" tests/ref/tokenizer-TriLM_830M.txt "$FD/Falcon-E-1B-Instruct.bin" tests/ref/tokenizer-Falcon-E-1B-Instruct.txt "$FD/TinyLlama-1.1B-Chat.bin" tests/ref/tokenizer-TinyLlama-1.1B-Chat.txt "$FD/Falcon-E-3B-Instruct.bin" tests/ref/tokenizer-Falcon-E-3B-Instruct.txt; fi
+    if [ $# -ge 2 ]; then set -- "$1" "$2"; else set -- "$FD/bitnet_b1_58-large.bin" tests/ref/tokenizer-bitnet_b1_58-large.txt "$FD/TriLM_560M.bin" tests/ref/tokenizer-TriLM_560M.txt "$FD/TriLM_830M.bin" tests/ref/tokenizer-TriLM_830M.txt "$FD/Falcon-E-1B-Instruct.bin" tests/ref/tokenizer-Falcon-E-1B-Instruct.txt "$FD/TinyLlama-1.1B-Chat.bin" tests/ref/tokenizer-TinyLlama-1.1B-Chat.txt "$FD/Falcon-E-3B-Instruct.bin" tests/ref/tokenizer-Falcon-E-3B-Instruct.txt "$FD/Qwen2.5-Coder-0.5B-Instruct.bin" tests/ref/tokenizer-Qwen2.5-Coder.txt; fi
     while [ $# -ge 2 ]; do
         if [ -f "$1" ] && [ "$(wc -c <"$1")" -gt $((MODEL_MAX)) ]; then
             echo "SKIP: $1 larger than MODEL_MAX $MODEL_MAX on this platform"
         elif [ -f "$1" ]; then
             n=$(basename "$1" .bin)
             pr=$PROMPTS
-            case "$n" in Falcon*) pr=$FPROMPTS ;; esac
+            case "$n" in Falcon*) pr=$FPROMPTS ;; Qwen*) pr=$QPROMPTS ;; esac
             if tok_run $K "$1" "$2" "$n" "$pr"; then echo "PASS tokenizer $n"; else fail "tokenizer $n"; fi
         else
             echo "SKIP: $1 not found"
@@ -221,6 +227,7 @@ build_all "$BD/llm|-DLLM_JOB" "$BD/llm-1c|-DLLM_JOB -DSINGLE_CORE" "$BD/llm-nowa
     "$BD/llm-smpmut|-DLLM_JOB -DSMP_MUTATE" "$BD/llm-tokmut|-DLLM_JOB -DTOK_MUTATE" \
     "$BD/llm-mut1|-DLLM_JOB -DENGINE_MUTATE=1" "$BD/llm-mut2|-DLLM_JOB -DENGINE_MUTATE=2" \
     "$BD/llm-mut3|-DLLM_JOB -DENGINE_MUTATE=3" "$BD/llm-mut4|-DLLM_JOB -DENGINE_MUTATE=4" \
+    "$BD/llm-mut5|-DLLM_JOB -DENGINE_MUTATE=5" "$BD/llm-mut6|-DLLM_JOB -DENGINE_MUTATE=6" \
     "$BD/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "$BD/chat-t-nopen|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOPEN" \
     "$BD/chat-t-notmpl|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOTMPL" "$BD/chat-full|-DCHAT_TRACE" \
     "$BD/chat-t-capnostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_CAPNOSTOP" \
@@ -326,6 +333,8 @@ g_mut() { # m
     m=$1; mv=base
     [ "$m" = 3 ] && mv=int4
     [ "$m" = 4 ] && mv=llama
+    [ "$m" = 5 ] && mv=qwen2
+    [ "$m" = 6 ] && mv=qwen3
     "$PY" tools/llm_test.py expect "$T/exp-mut$m.json" "$T/tiny-$mv.bin" --tokens $TOK --n $NG
     run_job $BD/llm-mut$m/kernel8.$KEXT "$T/seq.job" "$T/out-mut$m.txt" 20 "$T/tiny-$mv.bin@$MODEL_BASE"
     if "$PY" tools/llm_test.py check "$T/exp-mut$m.json" "$T/out-mut$m.txt" >/dev/null; then
@@ -494,7 +503,7 @@ g_nomodel() {
         fail "chat without a model"
     fi
 }
-GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd engine-llama engine-llamaodd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 mut4 chat-base chat-llama chat-nosubln chat-smallctx chat-odd chat-instruct chat-llamainst chat-system chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
+GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd engine-llama engine-llamaodd engine-qwen2 engine-qwen3 switch smpmut clamp tok-base tok-nosubln tok-falcon tok-qwen mut1 mut2 mut3 mut4 mut5 mut6 chat-base chat-llama chat-nosubln chat-smallctx chat-odd chat-instruct chat-llamainst chat-system chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
 pids=""
 for g in $GROUPS_ORDER; do
     case $g in
@@ -505,6 +514,7 @@ for g in $GROUPS_ORDER; do
         tok-base) f="g_tok base $PROMPTS" ;;
         tok-nosubln) f="g_tok nosubln $PROMPTS" ;;
         tok-falcon) f="g_tok falcon $FPROMPTS" ;;
+        tok-qwen) f="g_tok qwen2 $QPROMPTS" ;;
         mut*) f="g_mut ${g#mut}" ;;
         chat-base) f="g_chat_tiny base" ;;
         chat-nosubln) f="g_chat_tiny nosubln" ;;

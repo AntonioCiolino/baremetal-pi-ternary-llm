@@ -9,10 +9,10 @@ MAGIC = b"TERNLLM\0"
 VERSION = 2
 HDR_SIZE = 256
 ENT = 64
-FLAG_TIED, FLAG_SUBLN, FLAG_GATED = 1, 2, 4
+FLAG_TIED, FLAG_SUBLN, FLAG_GATED, FLAG_QKVBIAS, FLAG_QKNORM, FLAG_QACT = 1, 2, 4, 8, 16, 32
 TT_TERN2, TT_INT8, TT_F32, TT_F16, TT_INT4 = 0, 1, 2, 3, 4
 (R_EMBD, R_OUTPUT, R_FNORM, R_ANORM, R_Q, R_K, R_V, R_O, R_FFNNORM, R_GATE, R_UP, R_DOWN,
- R_ASUBNORM, R_FSUBNORM) = range(14)
+ R_ASUBNORM, R_FSUBNORM, R_QBIAS, R_KBIAS, R_VBIAS, R_QNORM, R_KNORM) = range(19)
 GLOBAL = 0xFFFF
 
 
@@ -127,7 +127,9 @@ class Writer:
         self.add(layer, role, TT_TERN2, w.shape[0], w.shape[1], data, scale=float(scale),
                  stride=stride)
 
-    def build(self):
+    def build(self, pad_2mb=False):
+        """File bytes. pad_2mb zero-fills the file to a multiple of 2 MiB (the header's total
+        size stays the unpadded size), so a second model can follow at the next 2 MiB boundary."""
         c = self.cfg
         n = len(self.tensors)
         pos = align64(HDR_SIZE + n * ENT)
@@ -165,7 +167,13 @@ class Writer:
         if self.chat:
             struct.pack_into("<IiQQ", hdr, 144, self.chat.get("kind", 1), self.chat["stop"], tmpl_off,
                              len(tmpl))
-        out = bytearray(total)
+        if c.get("stop_min1"):
+            struct.pack_into("<I", hdr, 168, c["stop_min1"])
+        if c.get("name"):
+            nm = c["name"] if isinstance(c["name"], bytes) else c["name"].encode()
+            assert len(nm) < 32
+            hdr[192:192 + len(nm)] = nm
+        out = bytearray(total if not pad_2mb else (total + (1 << 21) - 1) // (1 << 21) * (1 << 21))
         out[:HDR_SIZE] = hdr
         out[HDR_SIZE:HDR_SIZE + n * ENT] = b"".join(entries)
         for off, b in body:
@@ -207,10 +215,10 @@ def tok_blob(tokens, scores, types, merges, kind=None, added=()):
       character of byte NN or 0xFFFFFFFF.
     added ids: tokens matched literally in the raw text before tokenising (HF added tokens),
       longest first. kind: 0 SentencePiece, 1 byte-level BPE (default: BPE when merges), 2 byte-level BPE, Falcon
-      pre-tokenizer (same blob layout as 1)."""
+      pre-tokenizer, 3 byte-level BPE, Qwen pre-tokenizer (same blob layout as 1)."""
     if kind is None:
         kind = 1 if len(merges) else 0
-    bpe = kind in (1, 2)  # kind 2 (Falcon) differs only in the runtime pre-tokenizer
+    bpe = kind in (1, 2, 3)  # kinds 2 (Falcon) and 3 (Qwen) differ only in the runtime pre-tokenizer
     def pool(items):
         offs, buf = [0], bytearray()
         for s in items:
@@ -280,7 +288,8 @@ def read_model(buf):
     helpers). Raises AssertionError on a malformed file (mirrors model_check)."""
     assert buf[:8] == MAGIC
     ver, hs, total = struct.unpack_from("<IIQ", buf, 8)
-    assert ver == VERSION and hs == HDR_SIZE and total == len(buf) and total % 64 == 0
+    assert ver == VERSION and hs == HDR_SIZE and total <= len(buf) and total % 64 == 0
+    assert total == len(buf) or len(buf) % (1 << 21) == 0  # only the 2 MiB padding may follow
     names = ["n_layers", "hidden", "ffn", "n_heads", "n_kv_heads", "head_dim", "vocab", "ctx_len"]
     cfg = dict(zip(names, struct.unpack_from("<8I", buf, 24)))
     cfg["rope_theta"], cfg["norm_eps"] = struct.unpack_from("<ff", buf, 56)
@@ -299,6 +308,8 @@ def read_model(buf):
         ts[(id_ >> 8, id_ & 255)] = dict(type=ty, rows=rows, cols=cols, off=off, size=size,
                                          scale=scale, stride=stride, roff=roff, group=group)
     cfg["chat_kind"], cfg["stop"], tmpl, tmplsz = struct.unpack_from("<IiQQ", buf, 144)
+    cfg["stop_min1"] = struct.unpack_from("<I", buf, 168)[0]
+    cfg["name"] = bytes(buf[192:224]).split(b"\0")[0].decode()
     cfg["tmpl"] = None
     if cfg["chat_kind"]:
         assert tmpl + tmplsz <= total and tmplsz >= 3

@@ -1,0 +1,32 @@
+{
+ "id": "FEAT-002",
+ "type": "perf",
+ "description": "4-bit (INT4 group 64) weights for every conventional layer with quantised activations (FLAG_QACT), Cortex-A76 sdot kernels for INT4 and for the ternary kernels, and batched prefill (PF_B=8). Depends on FEAT-001 (qwen packer/tiny models). See plan.md Decisions 2, 3, 4. i8mm is NOT used (A76 lacks it).",
+ "status": "pending",
+ "steps": [
+  "Read plan.md Decisions 2-4 and context.json first.",
+  "New src/dotprod.S: `quantize_act_g64(x0 float*, x1 int8 out, x2 n, x3 float scales out)` (per 64 group, absmax/127, round-half-even; same rule as the reference), `i4_dot_g64` per-row kernel (ld2 deinterleave of activations, nibble sign-extend with shl#4/sshr#4 and sshr#4, two sdot per 16 weight bytes, per-group float accumulate in the fixed order), and `*_mm` variants taking nb<=8 activation vectors (weights loaded once). Jobs for smp.S (`i4mv_job`, `i4mm_job`) splitting rows via smp_range; bit-identical to -DSINGLE_CORE.",
+  "src/ternary.S + src/matvec.S: rewrite ternary_dot_i8, ternary_dot_packed2 and the ternary_matvec inner loops with `tbl` (table {0,1,0,-1}) + `sdot`, same signatures and clobber rules (document v8-v15 untouched), same tail handling and no over-read (guard-page tests exist in main.S). Add `ternary_matvec_mm` for prefill.",
+  "src/engine.S: `bitlin` dispatches TT_INT4 when FLAG_QACT (act quantised once per sublayer by prep_act, shared by q/k/v and gate/up); the head uses the INT4 sdot path when FLAG_QACT and the head is INT4; Falcon (act_bits 8, float int4 head) and TinyLlama (INT8 float) paths unchanged. engine_init accepts INT4 layers only with FLAG_QACT.",
+  "Batched prefill: `engine_prefill(x0 tokens*, x1 n, x2 pos0)` -> logits of last token; scratch buffers sized PF_B x (hidden/ffn/q/k/v dims) carved in engine_init; per layer: norms and activation quantisation per token, batched matvecs through the *_mm kernels, then per-token RoPE/KV store/attention (causal over pos0+i using the existing attn_job). Use it in chat.S for turn text (replace the per-token engine_forward loop, keep generation per token); keep engine_forward as the reference path.",
+  "tools/ref_engine.py: implement the group-64 activation quantiser, integer INT4 dot and the fixed float accumulation order; tools/gen_tiny_model.py: tiny INT4-layer variants (tiny-qwen2-i4, tiny-llama-i4 with hidden/ffn multiples of 64, plus a non-multiple-of-64 rejection case); tools/llm_test.py compares logits.",
+  "Self-tests: src/llmtests.S cases for quantize_act_g64 and i4 dot/mm kernels vs scalar references (random, extremes -128/127 and nibbles -7/7, nblocks tails, guard-page over-read), mm == nb x single; src/main.S existing 121 ternary cases must pass on the sdot kernels unchanged. Mutation builds: -DDOT_MUTATE=1 (sdot -> udot semantics / dropped high nibble), =2 (prefill off-by-one position) must fail. Test `prefill == sequential engine_forward` logits byte-for-byte on 1, 7, 8, 9, 17 tokens on a tiny model, 4 cores and -DSINGLE_CORE.",
+  "src/bench.S: add rows `i4 sdot` and `ternary sdot` (MB/s on 1 core and 4 cores, in-cache and streaming) next to the existing ones, labelled as for-your-board; chat.S `/time` already prints prefill and reply tok/s: print prefill tok/s from engine_prefill. Report only emulator-relative kernel comparisons in docs (QEMU says nothing about the Pi).",
+  "Run all suites; commit locally."
+ ],
+ "acceptance_criteria": [
+  "`make test` still passes all 121 ternary kernel cases on the sdot rewrite and adds i4/quantiser cases; `-DDOT_MUTATE` builds fail.",
+  "Tiny INT4-layer qwen/llama models match ref_engine.py exactly (logits and greedy tokens), 4 cores == single core.",
+  "prefill == sequential logits equality test passes for the listed lengths.",
+  "Existing Falcon-tiny and TinyLlama-tiny groups unchanged and passing; `make test-faults` and `make test-model` pass.",
+  "/bench prints the new rows under QEMU; docs state they are emulator-relative."
+ ],
+ "verification": [
+  "cd /Users/antoniociolino/baremetal-pi-ternary-llm/pi5 && export PATH=\"$(brew --prefix llvm)/bin:$PATH\" && make test",
+  "cd /Users/antoniociolino/baremetal-pi-ternary-llm/pi5 && export PATH=\"$(brew --prefix llvm)/bin:$PATH\" && make test-faults",
+  "cd /Users/antoniociolino/baremetal-pi-ternary-llm/pi5 && export PATH=\"$(brew --prefix llvm)/bin:$PATH\" && make test-model",
+  "cd /Users/antoniociolino/baremetal-pi-ternary-llm/pi5 && export PATH=\"$(brew --prefix llvm)/bin:$PATH\" && make test-llm"
+ ],
+ "blocked_reason": null,
+ "findings": ""
+}

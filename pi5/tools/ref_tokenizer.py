@@ -17,6 +17,8 @@ import regex
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modelfile as mf
 GPT2_PAT = regex.compile(r"""'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+""")
+QWEN_PAT = regex.compile(
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+")
 FALCON_PAT = regex.compile(
     r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
     r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
@@ -113,8 +115,9 @@ class BlobTok:
         return [s[1] for s in syms]
     def bpe_seg(self, data):
         ids = []
-        pieces = falcon_pieces(data.decode()) if self.kind == 2 else \
-            [m.group() for m in GPT2_PAT.finditer(data.decode())]
+        pieces = (falcon_pieces(data.decode()) if self.kind == 2 else
+                  [m.group() for m in QWEN_PAT.finditer(data.decode())] if self.kind == 3 else
+                  [m.group() for m in GPT2_PAT.finditer(data.decode())])
         for piece in pieces:
             syms = [self.byte_id(b) for b in piece.encode()]
             while len(syms) > 1:

@@ -72,7 +72,31 @@ put("chatbadoff.bin", with_tmpl(tmpl, off=total + 4096))
 put("chattwo.bin", with_tmpl(b"a\0b\0"))                # only two NULs
 put("chatstop.bin", with_tmpl(tmpl, stop=300))           # stop id == vocab (300)
 put("chatstopbad.bin", with_tmpl(tmpl, stop=-2))
+put("chatkind3.bin", with_tmpl(tmpl, kind=3))
 put("chatkind2.bin", with_tmpl(tmpl, kind=2))
+PY
+# Qwen packer (tools/pack_model.py --arch qwen2|qwen3) on synthetic HF checkpoints: int8 layers,
+# 4-bit layers with the FIM header (kind 2) and the slot name, padded to 2 MiB.
+for q in qwen2 qwen3; do
+    "$PY" tools/gen_tiny_hf_qwen.py "$T/hf-$q" $q || fail "gen_tiny_hf_qwen $q"
+done
+"$PY" tools/pack_model.py "$T/hf-qwen2" "$T/pk-qwen2.bin" --arch qwen2 --instruct chatml >/dev/null || fail "pack qwen2"
+"$PY" tools/pack_model.py "$T/hf-qwen3" "$T/pk-qwen3.bin" --arch qwen3 >/dev/null || fail "pack qwen3"
+"$PY" tools/pack_model.py "$T/hf-qwen2" "$T/pk-qwen2-fim.bin" --arch qwen2 --layers int4g64 --fim --name coder --pad-2mb >/dev/null || fail "pack qwen2 fim"
+"$PY" - "$T" <<'PY' || fail "packed qwen header fields"
+import os, sys
+sys.path.insert(0, "tools")
+import modelfile as mf
+d = sys.argv[1]
+c, _ = mf.read_model(open(d + "/pk-qwen2-fim.bin", "rb").read())
+assert c["name"] == "coder" and c["stop_min1"] == 281 and c["chat_kind"] == 2 and c["stop"] == 280, c
+assert c["flags"] == mf.FLAG_GATED | mf.FLAG_QKVBIAS | mf.FLAG_QACT and c["tok_kind"] == 3 and c["ctx_len"] == 256
+assert os.path.getsize(d + "/pk-qwen2-fim.bin") % (1 << 21) == 0
+c, t = mf.read_model(open(d + "/pk-qwen2.bin", "rb").read())
+assert c["chat_kind"] == 1 and c["name"] == "" and c["tmpl"][0] == b"<|im_start|>user\n" and c["sys"][2].startswith(b"You are Qwen")
+assert t[(0, mf.R_QBIAS)]["cols"] == 64 and t[(1, mf.R_VBIAS)]["cols"] == 32
+c, t = mf.read_model(open(d + "/pk-qwen3.bin", "rb").read())
+assert t[(0, mf.R_QNORM)]["cols"] == 16 and c["head_dim"] * c["n_heads"] == 96
 PY
 run_qemu() { # kernel [extra qemu args...] -> prints the MODEL line
     k=$1; shift
@@ -119,14 +143,23 @@ for v in base gqa untied nosubln; do
 done
 for f in badmagic badsize badsize3 badversion badhdrsize badtableoff badtensoroff \
          badtensoralign badtensortype zeroheads zerolayers badkv oddhead zerotensors \
-         int4group0 int4group24 chatbadoff chattwo chatstop chatstopbad chatkind2; do
+         int4group0 int4group24 chatbadoff chattwo chatstop chatstopbad chatkind3; do
     expect_invalid "file_$f" "$(run_qemu $K $(loader $f.bin))"
 done
-for f in int4ok chatok chatstopneg; do
+for f in int4ok chatok chatstopneg chatkind2; do
     out=$(run_qemu $K $(loader $f.bin))
     expect "file_$f" "$(size_of $f.bin)" "$out"
     expect "cfg_$f" "$CFG FL=7 AB=8 ACT=0 TOK=0 NT=24 BOS=1 EOS=2" "$out"
     expect "unload_$f" "MODEL unload ok" "$out"
+done
+# Packed Qwen files: the header must validate, with the right shape and flags.
+for spec in "pk-qwen2 FL=12 NT=27 V=300 NKV=2 NH=4" "pk-qwen3 FL=21 NT=24 V=300 NKV=2 NH=6" "pk-qwen2-fim FL=44 NT=27 V=300 NKV=2 NH=4"; do
+    set -- $spec
+    out=$(run_qemu $K $(loader $1.bin))
+    expect_prefix "qwen_$1_ok" "MODEL ok size=" "$out"
+    expect_prefix "qwen_$1_dims" "L=2 H=64 F=128 NH=${6#NH=} NKV=2 HD=16 V=300 CTX=256" "$out"
+    expect_prefix "qwen_$1_flags" "$2 AB=0 ACT=0 TOK=3 $3 BOS=-1 EOS=282" "$out"
+    expect "qwen_$1_unload" "MODEL unload ok" "$out"
 done
 FALCON=${FALCON:-/Volumes/FastDisk/ai/bitnet-baremetal/Falcon-E-1B-Instruct.bin}
 if [ -f "$FALCON" ]; then

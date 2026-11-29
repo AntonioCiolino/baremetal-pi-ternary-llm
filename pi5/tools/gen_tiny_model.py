@@ -23,6 +23,11 @@ bos 1. llamaodd: the odd dimensions (hidden 80, ffn 176, 3 heads of 48, 1 kv hea
 but not % 64) with INT8 layers. llamainst: llama as a zephyr-style instruct model (H_CHAT 1,
 stop id = eos 2, template '<|user|>\\n' / '</s>\\n<|assistant|>\\n' / '\\n', system turn
 '<|system|>\\n' / '</s>\\n').
+qwen2: Qwen2-like: 2 layers, hidden 64, ffn 128, GQA 4/2, head_dim 16, vocab 300, ctx 128, untied, no
+sub-LN, gated, float activations, INT8 layer tensors, q/k/v biases (FLAG_QKVBIAS), tokenizer kind 3
+(Qwen pre-tokeniser, added tokens <|im_start|> <|im_end|> <|fim_prefix|>), no bos, eos 2.
+qwen3: Qwen3-like: 6 heads of head_dim 16 (q dim 96 != hidden 64), 2 kv heads, tied, per-head q/k RMSNorm
+(FLAG_QKNORM), no biases, otherwise as qwen2.
 bigctx: base with ctx 16384 (engine ctx clamp test: loaded just below RAM_END the int8 KV cache
 for 16384 tokens does not fit in the heap)."""
 import argparse, os, sys
@@ -31,7 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modelfile as mf
 
 VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf", "smallctx", "bigctx", "int4", "int4odd", "falcon", "instruct", "instructsmall",
-            "llama", "llamaodd", "llamainst")
+            "llama", "llamaodd", "llamainst", "qwen2", "qwen3")
 
 
 SP_PIECES = ["\u2581", "\u2581t", "\u2581th", "\u2581the", "th", "the", "he", "\u2581a", "a", "t", "h",
@@ -65,14 +70,17 @@ def tiny_vocab(V, kind):
         return mf.tok_blob(toks, sc, ty, [], kind=0, added=[0, 1, 2])
     cm = mf.gpt2_byte_chars()
     toks = [cm[b].encode() for b in range(256)]
-    merges = [m.encode() for m in (FALCON_MERGES if kind == 2 else BPE_MERGES)]
+    merges = [m.encode() for m in (FALCON_MERGES if kind in (2, 3) else BPE_MERGES)]
     for m in merges:
         toks.append(m.replace(b" ", b""))
     ty = [mf.TOK_NORMAL] * len(toks)
     while len(toks) < V - 3:
         toks.append(b"zz%d" % len(toks))
         ty.append(mf.TOK_NORMAL)
-    if kind == 2:
+    if kind == 3:
+        toks += [b"<|im_start|>", b"<|im_end|>", b"<|fim_prefix|>"]
+        ty += [mf.TOK_CONTROL, mf.TOK_CONTROL, mf.TOK_USER]   # as Qwen: fim tokens are not special
+    elif kind == 2:
         toks += [b"<|im_start|>", b"<|im_end|>", b"<|end|>"]
         ty += [mf.TOK_CONTROL] * 3
     else:
@@ -82,15 +90,18 @@ def tiny_vocab(V, kind):
 def make(variant="base", seed=1):
     rng = np.random.default_rng(seed)
     conv = variant in ("llama", "llamaodd", "llamainst")
+    qw = variant in ("qwen2", "qwen3")
     if variant in ("odd", "oddf", "llamaodd"):
         L, H, F, NH, NKV, HD, V, CTX = 3, 80, 176, 3, 1, 48, 300, 64
+    elif variant == "qwen3":     # q dim 96 != hidden 64
+        L, H, F, NH, NKV, HD, V, CTX = 2, 64, 128, 6, 2, 16, 300, 128
     elif variant == "int4":      # untied GQA, INT4 embedding and head, group 16 (4 groups)
         L, H, F, NH, NKV, HD, V, CTX = 2, 64, 128, 4, 2, 16, 300, 128
     elif variant == "int4odd":   # tied INT4 embedding/head, hidden 96 group 32 (3 groups), HD 24
         L, H, F, NH, NKV, HD, V, CTX = 2, 96, 144, 4, 2, 24, 300, 128
     else:
         L, H, F, NH, HD, V, CTX = 2, 64, 128, 4, 16, 300, 128
-        NKV = 2 if variant in ("gqa", "falcon", "instruct", "instructsmall", "llama", "llamainst") else 4
+        NKV = 2 if variant in ("gqa", "falcon", "instruct", "instructsmall", "llama", "llamainst", "qwen2") else 4
         if variant == "smallctx":
             CTX = 24
         if variant == "instructsmall":
@@ -98,16 +109,20 @@ def make(variant="base", seed=1):
         if variant == "bigctx":
             CTX = 16384
     flags = 0 if variant == "oddf" else mf.FLAG_GATED
-    if variant not in ("untied", "odd", "int4", "instruct", "instructsmall") and not conv:
+    if variant == "qwen2":
+        flags |= mf.FLAG_QKVBIAS
+    if variant == "qwen3":
+        flags |= mf.FLAG_QKNORM
+    if variant not in ("untied", "odd", "int4", "instruct", "instructsmall", "qwen2") and not conv:
         flags |= mf.FLAG_TIED
     inst = variant in ("instruct", "instructsmall")
-    if variant not in ("nosubln", "oddf", "int4", "int4odd", "falcon") and not inst and not conv:
+    if variant not in ("nosubln", "oddf", "int4", "int4odd", "falcon") and not inst and not conv and not qw:
         flags |= mf.FLAG_SUBLN
-    fp = variant in ("nosubln", "oddf", "falcon") or inst or conv
+    fp = variant in ("nosubln", "oddf", "falcon") or inst or conv or qw
     cfg = dict(n_layers=L, hidden=H, ffn=F, n_heads=NH, n_kv_heads=NKV, head_dim=HD, vocab=V,
                ctx_len=CTX, rope_theta=10000.0, norm_eps=1e-5, flags=flags,
                act_bits=0 if fp else 8, act_kind=0,
-               tok_kind=2 if variant == "falcon" or inst else 0 if conv else 1 if fp else 0,
+               tok_kind=3 if qw else 2 if variant == "falcon" or inst else 0 if conv else 1 if fp else 0,
                bos=-1 if fp and not conv else 1, eos=2, unk=0)
     w = mf.Writer(cfg)
     if inst:
@@ -132,7 +147,7 @@ def make(variant="base", seed=1):
         return (rng.integers(-7, 8, size=(r, c)).astype(np.int8),
                 (0.01 + 0.01 * rng.random((r, (c + g - 1) // g))).astype(np.float32))
     def mat(l, role, r, c):
-        if conv:
+        if conv or qw:
             q = rng.integers(-127, 128, size=(r, c)).astype(np.int8)
             w.add_int8(l, role, q, (0.001 + 0.002 * rng.random(r)).astype(np.float32))
         else:
@@ -157,6 +172,13 @@ def make(variant="base", seed=1):
         mat(l, mf.R_Q, qd, H)
         mat(l, mf.R_K, kvd, H)
         mat(l, mf.R_V, kvd, H)
+        if flags & mf.FLAG_QKVBIAS:
+            w.add_f32(l, mf.R_QBIAS, 0.5 * rng.standard_normal(qd))
+            w.add_f32(l, mf.R_KBIAS, 0.5 * rng.standard_normal(kvd))
+            w.add_f32(l, mf.R_VBIAS, 0.5 * rng.standard_normal(kvd))
+        if flags & mf.FLAG_QKNORM:
+            w.add_f32(l, mf.R_QNORM, norm(HD))
+            w.add_f32(l, mf.R_KNORM, norm(HD))
         if flags & mf.FLAG_SUBLN:
             w.add_f32(l, mf.R_ASUBNORM, norm(qd))
         mat(l, mf.R_O, H, qd)

@@ -1,0 +1,29 @@
+{
+ "id": "FEAT-005",
+ "type": "chore",
+ "description": "Packing runs, bench hooks, real-model done check under QEMU, docs, steering, push. Depends on FEAT-001..004. Disk: FastDisk has ~20 GB free; download one checkpoint, pack, delete the checkpoint, repeat; tell the user in the final message.",
+ "status": "pending",
+ "steps": [
+  "Read plan.md (provenance paragraph, Decision 10) and context.json first.",
+  "Pack with tools/pack_model.py into /Volumes/FastDisk/ai/bitnet-baremetal/ (host python from the FastDisk venv, HF downloads to /Volumes/FastDisk/ai/bitnet-baremetal/hf): 1) Qwen2.5-Coder-7B base `--arch qwen2 --layers int4g64 --fim --name coder` FIRST; 2) Qwen3-4B-Instruct-2507 `--arch qwen3 --name chat`; 3) Qwen2.5-Coder-1.5B and Qwen3-1.7B (small pair, ~3 GB); 4) Qwen2.5-Coder-0.5B; 5) Falcon-Coder-3B from models--anthonylee991--falcon-coder-3b using the BF16-ternary conversion in ~/bitnet/docs/trees-and-models.md section 'Converting a BF16 ternary training checkpoint', verified with tools/ternary_probe.py; record origin/licence/release date from each model card. BEFORE packing Qwen2.5-Coder-3B call send_message severity warning (Qwen Research licence, non-commercial) and wait for the answer; skip it if the answer is no.",
+  "Host quality probe (tools/qwen_probe.py): for the 7B, compare bf16 HF vs the packed 4-bit dequantised weights on ~20 code prompts (top-1 agreement, logit KL) and report; this is the evidence for 'costs a little accuracy, not context length'.",
+  "Done check under QEMU (not interactive): kernel built PLATFORM=virt; chain file 7B coder + 4B chat loaded together (use tests/run-llmtests.sh --real style: add --multi-real); `/model` list and switch; greedy tokens of both equal tools/ref_engine.py on the same packed weights for 6 prompts each (7B run is slow in TCG: use few tokens, run once, in background with a log); Qwen tokenizer prompt set vs HF ids via --tok; one FIM completion end to end through tools/pi5_client.py. Also pack small pair and check it loads together. Add the real-model groups to the --slow tier (SKIP if files absent); run `make test-llm-real` once.",
+  "Docs: pi5/README.md (new card layouts: 7B coder + 4B chat; Falcon-Coder-3B + a chat model; small pair 1.5B + 1.7B), docs/model-format.md (new flags/roles/kind 3/chat kind 2/header 168 and 192/pad), docs/commands.md (/model, /fim, /end, /fimmax, client), docs/model-notes.md (Qwen sections, provenance table, 4-bit accuracy note), docs/testing-notes.md, docs/results.md (emulator-relative kernel comparisons, clearly labelled), docs/size-report.md (window split, KV per token, MODEL_MAX/RAM_MB), docs/hardware-bringup-pi5.md (card layout with initramfs a,b line, the board commands: `/bench` before and after, `/model chat`, `/model coder`, `/fim` client run, expected unverified items: 6.6 GB firmware load, sdot on silicon, UART paste pacing).",
+  "Update /Users/antoniociolino/baremetal-pi-ternary-llm/.kiro/steering/project-context.md (Pi 5 section: new features, counts, window, models, what is unverified). Do not edit zero2w/ (check `git status` shows no zero2w paths).",
+  "Run all four fast suites, then `git pull --rebase origin main` and `git push origin main` (the only push in the task); the final message lists the commands for the user's board and the per-model provenance, and states 4-bit costs a little accuracy, not context length."
+ ],
+ "acceptance_criteria": [
+  "Packed files exist for 7B coder, 4B chat, small pair, 0.5B and Falcon-Coder-3B (3B Qwen only if the user agreed) and validate under QEMU model_check.",
+  "QEMU: 7B coder + 4B chat resident together, /model switches, both match ref_engine on the packed weights, Qwen tokenizer matches HF, FIM completion works end to end.",
+  "make test, test-faults, test-model, test-llm all pass; test-llm-real run once; zero2w/ untouched; docs and steering updated; everything pushed."
+ ],
+ "verification": [
+  "cd /Users/antoniociolino/baremetal-pi-ternary-llm/pi5 && export PATH=\"$(brew --prefix llvm)/bin:$PATH\" && make test",
+  "cd /Users/antoniociolino/baremetal-pi-ternary-llm/pi5 && export PATH=\"$(brew --prefix llvm)/bin:$PATH\" && make test-faults",
+  "cd /Users/antoniociolino/baremetal-pi-ternary-llm/pi5 && export PATH=\"$(brew --prefix llvm)/bin:$PATH\" && make test-model",
+  "cd /Users/antoniociolino/baremetal-pi-ternary-llm/pi5 && export PATH=\"$(brew --prefix llvm)/bin:$PATH\" && make test-llm",
+  "cd /Users/antoniociolino/baremetal-pi-ternary-llm && git status --short zero2w | wc -l   # must print 0"
+ ],
+ "blocked_reason": null,
+ "findings": ""
+}

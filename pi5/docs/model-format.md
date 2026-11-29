@@ -26,10 +26,10 @@ multiple of 64 bytes. The total file size is a multiple of 64.
 | 52 | u32 | ctx_len |
 | 56 | f32 | rope_theta |
 | 60 | f32 | norm_eps |
-| 64 | u32 | flags: bit0 tied embeddings (head = embedding), bit1 sub-LN norms present, bit2 gated MLP |
+| 64 | u32 | flags: bit0 tied embeddings (head = embedding), bit1 sub-LN norms present, bit2 gated MLP, bit3 q/k/v biases (`FLAG_QKVBIAS`, Qwen2), bit4 per-head q/k RMSNorm (`FLAG_QKNORM`, Qwen3), bit5 4-bit layers with int8 group-quantised activations (`FLAG_QACT`, engine support follows; the engine rejects such a file until then) |
 | 68 | u32 | act_bits: 8 = int8 per-token absmax activations before every ternary matmul, 0 = float activations |
 | 72 | u32 | activation kind: 0 = SiLU (gate*up when gated) |
-| 76 | u32 | tokenizer kind: 0 = SentencePiece (Llama), 1 = byte-level BPE (GPT-2 pre-tokeniser), 2 = byte-level BPE with the Falcon pre-tokeniser |
+| 76 | u32 | tokenizer kind: 0 = SentencePiece (Llama), 1 = byte-level BPE (GPT-2 pre-tokeniser), 2 = byte-level BPE with the Falcon pre-tokeniser, 3 = byte-level BPE with the Qwen2 pre-tokeniser (Qwen2.5, Qwen3) |
 | 80 | u32 | n_tensors |
 | 84 | i32 | bos id (-1 = none, do not prepend) |
 | 88 | i32 | eos id |
@@ -40,11 +40,16 @@ multiple of 64 bytes. The total file size is a multiple of 64.
 | 120 | u64 | tokenizer blob size |
 | 128 | u64 | RoPE table offset (0 = none, engine computes it) |
 | 136 | u64 | RoPE table size |
-| 144 | u32 | `H_CHAT`: 0 = continuation model (default, old files), 1 = instruct model with a chat template |
+| 144 | u32 | `H_CHAT`: 0 = continuation model (default, old files), 1 = instruct model with a chat template, 2 = FIM-capable base model (template strings: the `<|fim_prefix|>`, `<|fim_suffix|>`, `<|fim_middle|>` tokens; `model_check` accepts it, the prompt loop support is a later step) |
 | 148 | i32 | `H_STOP`: stop id that ends an instruct reply (`<|im_end|>`; -1 = none) |
 | 152 | u64 | `H_TMPL`: offset of the chat template block (0 when `H_CHAT` is 0) |
 | 160 | u64 | `H_TMPLSZ`: size of the template block |
-| 168..255 | | reserved, zero |
+| 168 | u32 | `H_STOPMIN1`: id + 1 of the first stop-class special id (Qwen: `<|endoftext|>` + 1; ids at or above it end a FIM completion); 0 = none |
+| 172..191 | | reserved, zero |
+| 192 | 32 bytes | `H_NAME`: NUL-terminated slot name (`chat`, `coder`); empty = none |
+| 224..255 | | reserved, zero |
+
+Roles 14..18 (`R_QBIAS`, `R_KBIAS`, `R_VBIAS`: F32 vectors of the q / kv dimension; `R_QNORM`, `R_KNORM`: F32 vectors of head_dim) follow the roles 0..13 of model.inc; the engine's per-layer pointer table holds 32 roles. Qwen3 can have `n_heads * head_dim != hidden`. Files may be zero-padded to a multiple of 2 MiB after `total size` (`pack_model.py --pad-2mb`).
 
 Fields 144..167 were reserved zero in the first v2 files, so an old file reads as a continuation model and stays valid (the version stays 2).
 ## Chat template block

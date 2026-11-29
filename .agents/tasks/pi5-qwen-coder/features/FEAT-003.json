@@ -1,0 +1,32 @@
+{
+ "id": "FEAT-003",
+ "type": "feat",
+ "description": "Multi-model loader: any number of models that fit the window, `/model` list and switch with per-model KV cache and conversation state, window raised to RAM_MB-1024. Depends on FEAT-001/002 only for realistic tests; tiny models suffice. See plan.md Decisions 1, 6, 7.",
+ "status": "pending",
+ "steps": [
+  "Read plan.md Decisions 1, 6, 7 and context.json first.",
+  "src/platform.inc: MODEL_MAX = (RAM_MB - 1024) MiB (no 6 GiB cap, floor at 256 MiB for tiny RAM_MB_SET values); update comments and docs/hardware-bringup-pi5.md numbers; `make print-consts` shows it; check linker/consts.S, mmu.S L2 tables, run-faulttests.sh and any test that hard-codes RAM_END-65536 job addresses.",
+  "src/model.S: `model_scan(x0 base, x1 limit)` -> count, fills `slot_tab` (MODEL_SLOTS=8 x {base,size,name ptr}); each file validated by model_check, next base = align_up(base+size, 2 MiB); stops at the first non-magic word; an invalid header ends the scan with the count so far and prints `MODEL invalid at slot N`. model_locate keeps working for the linked build. `model_load` takes the per-slot heap start instead of HEAP_BASE.",
+  "src/mmu.S: walk the same chain (header read with MMU off) so every model is mapped RO and `heap_start` is above the last one; bad chain falls back to the existing whole-window behaviour.",
+  "Per-slot state: define the slot save area (model_state S_STATE_SZ, engine_state E_SIZE, and every chat.S .bss conversation global: pos, chat_ctxlog, chat_hist(_n), chat_sys(_len), chat_samp, template pointers, chat_kind/stop, tokenizer work pointer) as one table in chat.S with (addr,len) ranges; `slot_switch(n)` saves the active ranges, copies the target's in. Each slot's arena (KV, scratch, TOK_WORK) is carved by engine_init from a bump pointer that persists across slots (engine_init gets the arena start in a new parameter; single-model behaviour unchanged). First-time slot init runs model_load + engine_init + chat_tmpl_setup.",
+  "chat.S/helper.S: `/model` lists `N name (active) ctx=P/N`; `/model N|NAME` switches and prints `model: NAME` + ctx line; unknown name prints usage; with one model `/model` behaves sensibly (lists one). `/clear`, `/system`, `/temp` act on the active slot. cli_help text updated. Context-full reset must only reset the active slot's arena.",
+  "tests: tools/chat_test.py + run-llmtests.sh group `multi`: two tiny models of different arch/dims (e.g. tiny-instruct + tiny-qwen2) in one file chain (QEMU loader places the second file at the aligned address), switch A->B->A and verify A's conversation (ctx= counter and a follow-up turn) is intact and B's is independent; three-model chain; invalid second header; mutation -DSLOT_MUTATE (switch skips restoring the sampler/ctx state or shares KV) must fail. tools/gen_tiny_model.py / packer `--pad-2mb`.",
+  "scripts/prep-sd-pi5.sh + boot/config-pi5.txt: accept several model files (`--model a.bin --model b.bin` or a list), pad each to 2 MiB, write `initramfs a.bin,b.bin 0x00800000`; `--dry-run` output checked by tests/platform.sh; keep the existing single-file form working.",
+  "Run all suites; commit locally."
+ ],
+ "acceptance_criteria": [
+  "QEMU run with two (and three) tiny models: `/model` lists them, switching preserves each conversation, both generate greedy tokens equal to the single-model reference runs.",
+  "Single-model behaviour and the existing 61 llm tests are unchanged; `make test-faults` and `make test-model` pass with the new window.",
+  "Mutation -DSLOT_MUTATE fails the multi group.",
+  "`scripts/prep-sd-pi5.sh --dry-run` with two models prints the one-line initramfs and tests/platform.sh passes."
+ ],
+ "verification": [
+  "cd /Users/antoniociolino/baremetal-pi-ternary-llm/pi5 && export PATH=\"$(brew --prefix llvm)/bin:$PATH\" && make test",
+  "cd /Users/antoniociolino/baremetal-pi-ternary-llm/pi5 && export PATH=\"$(brew --prefix llvm)/bin:$PATH\" && make test-faults",
+  "cd /Users/antoniociolino/baremetal-pi-ternary-llm/pi5 && export PATH=\"$(brew --prefix llvm)/bin:$PATH\" && make test-model",
+  "cd /Users/antoniociolino/baremetal-pi-ternary-llm/pi5 && export PATH=\"$(brew --prefix llvm)/bin:$PATH\" && make test-llm",
+  "cd /Users/antoniociolino/baremetal-pi-ternary-llm/pi5 && export PATH=\"$(brew --prefix llvm)/bin:$PATH\" && bash tests/platform.sh"
+ ],
+ "blocked_reason": null,
+ "findings": ""
+}

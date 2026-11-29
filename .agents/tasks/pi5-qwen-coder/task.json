@@ -1,0 +1,1 @@
+{"task_id":"pi5-qwen-coder","task_description":"pi5: Qwen2.5/Qwen3 architecture, Qwen tokenizer, 4-bit conventional layers, A76 sdot kernels (int4+ternary), batched prefill, multi-model loader with /model, paste/FIM + host client, packing runs, docs.","status":"pending","feature_order":["FEAT-001","FEAT-002","FEAT-003","FEAT-004","FEAT-005"],"blocked_reason":null}

@@ -7,6 +7,8 @@ Prints the last-position logits summary and the greedy continuation. Rules (docs
    -128, 127) (llama.cpp quantize_row_i8_s / FCVTAS); out = int32(Wq . xq) * (scale / s).
    act_bits 0: float activations, out = scale * (Wq . x).
  - sub-LN norms before o_proj and down_proj when flag bit1; gated MLP silu(gate)*up (bit2).
+ - flag bit3 (Qwen2): f32 biases added to the q/k/v projections; bit4 (Qwen3): per-head RMSNorm
+   of q and k (weight length head_dim, same eps) before RoPE.
  - RoPE NEOX split halves from the file's cos/sin table (or computed if absent).
  - INT8 layer tensors (act_bits 0, conventional models): out = row_scale * (w_int8 . x), float
    activations, no activation quantisation.
@@ -153,6 +155,14 @@ class Session:
             q = bitlinear(m, l, mf.R_Q, n).reshape(NH, HD)
             k = bitlinear(m, l, mf.R_K, n).reshape(NKV, HD)
             v = bitlinear(m, l, mf.R_V, n).reshape(NKV, HD)
+            if c["flags"] & mf.FLAG_QKVBIAS:   # Qwen2: float add after the projection
+                q = (q + m.f32(l, mf.R_QBIAS).reshape(NH, HD)).astype(np.float32)
+                k = (k + m.f32(l, mf.R_KBIAS).reshape(NKV, HD)).astype(np.float32)
+                v = (v + m.f32(l, mf.R_VBIAS).reshape(NKV, HD)).astype(np.float32)
+            if c["flags"] & mf.FLAG_QKNORM:    # Qwen3: per-head RMSNorm before RoPE
+                qw, kw = m.f32(l, mf.R_QNORM), m.f32(l, mf.R_KNORM)
+                q = np.stack([rms(h_, qw, eps) for h_ in q])
+                k = np.stack([rms(h_, kw, eps) for h_ in k])
             cs, sn = m.cos[pos], m.sin[pos]
             h2 = HD // 2
             def rope(a):

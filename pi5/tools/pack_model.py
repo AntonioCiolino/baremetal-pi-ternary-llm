@@ -38,6 +38,26 @@ Run from the FastDisk venv. Output goes to /Volumes/FastDisk/ai/bitnet-baremetal
                  llama.cpp converter and its gguf-py disagree). --instruct zephyr writes the chat
                  block: stop = eos id, template '<|user|>\\n' / '</s>\\n<|assistant|>\\n' / '\\n',
                  system turn '<|system|>\\n' / '</s>\\n' and the default prompt (--system).
+ --arch qwen2|qwen3  Qwen2 / Qwen2.5 (q/k/v biases, FLAG_QKVBIAS) or Qwen3 (per-head q/k RMSNorm,
+                 FLAG_QKNORM; head_dim * n_heads may differ from hidden) from an HF checkpoint (one
+                 model.safetensors or a model.safetensors.index.json shard set, read one tensor at a
+                 time). No --quant needed. Conventional model: act_bits 0, gated MLP, no sub-LN,
+                 tokenizer kind 3 (Qwen pre-tokeniser) built from tokenizer.json (added tokens
+                 included: <|fim_*|>, <|file_sep|>, <|repo_name|>; ids between the tokenizer and the
+                 embedding size get unused filler tokens), rope_theta and rms_norm_eps from
+                 config.json, tied or untied from config.json / lm_head.weight, bos -1, header
+                 stop-min id (H_STOPMIN1) = id of <|endoftext|> + 1.
+                 --layers int8|int4g64 (default int8): INT8 rows with per-row scale, or INT4 group
+                 64 (scale = max|g|/7, the Falcon embedding quantiser, TT_INT4 with T_GROUP; sets
+                 FLAG_QACT, which the engine runs after FEAT-002 only).
+                 --embed int4g64|int8 (default int4g64) for the embedding and head.
+                 --instruct chatml: ChatML turn template, stop <|im_end|>, system turn and the
+                 default system prompt (--system; default per model card: Qwen2.5 "You are Qwen,
+                 created by Alibaba Cloud. You are a helpful assistant.", Qwen3 none).
+                 --fim: base coder model, chat kind 2 with the strings <|fim_prefix|>,
+                 <|fim_suffix|>, <|fim_middle|>, stop <|endoftext|> (exclusive with --instruct).
+                 --name NAME (slot name, header 192), --ctx (default 4096), --pad-2mb (zero fill the
+                 file to a multiple of 2 MiB, so another model can follow at the next boundary).
 Layout choices (docs/model-format.md): norms f32, embedding and head int8 with per-row f32
 scale (scale = max|row|/127), ternary rows packed 00=0 01=+1 11=-1, RoPE cos/sin table f32."""
 import argparse, json, os, sys
@@ -108,15 +128,25 @@ def unpack_falcon(p):
     for i in range(4):
         out[i * n:(i + 1) * n] = ((p >> (2 * i)) & 3).astype(np.int8) - 1
     return out
-def json_tokenizer(path):
+def json_tokenizer(path, pad_to=0):
     """tokenizer.json (byte-level BPE) -> tokens (bytes), scores, types, merges, added ids,
-    id of <|im_end|> (or -1)."""
+    id of <|im_end|> (or -1). Added tokens beyond the BPE vocabulary (Qwen) extend the list; with
+    pad_to the list is filled to that many entries with unique unused tokens."""
     tj = json.load(open(path))
     vocab = tj["model"]["vocab"]
-    toks = [b""] * len(vocab)
+    n = max([len(vocab)] + [t["id"] + 1 for t in tj["added_tokens"]] + [pad_to])
+    toks = [b""] * n
     for t, i in vocab.items():
         toks[i] = t.encode()
-    ty = [mf.TOK_NORMAL] * len(toks)
+    ty = [mf.TOK_NORMAL] * n
+    nv = len(vocab)
+    for t in tj["added_tokens"]:
+        if t["id"] >= nv:
+            toks[t["id"]] = t["content"].encode()
+    for i in range(len(vocab), n):
+        if not toks[i]:
+            toks[i] = b"<|unused_%d|>" % i
+            ty[i] = mf.TOK_UNUSED
     added, stop = [], -1
     for t in tj["added_tokens"]:
         assert toks[t["id"]] == t["content"].encode(), t
@@ -200,6 +230,113 @@ def pack_falcon(a):
     data = w.build()
     open(a.out, "wb").write(data)
     print(f"wrote {a.out}: {len(data)} bytes ({len(data)/2**20:.2f} MiB), {len(w.tensors)} tensors")
+QWEN_SYSTEM = "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
+class Shards:
+    """Tensor access over one model.safetensors or a model.safetensors.index.json shard set."""
+    def __init__(self, d):
+        idx = os.path.join(d, "model.safetensors.index.json")
+        self.d, self.files = d, {}
+        if os.path.exists(idx):
+            self.map = json.load(open(idx))["weight_map"]
+        else:
+            fn = "model.safetensors"
+            self.map = {k: fn for k in self.file(fn).keys()}
+    def file(self, fn):
+        if fn not in self.files:
+            self.files[fn] = safe_open(os.path.join(self.d, fn), "pt")
+        return self.files[fn]
+    def keys(self):
+        return self.map.keys()
+    def get(self, k):
+        return self.file(self.map[k]).get_tensor(k).float().numpy()
+def pack_qwen(a):
+    cj = json.load(open(os.path.join(a.hf_dir, "config.json")))
+    arch = {"qwen2": "Qwen2ForCausalLM", "qwen3": "Qwen3ForCausalLM"}[a.arch]
+    assert cj["architectures"] == [arch], cj["architectures"]
+    assert cj.get("hidden_act", "silu") == "silu" and not cj.get("rope_scaling")
+    assert not cj.get("use_sliding_window", False)
+    assert a.arch == "qwen2" or not cj.get("attention_bias", False)
+    f = Shards(a.hf_dir)
+    keys = set(f.keys())
+    L, H, NH = cj["num_hidden_layers"], cj["hidden_size"], cj["num_attention_heads"]
+    NKV, HD = cj["num_key_value_heads"], cj.get("head_dim", H // NH)
+    tied = bool(cj.get("tie_word_embeddings", False)) or "lm_head.weight" not in keys
+    tokj = a.tokenizer_json or os.path.join(a.hf_dir, "tokenizer.json")
+    toks, sc, ty, mg, added, stop = json_tokenizer(tokj, cj["vocab_size"])
+    assert len(toks) == cj["vocab_size"], (len(toks), cj["vocab_size"])
+    ids = {t: i for i, t in enumerate(toks)}
+    eot = ids[b"<|endoftext|>"]
+    ctx = min(a.ctx or 4096, cj["max_position_embeddings"])
+    system = a.system if a.system is not None else (QWEN_SYSTEM if a.arch == "qwen2" else "")
+    chat = None
+    if a.instruct:
+        assert stop >= 0, "no <|im_end|> in tokenizer.json"
+        chat = dict(kind=1, stop=stop, strings=[b"<|im_start|>user\n",
+                                                b"<|im_end|>\n<|im_start|>assistant\n", b"\n",
+                                                b"<|im_start|>system\n", b"<|im_end|>\n",
+                                                system.encode()])
+    if a.fim:
+        chat = dict(kind=2, stop=eot, strings=[b"<|fim_prefix|>", b"<|fim_suffix|>", b"<|fim_middle|>"])
+    i4 = a.layers == "int4g64"
+    flags = (mf.FLAG_GATED | (mf.FLAG_TIED if tied else 0)
+             | (mf.FLAG_QKVBIAS if a.arch == "qwen2" else mf.FLAG_QKNORM)
+             | (mf.FLAG_QACT if i4 else 0))
+    cfg = dict(n_layers=L, hidden=H, ffn=cj["intermediate_size"], n_heads=NH, n_kv_heads=NKV,
+               head_dim=HD, vocab=cj["vocab_size"], ctx_len=ctx, rope_theta=float(cj["rope_theta"]),
+               norm_eps=float(cj["rms_norm_eps"]), flags=flags, act_bits=0, act_kind=0, tok_kind=3,
+               bos=-1, eos=cj["eos_token_id"] if isinstance(cj["eos_token_id"], int) else cj["eos_token_id"][0],
+               unk=-1, stop_min1=eot + 1, name=a.name or "")
+    w = mf.Writer(cfg)
+    def int4_tensor(layer, role, m, g):
+        """Group-g INT4 (Falcon quantiser), packed in row chunks to bound the float temporaries."""
+        datas, scs = [], []
+        for r0 in range(0, m.shape[0], 8192):
+            data, stride, s = mf.pack_int4(m[r0:r0 + 8192], g)
+            datas.append(data)
+            scs.append(s)
+        w.tensors.append(dict(id=mf.tid(layer, role), type=mf.TT_INT4, rows=m.shape[0],
+                              cols=m.shape[1], data=b"".join(datas), scale=0.0, stride=stride,
+                              rscale=np.concatenate(scs).tobytes(), group=g))
+    def emb(role, key):
+        m = f.get(key)
+        if a.embed == "int8":
+            q, s = int8_rows(m)
+            w.add_int8(mf.GLOBAL, role, q, s)
+        else:
+            int4_tensor(mf.GLOBAL, role, m, int(a.embed.split("g")[1]))
+    emb(mf.R_EMBD, "model.embed_tokens.weight")
+    if not tied:
+        emb(mf.R_OUTPUT, "lm_head.weight")
+    w.add_f32(mf.GLOBAL, mf.R_FNORM, f.get("model.norm.weight"))
+    def lin(l, name, key):
+        m = f.get(key)
+        if i4:
+            int4_tensor(l, LIN[name], m, 64)
+        else:
+            q, s = int8_rows(m)
+            w.add_int8(l, LIN[name], q, s)
+    for l in range(L):
+        p = f"model.layers.{l}."
+        w.add_f32(l, mf.R_ANORM, f.get(p + "input_layernorm.weight"))
+        for name in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"):
+            lin(l, name, p + name + ".weight")
+        if a.arch == "qwen2":
+            for role, n in ((mf.R_QBIAS, "q"), (mf.R_KBIAS, "k"), (mf.R_VBIAS, "v")):
+                w.add_f32(l, role, f.get(p + f"self_attn.{n}_proj.bias"))
+        else:
+            w.add_f32(l, mf.R_QNORM, f.get(p + "self_attn.q_norm.weight"))
+            w.add_f32(l, mf.R_KNORM, f.get(p + "self_attn.k_norm.weight"))
+        lin(l, "self_attn.o_proj", p + "self_attn.o_proj.weight")
+        w.add_f32(l, mf.R_FFNNORM, f.get(p + "post_attention_layernorm.weight"))
+        for name in ("mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"):
+            lin(l, name, p + name + ".weight")
+        print(f"layer {l} packed", flush=True)
+    w.tok = mf.tok_blob(toks, sc, ty, mg, kind=3, added=added)
+    w.rope = mf.rope_table(ctx, HD, cfg["rope_theta"])
+    w.chat = chat
+    data = w.build(pad_2mb=a.pad_2mb)
+    open(a.out, "wb").write(data)
+    print(f"wrote {a.out}: {len(data)} bytes ({len(data)/2**20:.2f} MiB), {len(w.tensors)} tensors")
 def spm_tokenizer(path):
     """SentencePiece tokenizer.model -> tokens (bytes), scores, types (llama.cpp token_type
     values: NORMAL 1, UNKNOWN 2, CONTROL 3, USER_DEFINED 4, UNUSED 5, BYTE 6)."""
@@ -271,18 +408,31 @@ def main():
     ap.add_argument("hf_dir")
     ap.add_argument("out")
     ap.add_argument("--gguf")
-    ap.add_argument("--quant", choices=("bitnet", "exact", "falcon", "int8"), required=True)
-    ap.add_argument("--arch", choices=("llama",))
+    ap.add_argument("--quant", choices=("bitnet", "exact", "falcon", "int8"))
+    ap.add_argument("--arch", choices=("llama", "qwen2", "qwen3"))
+    ap.add_argument("--layers", choices=("int8", "int4g64"), default="int8",
+                    help="--arch qwen2|qwen3 layer tensors")
+    ap.add_argument("--fim", action="store_true", help="--arch qwen2|qwen3: FIM base model (chat kind 2)")
+    ap.add_argument("--name", help="slot name written to header 192 (at most 31 bytes)")
+    ap.add_argument("--pad-2mb", action="store_true", help="zero fill the file to a multiple of 2 MiB")
     ap.add_argument("--spm", help="SentencePiece tokenizer.model (--quant int8 --arch llama)")
     ap.add_argument("--no-rope", action="store_true")
     ap.add_argument("--embed", choices=("int4g64", "int8"), default="int4g64")
     ap.add_argument("--ctx", type=int, default=0)
     ap.add_argument("--tokenizer-json")
     ap.add_argument("--instruct", choices=("chatml", "zephyr"))
-    ap.add_argument("--system", default=mf.DEFAULT_SYSTEM,
+    ap.add_argument("--system", default=None,
                     help="default system prompt for --instruct (at most 255 bytes, '' for none)")
     ap.add_argument("--bf16-dir")
     a = ap.parse_args()
+    if a.system is None and a.arch not in ("qwen2", "qwen3"):
+        a.system = mf.DEFAULT_SYSTEM
+    if a.arch in ("qwen2", "qwen3"):
+        if a.instruct == "zephyr" or (a.instruct and a.fim) or a.quant:
+            ap.error("--arch qwen2|qwen3 takes no --quant, --instruct chatml or --fim (not both)")
+        return pack_qwen(a)
+    if not a.quant:
+        ap.error("--quant is required (or --arch qwen2|qwen3)")
     if a.quant == "int8":
         if a.arch != "llama":
             ap.error("--quant int8 needs --arch llama")

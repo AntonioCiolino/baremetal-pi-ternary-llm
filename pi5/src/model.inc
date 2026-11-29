@@ -12,10 +12,11 @@
 //   16 u64 total file size (header included, multiple of 64)
 //   24 u32 n_layers   28 hidden   32 ffn   36 n_heads   40 n_kv_heads   44 head_dim
 //   48 u32 vocab      52 ctx_len  56 f32 rope_theta   60 f32 norm_eps
-//   64 u32 flags (bit0 tied embeddings, bit1 sub-LN norms, bit2 gated MLP)
+//   64 u32 flags (bit0 tied embeddings, bit1 sub-LN norms, bit2 gated MLP, bit3 qkv bias,
+//      bit4 qk-norm, bit5 qact)
 //   68 u32 act_bits (8, or 0 for float activations)   72 activation kind (0 silu)
 //   76 tokenizer kind (0 sentencepiece, 1 byte-level BPE with the GPT-2 scanner, 2 byte-level
-//      BPE with the Falcon pre-tokenizer)   80 n_tensors
+//      BPE with the Falcon pre-tokenizer, 3 byte-level BPE with the Qwen pre-tokenizer)   80 n_tensors
 //   84 i32 bos id   88 i32 eos id   92 i32 unk id (-1 = none)   96 u32 reserved
 //  104 u64 tensor table offset   112 u64 tokenizer offset   120 u64 tokenizer size
 //  128 u64 rope table offset (0 = none)   136 u64 rope table size
@@ -23,7 +24,12 @@
 //      (e.g. <|im_end|>, -1 none)   152 u64 template blob offset (0 none)   160 u64 size
 //      Template blob = three NUL-terminated strings: user-turn prefix, user-turn suffix
 //      (ends with the assistant prefix), separator put before every turn after the first.
-//      168..255 reserved (zero). Old files have zeros in 144..255, so they stay valid.
+//      Chat kind 2 = FIM-capable base model (template blob strings are the fim prefix, suffix,
+//      middle tokens).
+//  168 u32 stop-min id + 1 (first special id that ends a FIM completion, 0 = none)
+//  192 32-byte NUL-terminated model name (slot name, e.g. chat or coder)
+//      172..191 and 224..255 reserved (zero). Old files have zeros in 144..255, so they stay valid.
+//   flags: bit3 q/k/v biases, bit4 per-head q/k RMSNorm, bit5 int8-activation 4-bit layers.
 // Tensor table entry, 64 bytes, all data offsets 64-byte aligned:
 //    0 u32 id ((layer << 8) | role, layer 0xFFFF for global tensors)   4 u32 type
 //    8 u32 rows   12 u32 cols   16 u64 data offset   24 u64 size in bytes (padded)
@@ -71,11 +77,16 @@
 .equ H_STOP,      148
 .equ H_TMPL,      152
 .equ H_TMPLSZ,    160
+.equ H_STOPMIN1, 168             // u32 id+1 of the first stop-class special id (0 none)
+.equ H_NAME,      192             // 32-byte NUL-terminated slot name
 .equ HP_BYTES,    80              // header bytes 24..103 are copied to model_state+16
 // Flags.
 .equ FLAG_TIED,   1
 .equ FLAG_SUBLN,  2
 .equ FLAG_GATED,  4
+.equ FLAG_QKVBIAS, 8              // q/k/v projections have F32 biases (Qwen2)
+.equ FLAG_QKNORM, 16              // per-head q/k RMSNorm before RoPE (Qwen3)
+.equ FLAG_QACT,   32              // 4-bit layers with int8 group-quantised activations (FEAT-002)
 // Tensor table entry.
 .equ T_SIZE_ENT,  64
 .equ T_ID,        0
@@ -109,6 +120,11 @@
 .equ R_DOWN,      11
 .equ R_ASUBNORM,  12
 .equ R_FSUBNORM,  13
+.equ R_QBIAS,     14              // F32 [q dim], FLAG_QKVBIAS
+.equ R_KBIAS,     15              // F32 [kv dim]
+.equ R_VBIAS,     16              // F32 [kv dim]
+.equ R_QNORM,     17              // F32 [head_dim], FLAG_QKNORM
+.equ R_KNORM,     18              // F32 [head_dim]
 .equ GLOBAL_ID,   0xFFFF00
 // model_state (.bss in model.S). Offsets 16..95 mirror header offsets 24..103 minus 8, so
 // S_LAYERS = H_LAYERS - 8 and so on. The engine reads dimensions from here.

@@ -42,6 +42,8 @@
 //   -DENGINE_MUTATE=3 INT4 embedding lookup reads its group scales shifted by one group
 //   -DENGINE_MUTATE=4 INT8 layer tensors read their row scales shifted by one row (the
 //                     row scale is wrong, so the result no longer matches the reference)
+//   -DENGINE_MUTATE=5 skip the q/k/v bias add (Qwen2)
+//   -DENGINE_MUTATE=6 skip the per-head q/k RMSNorm (Qwen3)
 #include "model.inc"
 .equ E_READY,   0
 .equ E_L,       8
@@ -58,7 +60,7 @@
 .equ E_ACTB,    96
 .equ E_EPS,     104             // f32
 .equ E_SQRTHD,  108             // f32 sqrt(head_dim)
-.equ E_LTAB,    112             // [n_layers][16] tensor entry pointers, by role
+.equ E_LTAB,    112             // [n_layers][32] tensor entry pointers, by role
 .equ E_X,       120
 .equ E_XB,      128
 .equ E_Q,       136
@@ -88,12 +90,13 @@
 .equ E_ASC,     328             // f32 activation scale of the last prep_act
 .equ E_AIN,     336             // float activation pointer (act_bits 0)
 .equ E_HCTX,    344             // header ctx_len
-.equ E_SYM,     352             // dims by symbol: 1, H, QD, KVD, F, V
+// dims by symbol: 1, H, QD, KVD, F, V, head_dim (7 entries at E_SYM, defined below E_HEAD4)
 .equ E_KVSZ,    400
 .equ E_TOKW,    408             // tokenizer work area (TOK_WORK bytes)
 .equ E_EMB4,    448             // 1 when the embedding is INT4 (else INT8)
 .equ E_HEAD4,   456             // 1 when the head is INT4
-.equ E_SIZE,    464
+.equ E_SYM,     464
+.equ E_SIZE,    520
 .global engine_init
 .global engine_reset
 .global engine_forward
@@ -227,6 +230,7 @@ engine_init:
     str     x0, [x20, #E_HCTX]
     ldr     w0, [x19, #S_FLAGS]
     str     x0, [x20, #E_FLAGS]
+    tbnz    x0, #5, 91f             // FLAG_QACT (4-bit layers, int8 activations): not run before FEAT-002
     ldr     w0, [x19, #S_ACTBITS]
     str     x0, [x20, #E_ACTB]
     cmp     w0, #8
@@ -262,6 +266,8 @@ engine_init:
     str     x1, [x20, #E_SYM + 32]
     ldr     x0, [x20, #E_V]
     str     x0, [x20, #E_SYM + 40]
+    ldr     x0, [x20, #E_HD]
+    str     x0, [x20, #E_SYM + 48]
     // Global tensors.
     ldr     x8, [x19, #S_EMBD]
     cbz     x8, 91f
@@ -327,7 +333,7 @@ engine_init:
     str     x21, [x20, #E_HBASE]
     // Per-layer tensor pointers.
     ldr     x0, [x20, #E_L]
-    lsl     x0, x0, #7
+    lsl     x0, x0, #8
     mov     x22, x0
     ALLOC   E_LTAB
     ldr     x1, =RAM_END
@@ -348,9 +354,9 @@ engine_init:
     b.hs    5f
     cmp     w2, #R_ANORM
     b.lo    5f
-    cmp     w2, #R_FSUBNORM
+    cmp     w2, #R_KNORM
     b.hi    5f
-    add     x3, x2, x1, lsl #4
+    add     x3, x2, x1, lsl #5
     str     x6, [x7, x3, lsl #3]
 5:  add     x6, x6, #T_SIZE_ENT
     subs    w5, w5, #1
@@ -372,7 +378,7 @@ engine_init:
     tst     x0, x4
     b.eq    7b
 8:  ldr     x0, [x20, #E_LTAB]
-    add     x5, x25, x22, lsl #4
+    add     x5, x25, x22, lsl #5
     ldr     x8, [x0, x5, lsl #3]
     cbz     x8, 91f
     cmp     w1, #TT_TERN2           // act_bits 0: a layer matmul tensor may be INT8
@@ -620,6 +626,42 @@ norm:
     add     x1, x4, x5
     ldr     s0, [x19, #E_EPS]
     b       rmsnorm
+// addbias(x0 = float vector, x1 = F32 bias entry, x2 = n): v += bias. x19 = engine_state.
+addbias:
+    stp     x29, x30, [sp, #-16]!
+    ldr     x4, [x1, #T_OFF]
+    ldr     x5, [x19, #E_MBASE]
+    add     x1, x4, x5
+    mov     x3, x2
+    mov     x2, x0
+    bl      vec_add
+    ldp     x29, x30, [sp], #16
+    ret
+// headnorm(x0 = vector of heads, x1 = n heads, x2 = F32 norm entry of length head_dim):
+// RMSNorm of every head in place with the shared weight. x19 = engine_state.
+headnorm:
+    stp     x29, x30, [sp, #-48]!
+    stp     x21, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    mov     x21, x0
+    mov     x22, x1
+    ldr     x4, [x2, #T_OFF]
+    ldr     x5, [x19, #E_MBASE]
+    add     x23, x4, x5
+    ldr     x24, [x19, #E_HD]
+1:  mov     x0, x21
+    mov     x1, x23
+    mov     x2, x21
+    mov     x3, x24
+    ldr     s0, [x19, #E_EPS]
+    bl      rmsnorm
+    add     x21, x21, x24, lsl #2
+    subs    x22, x22, #1
+    b.ne    1b
+    ldp     x21, x22, [sp, #16]
+    ldp     x23, x24, [sp, #32]
+    ldp     x29, x30, [sp], #48
+    ret
 // kv_store(x0 = float K or V of all kv heads, x1 = int8 cache base, x2 = scale base):
 // quantises each kv head of token row x25 (= layer * ctx + pos).
 kv_store:
@@ -737,7 +779,7 @@ engine_forward:
 13:
     mov     x21, #0                 // layer
 20: ldr     x22, [x19, #E_LTAB]
-    add     x22, x22, x21, lsl #7   // this layer's 16 entry pointers
+    add     x22, x22, x21, lsl #8   // this layer's 32 entry pointers
     // Attention block.
     ldr     x0, [x19, #E_X]
     ldr     x1, [x22, #(R_ANORM * 8)]
@@ -756,6 +798,36 @@ engine_forward:
     ldr     x0, [x22, #(R_V * 8)]
     ldr     x1, [x19, #E_VB]
     bl      bitlin
+#if !defined(ENGINE_MUTATE) || ENGINE_MUTATE != 5
+    ldr     x0, [x19, #E_FLAGS]
+    tbz     x0, #3, 14f             // FLAG_QKVBIAS
+    ldr     x0, [x19, #E_Q]
+    ldr     x1, [x22, #(R_QBIAS * 8)]
+    ldr     x2, [x19, #E_QD]
+    bl      addbias
+    ldr     x0, [x19, #E_K]
+    ldr     x1, [x22, #(R_KBIAS * 8)]
+    ldr     x2, [x19, #E_KVD]
+    bl      addbias
+    ldr     x0, [x19, #E_VB]
+    ldr     x1, [x22, #(R_VBIAS * 8)]
+    ldr     x2, [x19, #E_KVD]
+    bl      addbias
+14:
+#endif
+#if !defined(ENGINE_MUTATE) || ENGINE_MUTATE != 6
+    ldr     x0, [x19, #E_FLAGS]
+    tbz     x0, #4, 15f             // FLAG_QKNORM: per-head RMSNorm before RoPE
+    ldr     x0, [x19, #E_Q]
+    ldr     x1, [x19, #E_NH]
+    ldr     x2, [x22, #(R_QNORM * 8)]
+    bl      headnorm
+    ldr     x0, [x19, #E_K]
+    ldr     x1, [x19, #E_NKV]
+    ldr     x2, [x22, #(R_KNORM * 8)]
+    bl      headnorm
+15:
+#endif
     ldr     x0, [x19, #E_Q]
     ldr     x1, [x19, #E_NH]
     bl      rope
@@ -1063,7 +1135,7 @@ zero_f32_h:
 #endif
 .section .rodata
 // Layer tensors: role, type, row symbol, col symbol, flag mask that requires it (0 always).
-// Symbols index E_SYM: 0 one, 1 hidden, 2 q dim, 3 kv dim, 4 ffn, 5 vocab.
+// Symbols index E_SYM: 0 one, 1 hidden, 2 q dim, 3 kv dim, 4 ffn, 5 vocab, 6 head_dim.
 req_tab:
     .byte R_ANORM,    TT_F32,   0, 1, 0
     .byte R_Q,        TT_TERN2, 2, 1, 0
@@ -1076,6 +1148,11 @@ req_tab:
     .byte R_GATE,     TT_TERN2, 4, 1, FLAG_GATED
     .byte R_ASUBNORM, TT_F32,   0, 2, FLAG_SUBLN
     .byte R_FSUBNORM, TT_F32,   0, 4, FLAG_SUBLN
+    .byte R_QBIAS,    TT_F32,   0, 2, FLAG_QKVBIAS
+    .byte R_KBIAS,    TT_F32,   0, 3, FLAG_QKVBIAS
+    .byte R_VBIAS,    TT_F32,   0, 3, FLAG_QKVBIAS
+    .byte R_QNORM,    TT_F32,   0, 6, FLAG_QKNORM
+    .byte R_KNORM,    TT_F32,   0, 6, FLAG_QKNORM
 req_end:
 m_clamp: .asciz "ENGINE ctx clamped\r\n"
 m_l:     .asciz "LLM l="

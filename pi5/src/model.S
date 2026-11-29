@@ -164,11 +164,11 @@ model_check:
     add     x4, x4, x5
     cmp     x4, x2
     b.hi    2f
-    // Chat template block (instruct models): kind 0 or 1; kind 1 needs the blob inside the
+    // Chat template block (instruct models): kind 0, 1 or 2 (2 = FIM base model, FEAT-003); kinds 1 and 2 need the blob inside the
     // file with at least three NUL bytes, and a stop id of -1 or below the vocabulary size.
     ldr     w4, [x1, #H_CHAT]
     cbz     w4, 12f
-    cmp     w4, #1
+    cmp     w4, #2
     b.hi    2f
     ldr     x4, [x1, #H_TMPL]
     ldr     x5, [x1, #H_TMPLSZ]

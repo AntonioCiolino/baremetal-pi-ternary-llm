@@ -33,6 +33,8 @@
 //     count as lower case (no Lu/Lt/Lm/Lo/M split), U+0300-036F counts as a symbol, and
 //     non-ASCII punctuation (stage 1) comes from the range table pun_tab for the blocks that
 //     cls_tab marks as symbols (Latin-1, U+2000-2BFF, CJK, fullwidth forms).
+//   kind 3, byte-level BPE with the Qwen2 pre-tokeniser (Qwen2.5, Qwen3; same blob layout and
+//     merge step as kind 1): qwen_pretoken below, classes as for the other kinds.
 //   Deviation (documented): \p{L}, \p{N} and \s are exact for ASCII; beyond ASCII they come
 //     from the small range table cls_tab below (Latin-1 symbols, general punctuation and
 //     symbols U+2000-2BFF, CJK punctuation, combining marks U+0300-036F, emoji U+1F000-1FAFF,
@@ -101,7 +103,7 @@ tk_setup:
     cmp     x3, #56
     b.lo    9f
     ldr     w4, [x1, #S_TOKKIND]
-    cmp     w4, #2
+    cmp     w4, #3
     b.hi    9f
     str     x4, [x28, #TC_KIND]
     ldrsw   x4, [x1, #S_BOS]
@@ -747,6 +749,149 @@ falcon_pretoken:
     ldp     x19, x20, [sp, #16]
     ldp     x29, x30, [sp], #96
     ret
+// qwen_pretoken(x0 = start, x1 = end) -> x0 = length (>= 1) of the next piece of the Qwen2
+// pre-tokeniser (kind 3), first alternative that matches wins:
+//   (?i:'s|'t|'re|'ve|'m|'ll|'d) | [^\r\n\p{L}\p{N}]?\p{L}+ | \p{N} | ' ?[^\s\p{L}\p{N}]+[\r\n]*'
+//   | \s*[\r\n]+ | \s+(?!\S) | \s+
+// Classes from tk_cls (0 letter, 1 number, 2 other, 3 whitespace).
+qwen_pretoken:
+    stp     x29, x30, [sp, #-96]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    mov     x19, x0
+    mov     x20, x1
+    ldrb    w6, [x19]
+    cmp     w6, #'\''
+    b.ne    10f
+    add     x2, x19, #1
+    cmp     x2, x20
+    b.hs    10f
+    ldrb    w3, [x2]
+    orr     w3, w3, #0x20
+    cmp     w3, #'s'
+    b.eq    71f
+    cmp     w3, #'t'
+    b.eq    71f
+    cmp     w3, #'m'
+    b.eq    71f
+    cmp     w3, #'d'
+    b.eq    71f
+    add     x4, x19, #2
+    cmp     x4, x20
+    b.hs    10f
+    ldrb    w5, [x4]
+    orr     w5, w5, #0x20
+    cmp     w3, #'r'
+    b.ne    11f
+    cmp     w5, #'e'
+    b.eq    72f
+11: cmp     w3, #'v'
+    b.ne    12f
+    cmp     w5, #'e'
+    b.eq    72f
+12: cmp     w3, #'l'
+    b.ne    10f
+    cmp     w5, #'l'
+    b.eq    72f
+10: FCH     x19, x20                    // [^\r\n\p{L}\p{N}]?\p{L}+
+    mov     x26, x5
+    cbnz    w23, 13f
+    mov     x21, x19
+    b       16f
+13: cmp     w23, #1
+    b.eq    7f
+    cmp     w24, #10
+    b.eq    8f
+    cmp     w24, #13
+    b.eq    8f
+    add     x21, x19, x26               // the first character is the lead
+    cmp     x21, x20
+    b.hs    8f
+    FCH     x21, x20
+    cbnz    w23, 8f                     // no letter after the lead
+16: cmp     x21, x20
+    b.hs    17f
+    FCH     x21, x20
+    cbnz    w23, 17f
+    add     x21, x21, x5
+    b       16b
+17: sub     x0, x21, x19
+    b       99f
+7:  mov     x0, x26                     // \p{N}: one number character
+    b       99f
+8:  FCH     x19, x20                    // ' ?[^\s\p{L}\p{N}]+[\r\n]*'
+    mov     x25, x19
+    ldrb    w6, [x19]
+    cmp     w6, #0x20
+    b.ne    81f
+    add     x21, x19, #1
+    cmp     x21, x20
+    b.hs    9f
+    FCH     x21, x20
+    cmp     w23, #2
+    b.ne    9f
+    mov     x25, x21
+    b       82f
+81: cmp     w23, #2
+    b.ne    9f
+82: mov     x21, x25
+83: cmp     x21, x20
+    b.hs    84f
+    FCH     x21, x20
+    cmp     w23, #2
+    b.ne    84f
+    add     x21, x21, x5
+    b       83b
+84: cmp     x21, x20
+    b.hs    86f
+    ldrb    w6, [x21]
+    cmp     w6, #10
+    b.eq    85f
+    cmp     w6, #13
+    b.ne    86f
+85: add     x21, x21, #1
+    b       84b
+86: sub     x0, x21, x19
+    b       99f
+9:  mov     x21, x19                    // whitespace: \s*[\r\n]+ | \s+(?!\S) | \s+
+    mov     x25, #0                     // end of the last CR/LF in the run (0: none)
+    mov     x26, #0                     // characters in the run
+    mov     x13, #0                     // length of the last one
+91: cmp     x21, x20
+    b.hs    94f
+    FCH     x21, x20
+    cmp     w23, #3
+    b.ne    94f
+    mov     x13, x5
+    add     x21, x21, x5
+    add     x26, x26, #1
+    cmp     w24, #10
+    b.eq    92f
+    cmp     w24, #13
+    b.ne    91b
+92: mov     x25, x21
+    b       91b
+94: cbz     x25, 95f
+    sub     x0, x25, x19
+    b       99f
+95: sub     x0, x21, x19
+    cmp     x21, x20
+    b.hs    99f                         // the run reaches the end: all of it
+    cmp     x26, #1
+    b.ls    99f
+    sub     x0, x0, x13                 // leave the last one for the next match
+    b       99f
+71: mov     x0, #2
+    b       99f
+72: mov     x0, #3
+99: ldp     x25, x26, [sp, #64]
+    ldp     x23, x24, [sp, #48]
+    ldp     x21, x22, [sp, #32]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #96
+    ret
 // tk_segment(x0 = bytes, x1 = length): tokenise a stretch of raw text (no added tokens in it).
 tk_segment:
     cbz     x1, 9f
@@ -867,7 +1012,11 @@ bpe_segment:
     b.ne    4f
     bl      falcon_pretoken
     b       5f
-4:  bl      bpe_pretoken
+4:  cmp     x2, #3
+    b.ne    6f
+    bl      qwen_pretoken
+    b       5f
+6:  bl      bpe_pretoken
 5:  mov     x22, x0                     // piece length
     mov     x23, #0
     str     xzr, [x28, #TC_NSYM]
