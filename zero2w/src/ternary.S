@@ -34,6 +34,7 @@
 .global ternary_dot_i8
 .global ternary_dot_packed2
 .global ternary_dot_packed2_v1
+.global ternary_dot_packed2_v2
 
 .section .text
 
@@ -57,6 +58,34 @@
     sadalp  v28.8h, v4.16b
     sadalp  v29.8h, v5.16b
 .endm
+// v3: one block into its own accumulators (\nz, \mi), masks in v2/v3 (tail only).
+.macro BLK3 act, bit, nz, mi
+    cmtst   v2.16b, v20.16b, \bit\().16b
+    cmtst   v3.16b, v23.16b, \bit\().16b
+    and     v2.16b, v2.16b, \act\().16b
+    and     v3.16b, v3.16b, \act\().16b
+    sadalp  \nz\().8h, v2.16b
+    sadalp  \mi\().8h, v3.16b
+.endm
+// v3: add the 16-bit accumulators into v0 (nonzero) / v1 (-1) and clear them.
+.macro bl_widen_v3
+    sadalp  v0.4s, v28.8h
+    sadalp  v1.4s, v8.8h
+    sadalp  v0.4s, v29.8h
+    sadalp  v1.4s, v9.8h
+    sadalp  v0.4s, v30.8h
+    sadalp  v1.4s, v10.8h
+    sadalp  v0.4s, v31.8h
+    sadalp  v1.4s, v11.8h
+    movi    v28.16b, #0
+    movi    v29.16b, #0
+    movi    v30.16b, #0
+    movi    v31.16b, #0
+    movi    v8.16b, #0
+    movi    v9.16b, #0
+    movi    v10.16b, #0
+    movi    v11.16b, #0
+.endm
 .macro ACCUM_CODE act, code
     cmeq    v2.16b, \code, v21.16b
     cmeq    v3.16b, \code, v22.16b
@@ -79,7 +108,92 @@ ternary_dot_i8:
     fmov    w0, s0
     ret
 
-// ternary_dot_packed2 (v2, default): same contract and result as v1 below, fewer NEON operations.
+// ternary_dot_packed2 (v3, default): v2's arithmetic (cmtst masks from the packed byte, 16-bit
+// sadalp sums of "nonzero" and "-1" activations, dot = nonzero - 2 * minus) with one 16-bit
+// accumulator per block and sum (8 instead of 2) and the four blocks of a group interleaved, so an
+// in-order Cortex-A53 never waits for the previous sadalp. Each accumulator gets one block per group
+// (at most 2*128 per lane), so it is widened every 64 groups (at most 16384). Results are identical to
+// v1/v2. Uses v8-v11 as accumulators: their low halves (d8-d11, callee-saved) are saved on the stack.
+// Clobbers x0-x3, v0-v7, v16-v31.
+ternary_dot_packed2:
+    movi    v0.16b, #0
+    movi    v1.16b, #0
+    cbz     x2, 5f                      // nblocks == 0: no loads at all
+    stp     d8, d9, [sp, #-32]!
+    stp     d10, d11, [sp, #16]
+    movi    v24.16b, #0x01
+    movi    v25.16b, #0x04
+    movi    v26.16b, #0x10
+    movi    v27.16b, #0x40
+    movi    v28.16b, #0                 // nonzero sums, blocks 0-3
+    movi    v29.16b, #0
+    movi    v30.16b, #0
+    movi    v31.16b, #0
+    movi    v8.16b, #0                  // -1 sums, blocks 0-3
+    movi    v9.16b, #0
+    movi    v10.16b, #0
+    movi    v11.16b, #0
+    lsr     x3, x2, #2
+    and     x2, x2, #3
+    cbz     x3, 3f
+4:  ldr     q20, [x1], #16
+    ld1     {v16.16b, v17.16b, v18.16b, v19.16b}, [x0], #64
+    ushr    v23.16b, v20.16b, #1
+    cmtst   v2.16b, v20.16b, v24.16b
+    cmtst   v3.16b, v20.16b, v25.16b
+    and     v23.16b, v23.16b, v20.16b   // bit 2k: code 11
+    cmtst   v4.16b, v20.16b, v26.16b
+    cmtst   v5.16b, v20.16b, v27.16b
+    and     v2.16b, v2.16b, v16.16b
+    cmtst   v6.16b, v23.16b, v24.16b
+    and     v3.16b, v3.16b, v17.16b
+    cmtst   v7.16b, v23.16b, v25.16b
+    and     v4.16b, v4.16b, v18.16b
+    cmtst   v21.16b, v23.16b, v26.16b
+    and     v5.16b, v5.16b, v19.16b
+    cmtst   v22.16b, v23.16b, v27.16b
+    sadalp  v28.8h, v2.16b
+    and     v6.16b, v6.16b, v16.16b
+    sadalp  v29.8h, v3.16b
+    and     v7.16b, v7.16b, v17.16b
+    sadalp  v30.8h, v4.16b
+    and     v21.16b, v21.16b, v18.16b
+    sadalp  v31.8h, v5.16b
+    and     v22.16b, v22.16b, v19.16b
+    sadalp  v8.8h, v6.16b
+    sadalp  v9.8h, v7.16b
+    sadalp  v10.8h, v21.16b
+    sadalp  v11.8h, v22.16b
+    sub     x3, x3, #1
+    tst     x3, #63                     // widen when the remaining count is a multiple of 64
+    b.ne    4b
+    bl_widen_v3
+    cbnz    x3, 4b
+3:  cbz     x2, 6f
+    // Tail: one padded packed group, only the 16 act bytes of each real block (into block 0..2
+    // accumulators of the same sums).
+    ldr     q20, [x1]
+    ushr    v23.16b, v20.16b, #1
+    and     v23.16b, v23.16b, v20.16b
+    ldr     q16, [x0], #16
+    BLK3    v16, v24, v28, v8
+    cmp     x2, #1
+    b.eq    6f
+    ldr     q17, [x0], #16
+    BLK3    v17, v25, v29, v9
+    cmp     x2, #2
+    b.eq    6f
+    ldr     q18, [x0]
+    BLK3    v18, v26, v30, v10
+6:  bl_widen_v3
+    ldp     d10, d11, [sp, #16]
+    ldp     d8, d9, [sp], #32
+5:  shl     v1.4s, v1.4s, #1
+    sub     v0.4s, v0.4s, v1.4s
+    addv    s0, v0.4s
+    fmov    w0, s0
+    ret
+// ternary_dot_packed2_v2: same contract and result as v1 below, fewer NEON operations.
 // Per block k of a group the masks come straight from the packed byte p with cmtst: bit 2k of p
 // is "nonzero" (codes 01 and 11) and bit 2k of q = p & (p >> 1) is "code 11" (-1; reserved 10
 // gives 0 in both). dot = sum(act where nonzero) - 2 * sum(act where -1). Both sums are
@@ -87,7 +201,7 @@ ternary_dot_i8:
 // widened to 32 bits every 16 groups (64 blocks, at most 16384 per lane), then once more at
 // the end. 6 operations per 16 weights instead of about 10 (v1). Clobbers x0-x3, v0-v5,
 // v16-v29 (the x0-x3 contract above holds).
-ternary_dot_packed2:
+ternary_dot_packed2_v2:
     movi    v0.16b, #0
     movi    v1.16b, #0
     cbz     x2, 5f                      // nblocks == 0: no loads at all

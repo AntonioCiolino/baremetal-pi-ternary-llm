@@ -326,6 +326,58 @@ axpy_i8:
     sshr    v3.8b, v1.8b, #4
     zip1    v1.16b, v2.16b, v3.16b
 .endm
+// float dot_i8_i4(const int8_t *a /*x0*/, const uint8_t *row /*x1*/, uint64_t n /*x2*/,
+//                 uint64_t group /*x3*/, const float *scales /*x4*/) -> s0.
+// Integer version of dot_f32_i4 for the quantised head input: per group the int8 x int4 products
+// are summed exactly in int32 (smull/sadalp, |sum| <= group * 127 * 8), converted to f32 and
+// added as s0 += float(sum_g) * scale_g (fmadd), groups in order. Clobbers v0-v7, x0-x10.
+// group must be a nonzero multiple of 16; only the last group may have a tail (n % 16).
+.global dot_i8_i4
+dot_i8_i4:
+    movi    d7, #0
+1:  cbz     x2, 9f
+    cmp     x2, x3
+    csel    x5, x2, x3, lo          // elements in this group
+    sub     x2, x2, x5
+    movi    v0.4s, #0
+    movi    v6.4s, #0
+    lsr     x6, x5, #4
+    cbz     x6, 3f
+2:  ldr     d1, [x1], #8
+    UNPACK4                         // v1.16b = 16 signed weights (clobbers v2, v3)
+    ldr     q5, [x0], #16
+    smull   v2.8h, v1.8b, v5.8b
+    smull2  v3.8h, v1.16b, v5.16b
+    sadalp  v0.4s, v2.8h
+    sadalp  v6.4s, v3.8h
+    subs    x6, x6, #1
+    b.ne    2b
+3:  add     v0.4s, v0.4s, v6.4s
+    addv    s0, v0.4s
+    fmov    w9, s0                  // int32 group sum
+    and     x6, x5, #15             // scalar tail (last group only)
+    lsr     x7, x6, #1
+    cbz     x7, 5f
+4:  ldrb    w8, [x1], #1
+    sbfx    w10, w8, #0, #4
+    ldrsb   w5, [x0], #1
+    madd    w9, w10, w5, w9
+    sbfx    w10, w8, #4, #4
+    ldrsb   w5, [x0], #1
+    madd    w9, w10, w5, w9
+    subs    x7, x7, #1
+    b.ne    4b
+5:  tbz     x6, #0, 6f
+    ldrb    w8, [x1], #1
+    sbfx    w10, w8, #0, #4
+    ldrsb   w5, [x0], #1
+    madd    w9, w10, w5, w9
+6:  scvtf   s0, w9
+    ldr     s1, [x4], #4
+    fmadd   s7, s0, s1, s7
+    b       1b
+9:  fmov    s0, s7
+    ret
 // float dot_f32_i4(const float *a /*x0*/, const uint8_t *row /*x1*/, uint64_t n /*x2*/,
 //                  uint64_t group /*x3*/, const float *scales /*x4*/) -> s0.
 // Clobbers v0-v7, x0-x10. group must be a nonzero multiple of 16.

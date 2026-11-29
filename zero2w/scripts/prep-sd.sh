@@ -2,7 +2,8 @@
 # Prepare the FAT boot partition of a micro SD card for the Pi Zero 2 W.
 #
 #   scripts/prep-sd.sh TARGET [--model FILE | --no-model] [--split MB] [--gpu-mem 16|32]
-#                             [--single-core] [--no-serial-boot] [--kernel-only] [--debug-fw] [--dry-run]
+#                             [--single-core] [--no-serial-boot] [--kernel-only] [--no-throttle]
+#                             [--debug-fw] [--dry-run]
 #
 # TARGET is the mounted FAT boot partition (e.g. /Volumes/BOOT on macOS) or any empty folder
 # (to stage the files and copy them yourself). The card must already have one FAT32 partition;
@@ -28,6 +29,11 @@
 #                listens 1.5 s at boot for a kernel sent by scripts/pi-run.sh, then boots itself.
 # --kernel-only  copy only kernel8.img (the card already has firmware, config.txt and the model),
 #                e.g. to install the serial boot stub on each partition of an existing card.
+# --no-throttle  add force_turbo=1 and arm_freq_min=1000 to config.txt: the firmware keeps the ARM
+#                at 1000 MHz instead of dropping toward 600 MHz under load. The 85 C hard limit and
+#                the under-voltage protection stay in place; no over_voltage is set, so the warranty
+#                bit is not set. With --kernel-only it patches the card's config.txt (a copy of the
+#                old one goes to build/card-config-backup/). Check the effect with /clock.
 # --debug-fw     add uart_2ndstage=1: the firmware logs its boot (files loaded, initramfs) on the
 #                same UART before our kernel starts. Use it when the board prints nothing.
 # --dry-run      print what would be written.
@@ -36,7 +42,7 @@ cd "$(dirname "$0")/.." || exit 1
 ROOT=$(pwd)
 FD=/Volumes/FastDisk/ai/bitnet-baremetal
 MODEL=$FD/Falcon-E-1B-Instruct.bin
-SPLIT=0; GPU=16; CFLAGS=""; DRY=0; TARGET=""; DBG=0; SB="-DSERIAL_BOOT"; KONLY=0
+SPLIT=0; GPU=16; CFLAGS=""; DRY=0; TARGET=""; DBG=0; SB="-DSERIAL_BOOT"; KONLY=0; NT=0
 while [ $# -gt 0 ]; do
     case $1 in
         --model) MODEL=$2; shift 2 ;;
@@ -46,6 +52,7 @@ while [ $# -gt 0 ]; do
         --single-core) CFLAGS="$CFLAGS -DSINGLE_CORE"; shift ;;
         --no-serial-boot) SB=""; shift ;;
         --kernel-only) KONLY=1; shift ;;
+        --no-throttle) NT=1; shift ;;
         --debug-fw) DBG=1; shift ;;
         --dry-run) DRY=1; shift ;;
         -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
@@ -89,6 +96,13 @@ if [ $KONLY = 1 ]; then
     [ -f "$TARGET/config.txt" ] || { echo "$TARGET has no config.txt: not a prepared boot partition" >&2; exit 1; }
     grep -q "^gpu_mem=$GPU" "$TARGET/config.txt" || { echo "$TARGET/config.txt does not say gpu_mem=$GPU; pass the matching --gpu-mem" >&2; exit 1; }
     run cp "$B/kernel8.img" "$TARGET/kernel8.img"
+    if [ $NT = 1 ] && ! grep -q '^force_turbo=1' "$TARGET/config.txt"; then
+        mkdir -p build/card-config-backup
+        cp "$TARGET/config.txt" "build/card-config-backup/$(basename "$TARGET")-config.txt"
+        if [ $DRY = 1 ]; then echo "  would: add force_turbo=1, arm_freq_min=1000 to $TARGET/config.txt"
+        else printf '# Hold the ARM at 1000 MHz under load (prep-sd.sh --no-throttle); 85 C limit still applies.\nforce_turbo=1\narm_freq_min=1000\n' >> "$TARGET/config.txt"; fi
+        echo "config.txt: force_turbo=1, arm_freq_min=1000 added (backup in build/card-config-backup/)"
+    fi
     [ $DRY = 1 ] || sync
     echo "kernel8.img copied to $TARGET"
     exit 0
@@ -109,6 +123,11 @@ fi
     sed -e '/^gpu_mem=/d' -e '/^initramfs /d' -e '/^# Model file/d' -e '/^# Build with -DMODEL_LINKED/d' \
         -e '/^dtoverlay=/d' -e '/^# Free PL011/d' boot/config.txt
     echo "gpu_mem=$GPU"
+    if [ $NT = 1 ]; then
+        echo "# Hold the ARM at 1000 MHz under load (prep-sd.sh --no-throttle); 85 C limit still applies."
+        echo "force_turbo=1"
+        echo "arm_freq_min=1000"
+    fi
     [ $DBG = 1 ] && echo "uart_2ndstage=1"
     if [ -n "$NAMES" ]; then
         echo "# Model, loaded by the firmware at MODEL_BASE (src/model.inc). No '=' in this line."

@@ -14,7 +14,8 @@ matched exactly; trailing spaces are stripped.
 | `/temp X` | sampling temperature 0..2; 0 is greedy (default); `/temp` alone shows the settings |
 | `/topk N` | sample from the N most likely tokens (1..64, default 40) |
 | `/seed N` | restart the random sequence, so the same seed and context repeat a reply |
-| `/bench` | MB/s for reads and for `ternary_dot_packed2` (v2) and `ternary_dot_packed2_v1`, 1 and 4 cores (results in docs/results.md) |
+| `/bench` | MB/s for reads and for the ternary kernels (default v3, v2, v1), 1 and 4 cores; `dispatch` (us per four-core job) and `matvec up` (the engine's real matvec path); results in docs/results.md |
+| `/clock` | ARM clock and its maximum, SoC temperature and the firmware's throttle flags (mailbox property interface): shows thermal or under-voltage throttling |
 | `/reboot [N]` | reset through the BCM2835 watchdog; N (0..62) is written to the PM_RSTS partition field first, and the Zero 2 W firmware then boots partition N of the card |
 | `/model [NAME]` | list the models of a multi-partition card; `/model bitnet` reboots into that model's partition (`scripts/prep-sd-multi.sh`) |
 New stateless commands go in `cli_table` in `helper.S`.

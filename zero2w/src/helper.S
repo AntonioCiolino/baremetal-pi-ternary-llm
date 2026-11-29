@@ -64,6 +64,100 @@ cli_help:
     ret
 9:  mov     w0, #0
     ret
+// /clock: ARM clock, its maximum, SoC temperature and the firmware's throttle flags, read with the
+// VideoCore mailbox property interface (channel 8; tags 0x30002 clock rate, 0x30004 max clock rate,
+// 0x30006 temperature, 0x30046 get throttled). Throttle bits: 0 under-voltage now, 1 ARM frequency
+// capped now, 2 throttled now, 3 soft temperature limit now; bits 16-19 the same "has occurred since
+// boot". The buffer is cleaned and invalidated around the call (D-cache on). Gives up after about
+// 10^7 polls instead of hanging.
+.equ MBOX_BASE,   0x3F00B880
+cli_clock:
+    cbnz    x1, 9f
+    stp     x29, x30, [sp, #-16]!
+    ldr     x0, =mbox_buf
+    adr     x1, mbox_tmpl
+    mov     x2, #0
+1:  ldr     w3, [x1, x2]
+    str     w3, [x0, x2]
+    add     x2, x2, #4
+    cmp     x2, #88                 // template size (mbox_tmpl)
+    b.lo    1b
+    dc      civac, x0
+    add     x2, x0, #64
+    dc      civac, x2
+    dsb     sy
+    ldr     x4, =MBOX_BASE
+    ldr     x5, =10000000
+2:  ldr     w3, [x4, #0x18]         // status: bit 31 full
+    tbz     w3, #31, 3f
+    subs    x5, x5, #1
+    b.ne    2b
+    b       8f
+3:  orr     w6, w0, #8              // buffer address | channel 8
+    str     w6, [x4, #0x20]
+    ldr     x5, =10000000
+4:  ldr     w3, [x4, #0x18]         // status: bit 30 empty
+    tbz     w3, #30, 5f
+    subs    x5, x5, #1
+    b.ne    4b
+    b       8f
+5:  ldr     w3, [x4]
+    cmp     w3, w6
+    b.ne    4b
+    dsb     sy
+    dc      civac, x0
+    add     x2, x0, #64
+    dc      civac, x2
+    dsb     sy
+    ldr     w3, [x0, #4]
+    mov     w2, #0x80000000
+    cmp     w3, w2
+    b.ne    8f
+    stp     x19, x20, [sp, #-16]!
+    mov     x19, x0
+    adr     x0, m_clk1
+    bl      uart_puts
+    ldr     w0, [x19, #24]          // ARM clock, Hz
+    bl      clk_mhz
+    adr     x0, m_clk2
+    bl      uart_puts
+    ldr     w0, [x19, #44]          // max ARM clock
+    bl      clk_mhz
+    adr     x0, m_clk3
+    bl      uart_puts
+    ldr     w0, [x19, #64]          // temperature, millidegrees C
+    mov     w1, #1000
+    udiv    w20, w0, w1
+    msub    w2, w20, w1, w0
+    mov     w1, #100
+    udiv    w2, w2, w1              // tenths
+    str     w2, [sp, #-16]!
+    mov     w0, w20
+    bl      uart_put_dec
+    mov     w0, #'.'
+    bl      uart_putc
+    ldr     w0, [sp], #16
+    bl      uart_put_dec
+    adr     x0, m_clk4
+    bl      uart_puts
+    ldr     w0, [x19, #80]          // throttled flags
+    bl      uart_put_hex32
+    adr     x0, m_clk5
+    bl      uart_puts
+    ldp     x19, x20, [sp], #16
+    b       7f
+8:  adr     x0, m_clkfail
+    bl      uart_puts
+7:  ldp     x29, x30, [sp], #16
+    mov     w0, #1
+    ret
+9:  mov     w0, #0
+    ret
+// clk_mhz(w0 = Hz) prints MHz.
+clk_mhz:
+    ldr     w1, =1000000
+    udiv    w0, w0, w1
+    b       uart_put_dec
 cli_bench:
     cbnz    x1, 9f
     stp     x29, x30, [sp, #-16]!
@@ -168,11 +262,13 @@ cli_table:
     .quad   n_help, cli_help
     .quad   n_reboot, cli_reboot
     .quad   n_bench, cli_bench
+    .quad   n_clock, cli_clock
     .quad   n_model, cli_model
     .quad   0, 0
 n_help:     .asciz "/help"
 n_reboot:   .asciz "/reboot"
 n_bench:    .asciz "/bench"
+n_clock:    .asciz "/clock"
 n_model:    .asciz "/model"
 .balign 8
 model_tab:  .quad   mn_falcon, 0
@@ -197,8 +293,26 @@ m_help:     .ascii "Commands (a line that is not one of these is sent to the mod
             .ascii "  /topk N    sample from the N most likely tokens (1..64, default 40)\r\n"
             .ascii "  /seed N    restart the random sequence (repeatable replies)\r\n"
             .ascii "  /bench     memory and ternary-kernel speed (MB/s)\r\n"
+            .ascii "  /clock     ARM clock, temperature and throttle flags from the firmware\r\n"
             .ascii "  /model     list the models on the card; /model NAME reboots into one\r\n"
             .asciz "  /reboot    restart the board; /reboot N passes partition N (0..62) to the firmware\r\n"
+m_clk1:     .asciz "clock: arm "
+m_clk2:     .asciz " MHz (max "
+m_clk3:     .asciz " MHz), temp "
+m_clk4:     .asciz " C, throttled 0x"
+m_clk5:     .asciz " (bits: 0 under-voltage, 1 freq capped, 2 throttled, 3 soft temp limit; +16 since boot)\r\n"
+m_clkfail:  .asciz "clock: mailbox did not answer\r\n"
+.balign 4
+mbox_tmpl:  .word 88, 0
+            .word 0x00030002, 8, 0, 3, 0     // clock rate, ARM
+            .word 0x00030004, 8, 0, 3, 0     // max clock rate, ARM
+            .word 0x00030006, 8, 0, 0, 0     // temperature
+            .word 0x00030046, 4, 0, 0        // get throttled
+            .word 0
 m_reboot:   .asciz "rebooting, partition "
 m_reboot2:  .asciz "...\r\n"
 m_rebootuse: .asciz "usage: /reboot [0..62]\r\n"
+
+.section .bss
+.balign 64
+mbox_buf:   .skip 128              // mailbox property buffer (64-byte aligned, 2 cache lines)

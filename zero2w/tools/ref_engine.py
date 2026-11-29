@@ -17,6 +17,8 @@ Prints the last-position logits summary and the greedy continuation. Rules (docs
    kv_bits 0 keeps them in fp32."""
 import argparse, os, sys
 import numpy as np
+import os
+HEAD_F32 = os.environ.get("HEAD_F32") == "1"   # 1: the float head of kernels built with -DHEAD_F32
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modelfile as mf
 
@@ -188,10 +190,25 @@ class Session:
         m, c = self.m, self.m.cfg
         h = rms(x, m.f32(mf.GLOBAL, mf.R_FNORM), c["norm_eps"])
         role = mf.R_EMBD if c["flags"] & mf.FLAG_TIED else mf.R_OUTPUT
+        if HEAD_F32 or c["act_bits"] == 0:     # float head (src/engine.S: E_ACTB == 0)
+            if m.t[(mf.GLOBAL, role)]["type"] == mf.TT_INT4:
+                return (m.head_matrix(mf.GLOBAL, role) @ h).astype(np.float32)
+            hq, hs = m.i8rows(mf.GLOBAL, role)
+            return (hq.astype(np.float32) @ h) * hs
+        # Default (src/engine.S): head input quantised like quantize_act, integer dots.
+        amax = np.float32(max(np.max(np.abs(h)), 1e-5))
+        s = np.float32(127.0) / amax
+        xq = np.clip(rha((h * s).astype(np.float32)), -128, 127)
         if m.t[(mf.GLOBAL, role)]["type"] == mf.TT_INT4:
-            return (m.head_matrix(mf.GLOBAL, role) @ h).astype(np.float32)
+            q, sc, g = m._i4(mf.GLOBAL, role)
+            acc = np.zeros(q.shape[0], np.float32)
+            for gi in range(sc.shape[1]):
+                d = (q[:, gi * g:(gi + 1) * g].astype(np.float64) @ xq[gi * g:(gi + 1) * g]).astype(np.float32)
+                acc = (acc + d * sc[:, gi]).astype(np.float32)
+            return (acc / s).astype(np.float32)
         hq, hs = m.i8rows(mf.GLOBAL, role)
-        return (hq.astype(np.float32) @ h) * hs
+        d = (hq.astype(np.float64) @ xq.astype(np.float64)).astype(np.float32)
+        return ((d * hs).astype(np.float32) / s).astype(np.float32)
     def feed(self, tokens):
         """Feed tokens, return the logits after the last one."""
         for t in tokens:

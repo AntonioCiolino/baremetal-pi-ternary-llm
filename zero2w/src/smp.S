@@ -17,6 +17,9 @@
 // and results are identical to the four-core build.
 // -DSMP_MUTATE (tests only): smp_range drops the last row of every chunk.
 // -DSMP_NOWAKE (tests only, boot.S): cores 1-3 are never started, to test the fallback below.
+// Waiting: core 0 spins on the done count (no wfi), and a worker that finished a job polls the
+// generation for up to 500 us before it sleeps in wfi, so back-to-back jobs of one token do not pay
+// the interrupt wake-up. -DSMP_NOSPIN restores the wfi-only waits (for /bench comparisons).
 // Start-up check: each worker adds one to smp_online when it reaches smp_worker. smp_settle
 // (core 0, from main) waits up to 200 ms for all three, sets smp_cores to 4, or to 1 when any
 // is missing, and prints "SMP cores=N". With smp_cores != 4 smp_run runs the four shares one
@@ -98,7 +101,11 @@ smp_run:
 2:  ldar    x2, [x1]
     cmp     x2, #3
     b.eq    3f
+#ifdef SMP_NOSPIN
     wfi
+#else
+    yield
+#endif
     b       2b
 3:  ldr     x1, =(LOCAL_BASE + 0xC4)  // core 0 mailbox 1 read/clear
     mov     w2, #-1
@@ -167,9 +174,25 @@ smp_worker:
     str     w2, [x1, x19, lsl #2]
     ldr     x23, =(LOCAL_BASE + 0xC0)
     add     x23, x23, x19, lsl #4   // this core's mailbox 0 read/clear register
+    mrs     x24, cntfrq_el0
+    mov     x1, #2000
+    udiv    x24, x24, x1            // 500 us in timer ticks
 1:  ldar    x22, [x21]
     cmp     x22, x20
     b.ne    2f
+#ifndef SMP_NOSPIN
+    isb
+    mrs     x9, cntvct_el0
+    add     x9, x9, x24
+5:  ldar    x22, [x21]              // spin window: catch the next job of the same token
+    cmp     x22, x20
+    b.ne    2f
+    yield
+    isb
+    mrs     x10, cntvct_el0
+    cmp     x10, x9
+    b.lo    5b
+#endif
     wfi
     mov     w2, #-1
     str     w2, [x23]               // acknowledge, then look at the generation again

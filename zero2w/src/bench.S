@@ -3,10 +3,14 @@
 //   read  1 core / 4 cores          plain NEON loads over the loaded model file (DRAM bandwidth)
 //   ternary L1 1 core / 4 cores     ternary_dot_packed2 on 16 KB of packed weights per core that
 //                                   stay in L1 (compute ceiling of the kernel)
-//   ternary v1 L1 1 core / 4 cores  the same with the first kernel (ternary_dot_packed2_v1), for
-//                                   comparison
+//   ternary v1 / v2 L1              the same with the earlier kernels (ternary_dot_packed2_v1, _v2);
+//                                   "ternary L1" and "ternary DRAM" use the default kernel (v3)
 //   ternary DRAM 1 core / 4 cores   ternary_dot_packed2 streaming the model file as 2048-weight
 //                                   rows (what a matvec over the whole model can reach)
+//   dispatch 4 cores                microseconds per smp_run of an empty job (the cost the engine
+//                                   pays about 170 times per token)
+//   matvec up 4 cores               the engine's real path (bitlin: smp_run, tmv_job, ternary_matvec)
+//                                   on layer 0's up projection, MB/s of packed weights and us per call
 // MB/s counts packed weight bytes (2 bits per weight) for the ternary lines. A token reads roughly
 // the whole model once, so tok/s is at most (ternary DRAM 4 cores MB/s) / (model MB). Timing uses
 // cntvct_el0 / cntfrq_el0. Needs a valid model (the prompt loop only runs with one). Results are
@@ -83,6 +87,21 @@ bench_run:
     adr     x0, m_v4
     ldr     x1, =(4 * L1_REPS * L1_ROWS * BW_ROW)
     bl      bench_rate
+    // 4c. v2 kernel, L1, 1 and 4 cores
+    mrs     x21, cntvct_el0
+    mov     x0, #0
+    mov     x1, #L1_REPS
+    bl      bench_tl1_v2
+    adr     x0, m_w1
+    ldr     x1, =(L1_REPS * L1_ROWS * BW_ROW)
+    bl      bench_rate
+    mrs     x21, cntvct_el0
+    adr     x0, bench_tl1_v2
+    mov     x1, #L1_REPS
+    bl      smp_run
+    adr     x0, m_w4
+    ldr     x1, =(4 * L1_REPS * L1_ROWS * BW_ROW)
+    bl      bench_rate
     // 5. ternary, DRAM, 1 core
     mrs     x21, cntvct_el0
     mov     x0, #0
@@ -101,7 +120,45 @@ bench_run:
     adr     x0, m_d4
     lsl     x1, x23, #2
     bl      bench_rate
-    adr     x0, m_done
+    // 7. dispatch: 2000 empty jobs
+    mov     x20, #2000
+    mrs     x21, cntvct_el0
+7:  adr     x0, bench_nop
+    bl      smp_run
+    subs    x20, x20, #1
+    b.ne    7b
+    mrs     x0, cntvct_el0
+    sub     x0, x0, x21
+    mov     x1, #2000
+    bl      bench_us
+    mov     x20, x0                 // tenths of us per call
+    adr     x0, m_disp
+    bl      uart_puts
+    mov     x0, x20
+    adr     x1, m_usc
+    bl      bench_print_tenths
+    // 8. the engine's matvec on layer 0 up, 20 calls
+    mov     x0, #20
+    bl      engine_bench
+    cbz     x0, 8f
+    mov     x23, x1                 // bytes per call
+    mov     x1, #20
+    stp     x0, x23, [sp, #-16]!
+    bl      bench_us
+    ldp     x9, x23, [sp], #16
+    mov     x20, x0                 // tenths of us per call
+    mrs     x21, cntvct_el0
+    sub     x21, x21, x9            // fake start tick so bench_rate measures the 20 calls
+    adr     x0, m_mv
+    mov     x2, #20
+    mul     x1, x23, x2
+    bl      bench_rate_noeol
+    adr     x0, m_mv2
+    bl      uart_puts
+    mov     x0, x20
+    adr     x1, m_usc
+    bl      bench_print_tenths
+8:  adr     x0, m_done
     bl      uart_puts
     b       99f
 90: adr     x0, m_nomodel
@@ -131,6 +188,56 @@ bench_rate:
     adr     x0, m_mbs
     bl      uart_puts
     ldp     x29, x30, [sp], #16
+    ret
+// bench_rate_noeol: bench_rate without the line end (prints "<label><MB/s> MB/s").
+bench_rate_noeol:
+    mrs     x22, cntvct_el0
+    sub     x22, x22, x21
+    cmp     x22, #1
+    csinc   x22, x22, xzr, hs
+    mov     x24, x1
+    stp     x29, x30, [sp, #-16]!
+    bl      uart_puts
+    mov     x1, #1000
+    udiv    x0, x24, x1
+    mrs     x2, cntfrq_el0
+    mul     x0, x0, x2
+    udiv    x0, x0, x22
+    udiv    x0, x0, x1
+    bl      uart_put_dec
+    adr     x0, m_mbs0
+    bl      uart_puts
+    ldp     x29, x30, [sp], #16
+    ret
+// bench_us(x0 = ticks, x1 = calls) -> x0 = tenths of microseconds per call.
+bench_us:
+    ldr     x2, =10000000
+    mul     x0, x0, x2
+    mrs     x2, cntfrq_el0
+    udiv    x0, x0, x2
+    udiv    x0, x0, x1
+    ret
+bench_nop:
+    ret
+// bench_print_tenths(x0 = tenths, x1 = suffix): prints "<n>.<d><suffix>".
+bench_print_tenths:
+    stp     x29, x30, [sp, #-32]!
+    stp     x19, x20, [sp, #16]
+    mov     x20, x1
+    mov     x2, #10
+    udiv    x19, x0, x2
+    msub    x0, x19, x2, x0
+    str     x0, [sp, #-16]!
+    mov     w0, w19
+    bl      uart_put_dec
+    mov     w0, #'.'
+    bl      uart_putc
+    ldr     x0, [sp], #16
+    bl      uart_put_dec
+    mov     x0, x20
+    bl      uart_puts
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #32
     ret
 // bench_read(x0 = share, x1 = base, x2 = chunk): NEON loads over [base + share*chunk, + chunk).
 // chunk is a multiple of 64. smp_run job contract: clobbers x0-x4, v0-v3, v16.
@@ -184,6 +291,24 @@ bench_tl1_v1:
     b.ne    1b
     ldp     x29, x30, [sp], #16
     ret
+// bench_tl1_v2: bench_tl1 with ternary_dot_packed2_v2.
+bench_tl1_v2:
+    stp     x29, x30, [sp, #-16]!
+    ldr     x4, =bench_w
+    add     x4, x4, x0, lsl #14
+    mov     x5, x1
+1:  mov     x6, #0
+2:  ldr     x0, =bench_act
+    add     x1, x4, x6, lsl #9
+    mov     x2, #BW_NB
+    bl      ternary_dot_packed2_v2
+    add     x6, x6, #1
+    cmp     x6, #L1_ROWS
+    b.lo    2b
+    subs    x5, x5, #1
+    b.ne    1b
+    ldp     x29, x30, [sp], #16
+    ret
 // bench_tdram(x0 = share, x1 = base, x2 = chunk): ternary_dot_packed2 over 512-byte rows of the
 // model file in [base + share*chunk, + chunk); chunk is a multiple of 512.
 bench_tdram:
@@ -206,11 +331,18 @@ m_r1:      .asciz "read          1 core   "
 m_r4:      .asciz "read          4 cores  "
 m_t1:      .asciz "ternary L1    1 core   "
 m_t4:      .asciz "ternary L1    4 cores  "
+m_w1:      .asciz "ternary v2 L1 1 core   "
+m_w4:      .asciz "ternary v2 L1 4 cores  "
 m_v1:      .asciz "ternary v1 L1 1 core   "
 m_v4:      .asciz "ternary v1 L1 4 cores  "
 m_d1:      .asciz "ternary DRAM  1 core   "
 m_d4:      .asciz "ternary DRAM  4 cores  "
 m_mbs:     .asciz " MB/s\r\n"
+m_disp:    .asciz "dispatch      4 cores  "
+m_mv:      .asciz "matvec up     4 cores  "
+m_mv2:     .asciz ", "
+m_usc:     .asciz " us/call\r\n"
+m_mbs0:    .asciz " MB/s"
 m_done:    .asciz "bench: done\r\n"
 m_nomodel: .asciz "bench: no model loaded\r\n"
 .section .bss

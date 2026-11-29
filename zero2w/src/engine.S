@@ -817,20 +817,15 @@ engine_forward:
     ldr     x1, [x19, #E_HB]
     bl      bitlin
     ldr     x23, [x19, #E_HB]
-40: ldr     x24, [x19, #E_HB]
-    ldr     x25, [x19, #E_F]
-41: ldr     s0, [x23], #4
-    bl      silu
-    str     s0, [x24], #4
-    subs    x25, x25, #1
-    b.ne    41b
-    ldr     x0, [x19, #E_FLAGS]
-    tbz     x0, #2, 42f
-    ldr     x0, [x19, #E_HB]
-    ldr     x1, [x19, #E_HB2]
-    mov     x2, x0
-    ldr     x3, [x19, #E_F]
-    bl      vec_mul                 // silu(gate) * up
+40: adr     x0, silu_job            // HB = silu(src), times up (HB2) when gated; four cores
+    mov     x1, x23
+    ldr     x2, [x19, #E_HB]
+    mov     x3, #0
+    ldr     x4, [x19, #E_FLAGS]
+    tbz     x4, #2, 41f
+    ldr     x3, [x19, #E_HB2]
+41: ldr     x4, [x19, #E_F]
+    bl      smp_run
 42: ldr     x0, [x19, #E_FLAGS]
     tbz     x0, #1, 43f             // sub-LN before down
     ldr     x0, [x19, #E_HB]
@@ -866,6 +861,21 @@ engine_forward:
     ldr     x3, [x19, #E_H]
     bl      norm
     PROF_T  x27
+#ifndef HEAD_F32
+    // Head input quantised once to int8 (quantize_act, per-token absmax), so head_job can use
+    // integer dot products (int8 x int4 / int8 x int8). Only for act_bits 8 models (bitnet,
+    // Falcon); float-activation models (TriLM) keep the float head, which their greedy matches
+    // need (slow tier: TriLM 560M 5 -> 4, 830M 5 -> 3 with the integer head). -DHEAD_F32 keeps
+    // the float head for every model.
+    ldr     x0, [x19, #E_ACTB]
+    cbz     x0, 1f
+    ldr     x0, [x19, #E_XB]
+    ldr     x1, [x19, #E_XQ]
+    ldr     x2, [x19, #E_H]
+    bl      quantize_act
+    str     s0, [x19, #E_ASC]
+1:
+#endif
     adr     x0, head_job
     bl      smp_run
     PROF_ADD x27, 3
@@ -997,6 +1007,75 @@ attn_job:
     ldp     x27, x28, [sp, #80]
     ldp     x29, x30, [sp], #112
     ret
+// silu_job(x0 = core, x1 = src, x2 = dst, x3 = up or 0, x4 = n): dst[i] = silu(src[i]), times
+// up[i] when x3 != 0, for this core's range smp_range(n, core). Same scalar silu and the same
+// single multiply per element as the former one-core loop plus vec_mul, so results are identical.
+silu_job:
+    stp     x29, x30, [sp, #-64]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    mov     x19, x1
+    mov     x20, x2
+    mov     x21, x3
+    mov     x1, x0
+    mov     x0, x4
+    bl      smp_range
+    mov     x22, x0                 // i
+    mov     x23, x1                 // end
+1:  cmp     x22, x23
+    b.hs    9f
+    ldr     s0, [x19, x22, lsl #2]
+    bl      silu
+    cbz     x21, 2f
+    ldr     s1, [x21, x22, lsl #2]
+    fmul    s0, s0, s1
+2:  str     s0, [x20, x22, lsl #2]
+    add     x22, x22, #1
+    b       1b
+9:  ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x29, x30, [sp], #64
+    ret
+// engine_bench(x0 = reps) -> x0 = ticks for reps calls of bitlin on layer 0's up projection (the
+// real matvec path: smp_run, tmv_job, ternary_matvec), x1 = packed bytes per call, x2 = rows,
+// x3 = cols. Returns x0 = 0 without a loaded engine. Activations are whatever is in the buffers.
+.global engine_bench
+engine_bench:
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    ldr     x19, =engine_state
+    mov     x20, x0
+    ldr     x0, [x19, #E_READY]
+    cbz     x0, 8f
+    ldr     x9, [x19, #E_XB]
+    str     x9, [x19, #E_AIN]       // float-activation models read E_AIN
+    ldr     x22, [x19, #E_LTAB]
+    ldr     x21, [x22, #(R_UP * 8)]
+    isb
+    mrs     x22, cntvct_el0
+1:  mov     x0, x21
+    ldr     x1, [x19, #E_HB2]
+    bl      bitlin
+    subs    x20, x20, #1
+    b.ne    1b
+    isb
+    mrs     x0, cntvct_el0
+    sub     x0, x0, x22
+    ldr     w2, [x21, #T_ROWS]
+    ldr     w3, [x21, #T_COLS]
+    add     x1, x3, #63
+    lsr     x1, x1, #6
+    lsl     x1, x1, #4              // packed bytes per row
+    mul     x1, x1, x2
+    b       9f
+8:  mov     x0, #0
+9:  ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x29, x30, [sp], #48
+    ret
 // head_job(x0 = core): logits for this core's range of vocabulary rows (INT8 or INT4 head)
 // from the final-normed x in E_XB. Writes only its slice of E_LOG.
 head_job:
@@ -1024,6 +1103,21 @@ head_job:
     ldr     x28, [x19, #E_LOG]
     ldr     x0, [x19, #E_HEAD4]
     cbnz    x0, 55f
+#ifndef HEAD_F32
+    ldr     x0, [x19, #E_ACTB]
+    cbz     x0, 50f                 // float-activation model: float head
+    // INT8 head: int8_matvec over this core's rows, out = float(dot) * rscale / ascale.
+    mov     x0, x25
+    ldr     x1, [x19, #E_XQ]
+    add     x2, x28, x23, lsl #2
+    sub     x3, x20, x23
+    ldr     x4, [x19, #E_H]
+    mov     x5, x26
+    add     x6, x27, x23, lsl #2
+    ldr     s0, [x19, #E_ASC]
+    bl      int8_matvec
+    b       59f
+#endif
 50: ldr     x0, [x19, #E_XB]
     mov     x1, x25
     ldr     x2, [x19, #E_H]
@@ -1043,18 +1137,36 @@ head_job:
     udiv    x22, x22, x24
     lsl     x22, x22, #2            // scale bytes per row
     madd    x27, x23, x22, x27
-56: ldr     x0, [x19, #E_XB]
+#ifndef HEAD_F32
+    ldr     x21, [x19, #E_ACTB]     // 0: float-activation model, float head
+    cbz     x21, 57f
+56: ldr     x0, [x19, #E_XQ]
+    mov     x1, x25
+    ldr     x2, [x19, #E_H]
+    mov     x3, x24
+    mov     x4, x27
+    bl      dot_i8_i4
+    ldr     s1, [x19, #E_ASC]
+    fdiv    s0, s0, s1
+    str     s0, [x28, x23, lsl #2]
+    b       58f
+#endif
+57: ldr     x0, [x19, #E_XB]
     mov     x1, x25
     ldr     x2, [x19, #E_H]
     mov     x3, x24
     mov     x4, x27
     bl      dot_f32_i4
     str     s0, [x28, x23, lsl #2]
-    add     x25, x25, x26
+58: add     x25, x25, x26
     add     x27, x27, x22
     add     x23, x23, #1
     cmp     x23, x20
-    b.lo    56b
+    b.hs    59f
+#ifndef HEAD_F32
+    cbnz    x21, 56b
+#endif
+    b       57b
 59: ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
     ldp     x23, x24, [sp, #48]

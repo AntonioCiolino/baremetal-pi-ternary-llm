@@ -34,6 +34,34 @@ Four cores, `gpu_mem=16`, serial console at 115200.
   **not yet measured on the board**. `/bench` now prints the old kernel (`ternary v1 L1`) next to
   the new one, and `/time` adds a profile line (`prof: forward F ms = ternary A + attention B +
   head C + rest D, outside forward E ms`) to show where the rest of the token time goes.
+- Board profile with v2 (Falcon, 102 tokens, `/time`): 712 ms per token = ternary 554 + head 98 +
+  rest 53 + attention 8 (+ 0.2 outside the forward pass), 1.3 tok/s. The ternary matvecs ran at about
+  715 MB/s inside the engine against 1192 MB/s for the same kernel in `/bench`.
+- Round 2 (2026-11-29), **not yet measured on the board**:
+  - kernel v3 (default): v2's arithmetic with one 16-bit accumulator per block and sum (8 instead of
+    2) and the four blocks interleaved, so the in-order A53 does not wait on the previous `sadalp`.
+    Bit-identical. `/bench` prints v1, v2 and v3 (`ternary L1`) side by side.
+  - dispatch: core 0 spins on the done count and workers poll for the next job for 500 us before
+    `wfi` (`-DSMP_NOSPIN` restores the old waits). `/bench` prints `dispatch` (us per empty job) and
+    `matvec up` (the engine's real path on layer 0's up projection, MB/s and us per call).
+  - SiLU and the gated product as a four-core job (bit-identical).
+  - integer head for int8-activation models (bitnet, Falcon): the head input is quantised once to
+    int8 and the head uses int8 x int4 / int8 x int8 dot products. Not bit-identical; greedy matches
+    against the fp32 reference are unchanged (bitnet 6/6, Falcon 3/6). TriLM (float activations)
+    keeps the float head: with the integer head its matches fell from 5 to 4 (560M) and 3 (830M).
+    `-DHEAD_F32` keeps the float head for every model.
+- Round 2 on the board (BitNet partition, kernel sent with `scripts/pi-run.sh`, 2026-11-29). Cold:
+  `ternary L1 4 cores` v1 956, v2 1207, v3 1336 MB/s; `ternary DRAM 4 cores` 1315; `dispatch` 0.4 us;
+  `matvec up` 1254 MB/s (the engine path now reaches 95% of the kernel). BitNet reply speed
+  2.4 -> 3.7 tok/s; profile per token 266 ms = ternary 220 + head 32 + rest 13 + attention 1.4.
+- Thermal throttling: the same `/bench` right after replies gave about 60% (v3 801 MB/s, matvec up
+  761, reads 1531): the firmware lowers the ARM clock toward `arm_freq_min` (600 MHz on the Zero 2 W)
+  between 80 and 85 C. The warm matvec rate matches the forward pass (about 770 MB/s), so the code
+  loses nothing; the chip slows down. Cold the same kernel gives about 5 tok/s for BitNet.
+  `/clock` reads the ARM clock, temperature and throttle flags from the firmware. `prep-sd.sh
+  --no-throttle` adds `force_turbo=1` and `arm_freq_min=1000` (85 C hard limit unchanged); whether
+  the 80-85 C throttling respects `arm_freq_min` is not yet measured. A heatsink or fan is the
+  documented fix.
 - Hardware fixes found: `uart_getc` needs RTIM as well as RXIM; trailing spaces are stripped.
 
 ## Test suites (Mac, QEMU raspi3b)

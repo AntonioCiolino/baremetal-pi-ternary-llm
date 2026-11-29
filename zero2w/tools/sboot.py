@@ -71,7 +71,16 @@ def main():
         if len(c) != 1:
             print(f"pass --port (found {c or 'no serial ports'})"); return 2
         port = c[0]
-    fd = open_port(port)
+    try:
+        fd = open_port(port)
+    except OSError as e:
+        import subprocess
+        who = subprocess.run(["lsof", port], capture_output=True, text=True).stdout.strip()
+        print(f"[sboot] cannot open {port}: {e.strerror}")
+        if who:
+            print("[sboot] another program has the port open; quit it first (screen: Ctrl-A then K):")
+            print("\n".join("  " + l for l in who.splitlines()))
+        return 1
     def read_some(t):
         r, _, _ = select.select([fd], [], [], t)
         return os.read(fd, 4096) if r else b""
