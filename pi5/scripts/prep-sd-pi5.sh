@@ -77,6 +77,10 @@ fi
 [ "$NMODELS" -le 8 ] || { echo "at most 8 models (MODEL_SLOTS)" >&2; exit 2; }
 [ "$NMODELS" -le 1 ] || [ "$SPLIT" = 0 ] || { echo "--split cannot be combined with several --model" >&2; exit 2; }
 MODEL=""; [ "$NMODELS" = 1 ] && MODEL=$MODELS
+FATMAX=4294967295             # FAT32 file size limit (4 GiB - 1)
+PART1=2147483648              # a larger model is written as m<i>.bin (exactly 2 GiB) + m<i>b.bin (the rest)
+MULTI=0; [ "$NMODELS" -gt 1 ] && MULTI=1
+if [ "$NMODELS" = 1 ] && [ "$SPLIT" = 0 ] && [ "$(wc -c < "$MODEL" | tr -d ' ')" -gt "$FATMAX" ]; then MULTI=1; fi
 pad2m() { echo $(( ($1 + 2097151) / 2097152 * 2097152 )); }      # size rounded up to a multiple of 2 MiB
 case $TARGET in
     /Volumes/*)
@@ -127,9 +131,15 @@ EOF
 fi
 # 3. config.txt (from boot/config-pi5.txt; the initramfs line is generated)
 NAMES=""
-if [ "$NMODELS" -gt 1 ]; then
+if [ "$MULTI" = 1 ]; then
     i=0
-    while [ "$i" -lt "$NMODELS" ]; do NAMES="$NAMES${NAMES:+,}m$i.bin"; i=$((i + 1)); done
+    while IFS= read -r m; do
+        NAMES="$NAMES${NAMES:+,}m$i.bin"
+        [ "$(wc -c < "$m" | tr -d ' ')" -gt "$FATMAX" ] && NAMES="$NAMES,m${i}b.bin"
+        i=$((i + 1))
+    done <<EOF
+$MODELS
+EOF
 elif [ -n "$MODEL" ]; then
     if [ "$SPLIT" -gt 0 ]; then
         mkdir -p "$B/split"
@@ -162,13 +172,22 @@ echo "need about $need MB, $free MB free on $TARGET"
 run cp "$FW/$DTB" "$TARGET/$DTB"
 run cp "$B/kernel8.img" "$TARGET/kernel8.img"
 run cp "$B/config.txt" "$TARGET/config.txt"
-if [ "$NMODELS" -gt 1 ]; then
+if [ "$MULTI" = 1 ]; then
     i=0
     while IFS= read -r m; do
-        run cp "$m" "$TARGET/m$i.bin"
-        if [ $((i + 1)) -lt "$NMODELS" ]; then       # zero pad so the next file starts on a 2 MiB boundary
-            sz=$(wc -c < "$m" | tr -d ' ')
-            run dd if=/dev/null of="$TARGET/m$i.bin" bs=1 seek="$(pad2m "$sz")" count=0 2>/dev/null
+        sz=$(wc -c < "$m" | tr -d ' ')
+        last=m$i.bin
+        if [ "$sz" -gt "$FATMAX" ]; then             # FAT32: first 2 GiB, then the rest, no gap between
+            run dd if="$m" of="$TARGET/m$i.bin" bs=1048576 count=$((PART1 / 1048576)) 2>/dev/null
+            run dd if="$m" of="$TARGET/m${i}b.bin" bs=1048576 skip=$((PART1 / 1048576)) 2>/dev/null
+            last=m${i}b.bin
+            rest=$((sz - PART1))
+        else
+            run cp "$m" "$TARGET/m$i.bin"
+            rest=$sz
+        fi
+        if [ $((i + 1)) -lt "$NMODELS" ]; then       # zero pad so the next model starts on a 2 MiB boundary
+            run dd if=/dev/null of="$TARGET/$last" bs=1 seek="$(pad2m "$rest")" count=0 2>/dev/null
         fi
         i=$((i + 1))
     done <<EOF
