@@ -17,14 +17,14 @@
 #                and self-test only (bring-up stage 1).
 # --split MB     write the model as m0, m1, ... of at most MB megabytes and list them in one
 #                initramfs line (the firmware concatenates them). The line must stay under 80 characters.
-# --ram-mb N     RAM the kernel uses, rebuilt with -DRAM_MB_SET=N (default 3072, safe on a 4 GB board).
+# --ram-mb N     RAM the kernel uses, rebuilt with -DRAM_MB_SET=N (default 8128: an 8 GB board minus 64 MB; use 3072 on a 4 GB board).
 # --single-core  build with -DSINGLE_CORE (timing comparison only).
 # --dry-run      print what would be written.
 set -e
 cd "$(dirname "$0")/.." || exit 1
 FD=/Volumes/FastDisk/ai/bitnet-baremetal
 MODEL=$FD/TinyLlama-1.1B-Chat.bin
-SPLIT=0; RAM=3072; CFLAGS=""; DRY=0; TARGET=""
+SPLIT=0; RAM=8128; CFLAGS=""; DRY=0; TARGET=""
 while [ $# -gt 0 ]; do
     case $1 in
         --model) MODEL=$2; shift 2 ;;

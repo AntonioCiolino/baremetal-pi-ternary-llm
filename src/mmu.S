@@ -22,7 +22,7 @@
 //   0x40000000 .. 0x80000000        Device-nGnRnE (ARM local peripherals)
 // Zero 2 W as listed above (one L2 table for the first GB). Pi 5 and QEMU virt (PLAT_PSCI, see
 // platform.inc): RAM_BASE .. RAM_END can span several GB, so L1 gets one entry per GB, each
-// pointing at its own L2 table (four reserved, contiguous, indexed from the GB that holds
+// pointing at its own L2 table (L2_TABLES = 8 reserved, contiguous, indexed from the GB that holds
 // RAM_BASE), 40-bit physical addresses (TCR_EL1.IPS), and the peripherals (UART) are one 1GB
 // Device-nGnRnE block at DEV_BASE (Pi 5 0x1040000000, virt 0). Everything else is unmapped.
 // All RAM is Normal, write-back cacheable, inner shareable. The page tables live in .bss
@@ -99,7 +99,7 @@ mmu_init:
     add     x6, x6, x5
     add     x7, x7, #4096
     add     x8, x8, #1
-    cmp     x8, #4
+    cmp     x8, #L2_TABLES
     b.lo    20b
 21: ldr     x1, =(D_DEVICE_BLK | DEV_BASE)
     ldr     x0, =DEV_BASE
@@ -118,7 +118,7 @@ mmu_init:
     str     x0, [x10, x7]
 5:  add     x6, x6, #0x200000
     add     x7, x7, #8
-    cmp     x7, #4, lsl #12         // 4 tables x 512 entries x 8 bytes
+    cmp     x7, #L2_TABLES, lsl #12 // L2_TABLES tables x 512 entries x 8 bytes
     b.ne    1b
 #else
     // L1[0] -> L2 table, L1[1] = 1GB Device block at 0x40000000.
@@ -332,7 +332,10 @@ l1_table: .skip 4096
 .balign 4096
 l2_table: .skip 4096
 #ifdef PLAT_PSCI
-.skip 3 * 4096                      // L2 tables for the next three GB, contiguous
+.skip (L2_TABLES - 1) * 4096        // L2 tables for the following GBs, contiguous
+.if (RAM_END - L2_ORIGIN) > (L2_TABLES << 30)
+.error "RAM_END is beyond the L2 tables reserved in mmu.S (raise L2_TABLES)"
+.endif
 #endif
 .balign 4096
 l3_guard: .skip 4096

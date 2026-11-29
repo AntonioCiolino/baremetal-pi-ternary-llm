@@ -29,12 +29,22 @@
 .equ UART_BASE,   0x3F201000
 #endif
 #ifdef PLAT_PSCI
-#ifdef RAM_MB_SET                   // build flag, e.g. a 4 GB board with less than 3072
+// Default: the 8 GB Pi 5 (the user's board) minus the top 64 MB, left unmapped because the
+// firmware may keep data near the top of RAM (unverified on hardware). RAM_MB_SET overrides it
+// (scripts/prep-sd-pi5.sh --ram-mb, e.g. 3072 on a 4 GB board; MODEL_MAX then shrinks with it).
+#ifdef RAM_MB_SET
 .equ RAM_MB,      RAM_MB_SET
 #else
-.equ RAM_MB,      3072
+.equ RAM_MB,      8128
 #endif
-.equ MODEL_MAX,   0x60000000        // 1.5 GiB
+// Model window: everything but the last 2 GiB (KV cache and scratch), at most 6 GiB, so a 7B
+// model at 4 bits (about 4.3 GB) fits on 8 GB with room for a long context.
+.if (RAM_MB - 2048) > 6144
+.equ MODEL_MAX,   0x180000000       // 6 GiB
+.else
+.equ MODEL_MAX,   ((RAM_MB - 2048) << 20)
+.endif
+.equ L2_TABLES,   8                 // mmu.S: one L2 table per GB of RAM, up to 8 GB
 #else
 // GPU_MEM_MB must equal gpu_mem in boot/config.txt (tests/run-faulttests.sh checks it).
 #ifdef GPU_MEM_MB_SET                // scripts/prep-sd.sh --gpu-mem 32

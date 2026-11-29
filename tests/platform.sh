@@ -10,7 +10,7 @@ PLATFORM=${PLATFORM:-zero2w}
 export PLATFORM
 case $PLATFORM in
     zero2w) BD=build;      KEXT=img; QEMU_MACHINE="-M raspi3b" ;;
-    virt)   BD=build-virt; KEXT=elf; QEMU_MACHINE="-M virt,virtualization=on -cpu cortex-a76 -smp 4 -m 4G" ;;
+    virt)   BD=build-virt; KEXT=elf; QEMU_MACHINE="-M virt,virtualization=on -cpu cortex-a76 -smp 4 -m 8G" ;;
     *) echo "tests/platform.sh: PLATFORM must be zero2w or virt (pi5 is built, not emulated)" >&2; exit 1 ;;
 esac
 eval "$(make -s print-consts | grep -E '^(RAM_BASE|RAM_END|MODEL_BASE|MODEL_MAX|JOB_ADDR|CHATCFG_ADDR)=')" \

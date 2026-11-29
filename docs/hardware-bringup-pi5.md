@@ -26,7 +26,7 @@ Sources read when this was written (fetched as data, none of it run):
   `bcm2712-rpi-5-b.dtb`, the file `scripts/prep-sd-pi5.sh` downloads.
 
 ## What you need
-- Raspberry Pi 5 with 4 GB or more of RAM (the build assumes 3072 MB are usable).
+- Raspberry Pi 5, 8 GB (the default build uses 8128 MB; on a 4 GB board use `--ram-mb 3072`).
 - The official 27 W USB-C supply. Four A76 cores at full load draw more than a weak supply gives.
 - micro SD card with one FAT32 partition (MBR). `scripts/prep-sd-pi5.sh` never formats or partitions.
 - A 3.3 V USB-to-UART adapter, the Raspberry Pi Debug Probe, or the ESP32 bridge in `hardware/` and
@@ -61,7 +61,7 @@ The script builds `PLATFORM=pi5` into `build/sd-pi5`, downloads the DTB once (`b
 and writes `kernel8.img`, `config.txt`, `bcm2712-rpi-5-b.dtb` and `model.bin`. It copies no
 `bootcode.bin`, `start*.elf` or `fixup*.dat`: the Pi 5 firmware is in its SPI EEPROM. Options:
 `--split 256` (model in pieces, one `initramfs` line, 80 character limit), `--ram-mb N` (default
-3072, rebuilds with `-DRAM_MB_SET=N`), `--single-core`, `--dry-run`.
+8128, rebuilds with `-DRAM_MB_SET=N`; 3072 on a 4 GB board), `--single-core`, `--dry-run`.
 The `initramfs` address in `config.txt` is `MODEL_BASE` from `make PLATFORM=pi5 print-consts`
 (`0x00800000`). `boot/config-pi5.txt` is the template: `arm_64bit=1`, `kernel=kernel8.img` (so the
 firmware does not look for `kernel_2712.img`), `disable_commandline_tags=1`, `uart_2ndstage=1`.
@@ -128,7 +128,7 @@ All of these come from documents, device trees or QEMU. None was observed on a P
 3. MPIDR Aff1 holds the core number (device tree `reg`), so the PSCI target of core n is `n << 8`.
 4. PSCI `CPU_ON` via `smc` works from EL1 (the kernel drops from EL2 itself; QEMU virt accepted `smc`).
 5. The firmware starts the kernel at EL2 at 0x80000 with the MMU off and loads `initramfs` at 0x00800000.
-6. `RAM_MB` 3072 is safe on a 4 GB board (memory the firmware reserves near the top is not mapped).
+6. `RAM_MB` 8128 is safe on an 8 GB board (the top 64 MB stay unmapped in case the firmware keeps data there). If the board crashes once the heap is in use, retry with `--ram-mb 3072`, the earlier default.
 7. The firmware loads a 1.05 GiB `initramfs` file, or several files concatenated.
 8. `ldaxr` + `wfe` / `sev` wakes the cores correctly (worked on QEMU; `-DSMP_SPIN` is the fallback).
 9. Four A76 cores at full load do not throttle badly without a heatsink or fan.
