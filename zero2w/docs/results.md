@@ -83,6 +83,10 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     token at an average position of about 185 = 0.043 ms per position (was 0.088), 2.0x faster;
     about 90 ms per token at position 2048 (was about 180). Per token now ternary 231 + head 28 +
     rest 12 + attention ms.
+  - BitNet after v4 + core 400 (2026-11-29, reached with `/model bitnet`: partition switch confirmed
+    on the board): 7.1-7.3 tok/s (was 5.8), e.g. `prompt 7 tok 944 ms, reply 16 tok 2184 ms, 7.3
+    tok/s`; per token 136 ms = ternary 104 + head 22.6 + rest 7.8 + attention 1.3 (was 169 = 133 +
+    27 + 8 + 0.8). BitNet is MHA (16 kv heads), so attn4 does not apply.
   - software prefetch (2026-11-29, `/bench` rows `DRAM pfN`): no prfm 1869 MB/s, prfm 256 / 512 /
     1024 bytes ahead 1818 / 1795 / 1803 MB/s on 4 cores. The A53's hardware prefetcher already keeps
     the stream at the memory read rate (1837 MB/s); explicit prfm only costs issue slots. The default
