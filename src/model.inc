@@ -151,7 +151,11 @@
 .equ S_STATE_SZ,  256
 .equ HEAP_BASE,   (MODEL_BASE + MODEL_MAX)
 // GPU_MEM_MB must equal gpu_mem in boot/config.txt (tests/run-faulttests.sh checks it).
+#ifdef GPU_MEM_MB_SET                // scripts/prep-sd.sh --gpu-mem 32
+.equ GPU_MEM_MB,  GPU_MEM_MB_SET
+#else
 .equ GPU_MEM_MB,  16
+#endif
 .equ RAM_END,     ((512 - GPU_MEM_MB) << 20)
 // Tokenizer (src/tokenizer.S, blob format in docs/model-format.md). TOK_MAXTEXT is the longest
 // text tok_encode accepts; the work area is TOK_WORK bytes (36 bytes per text byte plus slack).

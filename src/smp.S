@@ -16,6 +16,12 @@
 // -DSINGLE_CORE: smp_run runs the four shares one after another on core 0, so partitions
 // and results are identical to the four-core build.
 // -DSMP_MUTATE (tests only): smp_range drops the last row of every chunk.
+// -DSMP_NOWAKE (tests only, boot.S): cores 1-3 are never started, to test the fallback below.
+// Start-up check: each worker adds one to smp_online when it reaches smp_worker. smp_settle
+// (core 0, from main) waits up to 200 ms for all three, sets smp_cores to 4, or to 1 when any
+// is missing, and prints "SMP cores=N". With smp_cores != 4 smp_run runs the four shares one
+// after another on core 0 (the -DSINGLE_CORE path, same partition and results), so a core that
+// fails to start on real hardware cannot hang the engine.
 .equ J_FN,   8
 .equ J_A0,   16
 .equ J_DONE, 64
@@ -23,6 +29,8 @@
 .global smp_range
 .global smp_worker
 .global smp_rows
+.global smp_settle
+.global smp_cores
 // ARM local peripherals (BCM2836 style, also emulated by QEMU raspi3b): core N mailbox 0 is
 // written at LOCAL + 0x80 + 16 * N, read and cleared at + 0xC0 + 16 * N; its interrupt
 // enable is bit 4 of LOCAL + 0x50 + 4 * N. An idle worker sleeps in wfi (PSTATE.I stays
@@ -34,6 +42,11 @@
 // sometimes stayed in wfe after the last worker's sev (done == 3 in memory, all four vCPUs
 // asleep), so events are not used.
 .equ LOCAL_BASE, 0x40000000
+.section .rodata
+m_smp:    .asciz "SMP cores="
+m_smp1:   .asciz " (single-core build)\r\n"
+m_nl_smp: .asciz "\r\n"
+m_smpfb:  .asciz " (cores 1-3 did not start, running on core 0)\r\n"
 .section .text
 // smp_run(x0 = fn, x1..x6 = args)
 smp_run:
@@ -44,8 +57,13 @@ smp_run:
     stp     x1, x2, [x19, #J_A0]
     stp     x3, x4, [x19, #(J_A0 + 16)]
     stp     x5, x6, [x19, #(J_A0 + 32)]
-#ifdef SINGLE_CORE
-    mov     x20, #0
+#ifndef SINGLE_CORE
+    ldr     x8, =smp_cores
+    ldr     w8, [x8]
+    cmp     w8, #4
+    b.eq    5f
+#endif
+    mov     x20, #0                 // serial: shares 0-3 one after another on core 0
 1:  ldr     x9, [x19, #J_FN]
     mov     x0, x20
     ldp     x1, x2, [x19, #J_A0]
@@ -55,8 +73,9 @@ smp_run:
     add     x20, x20, #1
     cmp     x20, #4
     b.lo    1b
-#else
-    str     xzr, [x19, #J_DONE]
+#ifndef SINGLE_CORE
+    b       6f
+5:  str     xzr, [x19, #J_DONE]
     ldr     x8, [x19]
     add     x8, x8, #1
     stlr    x8, [x19]               // release: fn, args and done are visible before this
@@ -85,7 +104,50 @@ smp_run:
     mov     w2, #-1
     str     w2, [x1]
     dsb     sy
+6:
 #endif
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
+// smp_settle(): see the start-up check above. Prints one line. Clobbers x0-x12.
+smp_settle:
+    stp     x29, x30, [sp, #-32]!
+    stp     x19, x20, [sp, #16]
+    mov     w19, #1
+#ifndef SINGLE_CORE
+    mrs     x20, cntfrq_el0
+    mov     x1, #5
+    udiv    x20, x20, x1            // 200 ms in ticks
+    isb
+    mrs     x2, cntvct_el0
+    add     x20, x20, x2            // deadline
+    ldr     x1, =smp_online
+1:  ldar    x3, [x1]
+    cmp     x3, #3
+    b.eq    2f
+    isb
+    mrs     x2, cntvct_el0
+    cmp     x2, x20
+    b.lo    1b
+    b       3f
+2:  mov     w19, #4
+3:
+#endif
+    ldr     x0, =smp_cores
+    str     w19, [x0]
+    adr     x0, m_smp
+    bl      uart_puts
+    mov     w0, w19
+    bl      uart_put_dec
+#ifdef SINGLE_CORE
+    adr     x0, m_smp1
+#else
+    adr     x0, m_nl_smp
+    cmp     w19, #4
+    b.eq    4f
+    adr     x0, m_smpfb
+#endif
+4:  bl      uart_puts
     ldp     x19, x20, [sp, #16]
     ldp     x29, x30, [sp], #32
     ret
@@ -95,6 +157,11 @@ smp_worker:
     and     x19, x19, #3
     ldr     x21, =smp_job
     mov     x20, #0                 // last generation run
+    ldr     x1, =smp_online         // start-up check: count this core in
+7:  ldaxr   x2, [x1]
+    add     x2, x2, #1
+    stlxr   w3, x2, [x1]
+    cbnz    w3, 7b
     ldr     x1, =(LOCAL_BASE + 0x50)
     mov     w2, #(1 << 4)           // mailbox 0 interrupt on this core
     str     w2, [x1, x19, lsl #2]
@@ -159,4 +226,6 @@ smp_range:
 .section .bss
 .balign 64
 smp_job:  .skip 128
+smp_online: .skip 8                 // workers that reached smp_worker
+smp_cores:  .skip 8                 // cores used by smp_run (4, or 1 = serial)
 smp_rows: .skip 256

@@ -1,0 +1,102 @@
+# Hardware bring-up: Pi Zero 2 W
+
+Nothing in this project has run on real hardware yet. Everything below is tested under QEMU
+`raspi3b` only. This is the plan for the first boots, in the order that isolates problems.
+
+## What you need
+- Raspberry Pi Zero 2 W with the 40-pin header soldered (a WH works as is).
+- micro SD card (2 GB or more; the largest model is 453 MB), formatted with one FAT32 partition
+  (MBR). Raspberry Pi Imager ("Erase") or Disk Utility (MS-DOS (FAT), Master Boot Record) both do
+  this. `scripts/prep-sd.sh` never formats or partitions.
+- 5 V supply, 2 A or more, on the Pi's PWR IN micro USB port. All four cores run NEON flat out.
+- A USB-to-UART bridge at **3.3 V**: the ESP32-C6 sketch below, or any CP2102 / FTDI / CH340 3.3 V
+  adapter. Three female jumper wires.
+
+## Serial wiring (3.3 V on both sides, no level shifter)
+| Bridge | Pi Zero 2 W header |
+|---|---|
+| GND | pin 6 (GND) |
+| bridge TX (ESP32-C6: GPIO16 in the sketch) | pin 10 (GPIO15, Pi RX) |
+| bridge RX (ESP32-C6: GPIO17 in the sketch) | pin 8 (GPIO14, Pi TX) |
+
+Do not connect 5V or 3V3 between the boards. The Pi's GPIO pins are not 5 V tolerant.
+
+ESP32-C6 bridge: flash `hardware/esp32c6-uart-bridge/esp32c6-uart-bridge.ino` with the Arduino IDE
+(ESP32 core 3.x, "USB CDC On Boot: Enabled"). Check the pin numbers against your board. Before
+connecting the Pi, short GPIO16 to GPIO17 and type in the terminal: the characters must echo.
+
+Terminal on the Mac: `screen /dev/cu.usbmodem* 115200` (ESP32-C6) or `screen /dev/cu.usbserial* 115200`
+(CP2102/FTDI). Quit screen with Ctrl-A then K. A WebSerial page works too. 115200 8N1, no flow control.
+
+## Preparing the card
+```
+scripts/prep-sd.sh /Volumes/BOOT --no-model                 # stage 1: banner and self-test
+scripts/prep-sd.sh /Volumes/BOOT --model $FD/bitnet_b1_58-large.bin   # stage 2
+scripts/prep-sd.sh /Volumes/BOOT                            # stage 3: Falcon-E-1B-Instruct (default)
+```
+(`FD=/Volumes/FastDisk/ai/bitnet-baremetal`.) The script downloads the firmware once (cached in
+`build/firmware`), builds `kernel8.img` (4 cores by default), writes `config.txt` and copies the model.
+It copies both firmware pairs, because `gpu_mem=16` makes the firmware use the cut-down
+`start_cd.elf` / `fixup_cd.dat` (Raspberry Pi config.txt documentation, `start_file`). Options:
+`--split 128` (model in 128 MB pieces), `--gpu-mem 32`, `--single-core`, `--debug-fw`, `--dry-run`.
+
+## Stages
+### 1. Banner only (`--no-model`)
+Expected on the serial terminal within a few seconds of power-on:
+```
+Hello from bare-metal Pi Zero 2 W
+NEON OK
+SMP cores=4
+MODEL none
+PASS ... (about 210 lines)
+SELFTEST PASS
+```
+- Nothing at all: swap the TX/RX wires, check GND, check the terminal is at 115200. Then
+  `--debug-fw`: the firmware prints its own boot log (which files it loads) on the same UART before
+  our kernel starts. No firmware log either means the card or the firmware files are the problem.
+- Firmware log but no banner: the kernel did not start or the UART setup differs on hardware
+  (`uart_init` assumes the firmware's default 48 MHz UART clock). Note the last firmware lines.
+- `SMP cores=1 (cores 1-3 did not start, running on core 0)`: the secondary start-up (spin table at
+  0xe0/0xe8/0xf0) did not work. The engine still runs, on one core. Report it.
+- `EXCEPTION esr=... far=... elr=...`: copy the whole line; it names the faulting instruction.
+- No boot with `gpu_mem=16`: retry with `--gpu-mem 32`.
+
+### 2. BitNet large (221 MB, continuation model)
+Expected after the self-test: `MODEL ok size=...`, `ctx=0/2048`, then the `> ` prompt.
+```
+> /time
+> The capital of France is
+ Paris.
+```
+- `MODEL none` although the file is on the card: the firmware did not load it. Retry with
+  `--split 128` (several files, concatenated by the firmware). If that also fails, the total size is
+  the limit: report it (the fallback is building with `-DMODEL_LINKED`).
+- `MODEL invalid`: the file was loaded but is wrong or truncated (compare its size).
+
+### 3. Falcon-E-1B-Instruct (453 MB, instruct model)
+```
+> /time
+> What is the capital of France?
+The capital of France is Paris.
+```
+With `--gpu-mem 32` the heap is 16 MB smaller and the engine shortens the context by itself
+(`ENGINE ctx clamped`).
+
+### 4. Timing
+`/time` prints after each reply: `time: prompt P tok A ms, reply G tok B ms, T.t tok/s`, measured with
+the ARM generic timer on the board. Four cores is the default; a `--single-core` card gives the
+comparison. Record:
+
+| model | cores | prompt tok | prompt ms | reply tok | reply ms | tok/s |
+|---|---|---|---|---|---|---|
+| bitnet_b1_58-large | 4 | | | | | |
+| bitnet_b1_58-large | 1 | | | | | |
+| Falcon-E-1B-Instruct | 4 | | | | | |
+
+QEMU numbers (5.1 tok/s BitNet, about 2 tok/s Falcon on 4 cores) are emulation speed on the Mac and
+say nothing about the Pi.
+
+## Unverified on hardware
+Boot path (EL2 to EL1, MMU, caches, W^X), the secondary core start-up, `gpu_mem=16`, the firmware's
+size limit for `initramfs` files (221 to 453 MB), UART RX through `wfi` waits, the BCM2835 watchdog
+behind `/reboot`, and every speed figure.

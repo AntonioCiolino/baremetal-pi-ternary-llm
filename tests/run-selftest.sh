@@ -17,7 +17,7 @@ done
 kill "$pid" 2>/dev/null
 wait "$pid" 2>/dev/null
 cat "$out"
-if grep -aq 'SELFTEST PASS' "$out" && ! grep -aq 'FAIL' "$out"; then
+if grep -aq 'SELFTEST PASS' "$out" && ! grep -aq 'FAIL' "$out" && grep -aq 'SMP cores=4' "$out"; then
     rc=0
 else
     echo "selftest did not pass" >&2

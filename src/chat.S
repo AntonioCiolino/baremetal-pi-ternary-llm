@@ -24,6 +24,8 @@
 //     It changes nothing.
 //   - "/clear" on its own line empties the context (KV cache, position, history) and
 //     prints "context cleared" and "ctx=0/<ctx>". Otherwise the context persists.
+//   - "/time" toggles a per-reply line "time: prompt P tok A ms, reply G tok B ms, T.t tok/s"
+//     after ctx= (ARM generic timer). Off at boot.
 //   - "/system" prints the system prompt; "/system <text>" sets it and "/system off" removes it,
 //     both empty the context (the system turn belongs at the start) and print "system prompt
 //     set|off, context cleared" and ctx=0/N. Only instruct models whose template blob carries a
@@ -334,8 +336,31 @@ chat_main:
     bl      uart_puts
     bl      chat_status
     b       10b
+    // "/time": toggle the per-reply timing line (prompt and reply time from the ARM generic timer)
+48: cmp     x22, #5
+    b.ne    65f
+    adr     x1, s_time
+    mov     x2, #0
+66: ldrb    w3, [x23, x2]
+    ldrb    w4, [x1, x2]
+    cmp     w3, w4
+    b.ne    65f
+    add     x2, x2, #1
+    cmp     x2, #5
+    b.lo    66b
+    ldr     x0, =chat_timing
+    ldr     w1, [x0]
+    eor     w1, w1, #1
+    str     w1, [x0]
+    adr     x0, m_timeoff
+    adr     x2, m_timeon
+    cmp     w1, #0
+    csel    x0, x2, x0, ne
+    bl      uart_puts
+    bl      chat_status
+    b       10b
     // "/system", "/system <text>", "/system off" (x23 = line, x22 = length)
-48: cmp     x22, #7
+65: cmp     x22, #7
     b.lo    40f
     adr     x1, s_system
     mov     x2, #0
@@ -427,6 +452,7 @@ chat_main:
     bl      uart_puts
     b       10b
 15: mov     x24, x0                 // prompt token count
+    bl      chat_t_start            // /time: start of the turn
 #ifdef CHAT_TRACE
     adr     x0, m_tp
     bl      uart_puts
@@ -444,6 +470,7 @@ chat_main:
     add     x25, x25, #1
     cmp     x25, x24
     b.lo    16b
+    bl      chat_t_mid              // /time: prompt fed
     ldr     x0, =chat_kind
     ldr     w0, [x0]
     cbnz    w0, 70f                 // instruct model: its own generation loop
@@ -527,6 +554,8 @@ chat_main:
     bl      uart_puts
 #endif
     bl      chat_status
+    mov     x0, x25
+    bl      chat_t_report           // /time: one line after the status, when on
     ldr     x23, =chat_line
     b       10b
 80: adr     x0, m_fwdfail
@@ -732,6 +761,87 @@ chat_tmpl_setup:
 9:  ret
 6:  mov     w0, #1
     ret
+// Timing (/time). chat_t_start / chat_t_mid record cntvct_el0 at the start of a turn and after the
+// prompt tokens are fed; chat_t_report(x0 = generated tokens) prints, when /time is on,
+// "time: prompt <P> tok <A> ms, reply <G> tok <B> ms, <T.t> tok/s" (T = reply tokens per second).
+// The prompt count is saved by chat_t_start from x24. Clobbers x0-x12.
+chat_t_start:
+    isb
+    mrs     x0, cntvct_el0
+    ldr     x1, =chat_tbuf
+    str     x0, [x1]
+    str     x24, [x1, #16]
+    ret
+chat_t_mid:
+    isb
+    mrs     x0, cntvct_el0
+    ldr     x1, =chat_tbuf
+    str     x0, [x1, #8]
+    ret
+chat_t_report:
+    ldr     x1, =chat_timing
+    ldr     w1, [x1]
+    cbz     w1, 9f
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    mov     x19, x0                 // reply tokens
+    isb
+    mrs     x20, cntvct_el0
+    ldr     x1, =chat_tbuf
+    ldr     x21, [x1]               // start
+    ldr     x22, [x1, #8]           // prompt fed
+    adr     x0, m_tp1
+    bl      uart_puts
+    ldr     x1, =chat_tbuf
+    ldr     w0, [x1, #16]
+    bl      uart_put_dec
+    adr     x0, m_tp2
+    bl      uart_puts
+    sub     x0, x22, x21
+    bl      chat_t_ms
+    bl      uart_put_dec
+    adr     x0, m_tp3
+    bl      uart_puts
+    mov     w0, w19
+    bl      uart_put_dec
+    adr     x0, m_tp2
+    bl      uart_puts
+    sub     x0, x20, x22
+    bl      chat_t_ms
+    bl      uart_put_dec
+    adr     x0, m_tp4
+    bl      uart_puts
+    sub     x1, x20, x22            // reply ticks
+    mov     x0, #0
+    cbz     x1, 1f
+    mrs     x2, cntfrq_el0
+    mov     x3, #10
+    mul     x0, x19, x3
+    mul     x0, x0, x2
+    udiv    x0, x0, x1              // tenths of tokens per second
+1:  mov     x3, #10
+    udiv    x21, x0, x3
+    msub    x22, x21, x3, x0
+    mov     w0, w21
+    bl      uart_put_dec
+    mov     w0, #'.'
+    bl      uart_putc
+    mov     w0, w22
+    bl      uart_put_dec
+    adr     x0, m_tp5
+    bl      uart_puts
+    ldp     x21, x22, [sp, #32]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #48
+9:  ret
+// chat_t_ms(x0 = ticks) -> w0 = milliseconds
+chat_t_ms:
+    mov     x1, #1000
+    mul     x0, x0, x1
+    mrs     x1, cntfrq_el0
+    udiv    x0, x0, x1
+    ret
 // Prints "ctx=<x21>/<engine ctx>" and a newline. Uses x20, x21.
 chat_status:
     stp     x29, x30, [sp, #-16]!
@@ -757,6 +867,14 @@ m_cleared:  .asciz "context cleared\r\n"
 s_clear:    .ascii "/clear"
 s_context:  .ascii "/context"
 s_system:   .ascii "/system"
+s_time:     .ascii "/time"
+m_timeon:   .asciz "timing on\r\n"
+m_timeoff:  .asciz "timing off\r\n"
+m_tp1:      .asciz "time: prompt "
+m_tp2:      .asciz " tok "
+m_tp3:      .asciz " ms, reply "
+m_tp4:      .asciz " ms, "
+m_tp5:      .asciz " tok/s\r\n"
 m_sys:      .asciz "system: "
 m_sysnone:  .asciz "(none)"
 m_sysns:    .asciz "system prompt not supported by this model\r\n"
@@ -790,6 +908,8 @@ chat_tl:       .skip 48             // and their lengths
 chat_has_sys:  .skip 8              // 1 when the template has a system turn
 chat_sys_len:  .skip 8              // current system prompt length (0: none)
 chat_sys:      .skip CHAT_LINE      // current system prompt text
+chat_timing:   .skip 8              // 1 when /time is on
+chat_tbuf:     .skip 24             // turn start, prompt fed (cntvct), prompt token count
 #ifdef CHAT_TRACE
 chat_maxgen:   .skip 8              // runtime caps (chat_cfg)
 chat_maxgen_i: .skip 8

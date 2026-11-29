@@ -208,7 +208,7 @@ if [ "$1" = "--slow" ]; then
 fi
 # ---- Default tier: tiny models only. Independent groups run as background QEMU jobs; their
 # output goes to $T/res-<group>.txt and is printed in a fixed order afterwards.
-build_all "build/llm|-DLLM_JOB" "build/llm-1c|-DLLM_JOB -DSINGLE_CORE" \
+build_all "build/llm|-DLLM_JOB" "build/llm-1c|-DLLM_JOB -DSINGLE_CORE" "build/llm-nowake|-DLLM_JOB -DSMP_NOWAKE" \
     "build/llm-smpmut|-DLLM_JOB -DSMP_MUTATE" "build/llm-tokmut|-DLLM_JOB -DTOK_MUTATE" \
     "build/llm-mut1|-DLLM_JOB -DENGINE_MUTATE=1" "build/llm-mut2|-DLLM_JOB -DENGINE_MUTATE=2" \
     "build/llm-mut3|-DLLM_JOB -DENGINE_MUTATE=3" \
@@ -252,6 +252,18 @@ g_switch() {
     fi
     run_job $K1 "$T/switch.job" "$T/out1c-switch.txt" 20 "$T/tiny-base.bin@0x00800000" "$T/tiny-odd.bin@0x01000000"
     same_1c switch "$T/out-switch.txt" "$T/out1c-switch.txt"
+}
+# Start-up fallback (-DSMP_NOWAKE: cores 1-3 never started): smp_settle must report one core and
+# the engine must give the same output as the four-core kernel, serially on core 0, not hang.
+g_nowake() {
+    run_job build/llm-nowake/kernel8.img "$T/seq.job" "$T/out-nowake.txt" 20 "$T/tiny-base.bin@0x00800000"
+    if grep -aq "SMP cores=1 (cores 1-3 did not start" "$T/out-nowake.txt" \
+        && "$PY" tools/llm_test.py same-output "$T/out-nowake.txt" "$T/out-base.txt" >/dev/null \
+        && grep -aq "SMP cores=4" "$T/out-base.txt"; then
+        echo "PASS smp start-up fallback (cores 1-3 missing -> core 0 alone, same output)"
+    else
+        fail "smp start-up fallback"
+    fi
 }
 # Partition mutation (-DSMP_MUTATE: smp_range drops the last row of every chunk): both the
 # reference comparison and the 1c/4c comparison must fail.
@@ -362,6 +374,12 @@ g_chat_system() {
     else
         cat "$T/chat-system.txt"; fail "chat system prompt"
     fi
+    if ct chat-time.txt tiny-instruct "/time|the world|in a|/time|hello in" $CK --maxgen 8 --maxgen-i 12 \
+        && ct chat-time-cont.txt tiny-base "/time|the world|/time" $CK --maxgen 8; then
+        echo "PASS chat /time timing line"
+    else
+        cat "$T/chat-time.txt" "$T/chat-time-cont.txt"; fail "chat /time"
+    fi
     if ct chat-system-cont.txt tiny-base "the world|/system be short|hello in" $CK --maxgen 8; then
         echo "PASS chat system prompt refused on a continuation model"
     else
@@ -457,6 +475,7 @@ for g in $GROUPS_ORDER; do
     pids="$pids $!"
 done
 for p in $pids; do wait "$p"; done
-for g in $GROUPS_ORDER; do cat "$T/res-$g.txt"; done
+( g_nowake ) >"$T/res-nowake.txt" 2>&1
+for g in $GROUPS_ORDER nowake; do cat "$T/res-$g.txt"; done
 cat "$T"/res-*.txt | grep -aq '^FAIL' && rc=1
 exit $rc

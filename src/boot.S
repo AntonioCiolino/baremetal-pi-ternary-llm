@@ -6,6 +6,7 @@
 
 .equ PERI_BASE, 0x3F000000
 .equ GPFSEL1,   PERI_BASE + 0x200004
+.equ GPFSEL3,   PERI_BASE + 0x20000C
 .equ GPPUD,     PERI_BASE + 0x200094
 .equ GPPUDCLK0, PERI_BASE + 0x200098
 .equ UART0_DR,   PERI_BASE + 0x201000
@@ -82,7 +83,7 @@ _start:
     str     xzr, [x0], #8
     b       1b
 2:
-#ifndef SINGLE_CORE
+#if !defined(SINGLE_CORE) && !defined(SMP_NOWAKE)
     // Wake cores 1-3: the firmware stub (and QEMU's raspi3b boot stub) spins on one
     // 8-byte slot per core at 0xe0, 0xe8, 0xf0 and branches to the address stored there.
     // The MMU is still off, so the stores reach RAM directly.
@@ -154,6 +155,13 @@ uart_init:
     bic     w2, w2, w3
     ldr     w3, =((4 << 12) | (4 << 15))
     orr     w2, w2, w3
+    str     w2, [x1]
+    // GPIO32/33 -> input: the firmware may route UART0 to the Bluetooth pins (ALT3); release them
+    // so the PL011 RX is only driven from GPIO15 (header pin 10). No effect under QEMU.
+    ldr     x1, =GPFSEL3
+    ldr     w2, [x1]
+    ldr     w3, =((7 << 6) | (7 << 9))
+    bic     w2, w2, w3
     str     w2, [x1]
     // disable pull-up/down on 14 and 15
     ldr     x1, =GPPUD

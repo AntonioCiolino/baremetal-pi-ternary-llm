@@ -27,6 +27,7 @@ main:
     movi    v0.16b, #0              // would trap if NEON were disabled
     adr     x0, neon_ok
     bl      uart_puts
+    bl      smp_settle              // SMP cores=N (falls back to core 0 alone)
     bl      model_report
 #ifdef LLM_JOB
     bl      llm_job                 // engine test mode (llmjob.S), no self-test

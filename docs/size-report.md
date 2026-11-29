@@ -1,5 +1,7 @@
 # Size report
 
+**Current (after /system, /time and the SMP start-up check):** `build/kernel8.img` 37,812 bytes, `llvm-size` text 35,640 (code + read-only data), bss 2,216,792 (not in the image). The sections below record earlier measurements.
+
 Default build (separate model file, no embedded model), `./build.sh`, measured with `llvm-size` on `build/kernel8.elf`.
 
 | Item | Bytes |

@@ -1,12 +1,11 @@
-# Copy to the FAT boot partition of the SD card, next to
-# bootcode.bin, start.elf, fixup.dat (from github.com/raspberrypi/firmware /boot).
+# Boot config for the Pi Zero 2 W. scripts/prep-sd.sh writes this file to the SD card together with
+# the firmware (bootcode.bin, start*.elf, fixup*.dat; gpu_mem=16 uses start_cd.elf/fixup_cd.dat),
+# kernel8.img and the model. The kernel routes the PL011 to GPIO14/15 itself (no device tree).
 arm_64bit=1
 kernel=kernel8.img
 enable_uart=1
-# Free PL011 (UART0) from Bluetooth so it appears on GPIO14/15
-dtoverlay=disable-bt
 disable_commandline_tags=1
-# ARM gets 512 MB minus this. Must equal GPU_MEM_MB in src/mmu.S (RAM_END).
+# ARM gets 512 MB minus this. Must equal GPU_MEM_MB in src/model.inc (RAM_END); 32 is the fallback.
 gpu_mem=16
 # Model file, loaded by the firmware at MODEL_BASE (src/model.inc). Not "=" syntax.
 # Build with -DMODEL_LINKED instead to embed the model in kernel8.img.

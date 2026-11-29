@@ -249,7 +249,8 @@ def cmd_same_output(a, b):
     """1-core vs 4-core identity: the two UART logs must be byte-identical except the 'LLM time'
     lines (wall time). Needs at least one SEQ in each."""
     def lines(p):
-        return [l for l in open(p, "rb").read().split(b"\n") if not l.startswith(b"LLM time")]
+        return [l for l in open(p, "rb").read().split(b"\n")
+                if not l.startswith(b"LLM time") and not l.startswith(b"SMP cores")]
     la, lb = lines(a), lines(b)
     if not any(l.startswith(b"LLM gen") for l in la):
         print(f"FAIL {a}: no LLM gen line")

@@ -45,7 +45,7 @@ run_case 7 unmapped_gap    96000006 000000001f000000
 run_case 8 write_model     9600004e 0000000000800000
 run_case 9 core1_stack_overflow 96000047 00000000002 1
 run_case 10 core3_null_read 96000007 0000000000000000 3
-gpu=$(sed -n 's/^\.equ GPU_MEM_MB, *\([0-9]*\).*/\1/p' src/model.inc)
+gpu=$(sed -n 's/^\.equ GPU_MEM_MB, *\([0-9][0-9]*\).*/\1/p' src/model.inc)
 cfg=$(sed -n 's/^gpu_mem=\([0-9]*\).*/\1/p' boot/config.txt)
 if [ -n "$gpu" ] && [ "$gpu" = "$cfg" ]; then echo "PASS gpu_mem $cfg MB matches RAM_END"
 else fail "GPU_MEM_MB in model.inc ('$gpu') != gpu_mem in config.txt ('$cfg')"; fi

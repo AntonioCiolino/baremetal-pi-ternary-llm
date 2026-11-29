@@ -51,7 +51,7 @@ def penalize(logits, seq):
             logits[t] = l * PEN if l <= 0 else l / PEN
 def is_cmd(t):
     """Console lines the kernel handles itself (no model reply, no CHAT trace)."""
-    return t == "/clear" or t == "/system" or t.startswith("/system ")
+    return t in ("/clear", "/time", "/system") or t.startswith("/system ")
 class SysState:
     """System prompt state of src/chat.S: supported when the template blob has a system turn
     (strings 4-6), starts as the model's default prompt, changed by /system lines."""
@@ -60,10 +60,14 @@ class SysState:
         self.ok = s is not None
         self.sp, self.ss, d = (x.decode() for x in s) if s else ("", "", "")
         self.text = d
+        self.timing = False
     def command(self, t):
         """-> (empties the context, bytes the kernel prints)"""
         if t == "/clear":
             return True, b"context cleared"
+        if t == "/time":
+            self.timing = not self.timing
+            return False, b"timing on" if self.timing else b"timing off"
         if not self.ok:
             return False, b"system prompt not supported by this model"
         arg = t[8:]
@@ -125,7 +129,7 @@ def simulate(path, turns, maxgen, pen=True, stop=True):
                 printed += sum(1 for c in d if c > 0x20)
                 pend = d[-1:] in (b".", b"!", b"?")
             feed(t)
-        out.append(dict(prompt=ids, gen=gen, reply=reply, pos=len(seq), ctx=ctx))
+        out.append(dict(prompt=ids, gen=gen, reply=reply, pos=len(seq), ctx=ctx, timing=sst.timing))
     return out, resets
 def simulate_instruct(m, bt, turns, maxgen_i, pen=True):
     """Instruct models (header H_CHAT == 1): turn text = [separator when the context is not empty]
@@ -175,7 +179,7 @@ def simulate_instruct(m, bt, turns, maxgen_i, pen=True):
         if len(gen) == maxgen_i and (not gen or gen[-1] != stop) and stop >= 0:
             gen.append(stop)                    # cap reached: the stop id is fed too (src/chat.S 75:)
             feed(stop)
-        out.append(dict(prompt=ids, gen=gen, reply=reply, pos=len(seq), ctx=ctx))
+        out.append(dict(prompt=ids, gen=gen, reply=reply, pos=len(seq), ctx=ctx, timing=sst.timing))
     return out, resets
 class RealEnv:
     """Adapter of a packed model file for follow(): ids, template and an incremental session."""
@@ -285,7 +289,7 @@ def follow(env, turns, kernel, maxgen, maxgen_i, margin, pen=True, stop=True):
                     errs.append(f"turn {turn}: cap reached, the stop id was not fed")
         if i != len(kg):
             errs.append(f"turn {turn}: kernel gen has {len(kg)} tokens, replay consumed {i}")
-        out.append(dict(prompt=ids, gen=gen, reply=reply, pos=len(seq), ctx=ctx))
+        out.append(dict(prompt=ids, gen=gen, reply=reply, pos=len(seq), ctx=ctx, timing=sst.timing))
         if errs:
             break
     return out, resets, ties, errs
@@ -429,8 +433,15 @@ def main():
         if ge != e["gen"]: bad(f"turn {i} gen ids {ge} != ref {e['gen']}")
         if pos != e["pos"] or ctx != e["ctx"]: bad(f"turn {i} ctx={pos}/{ctx} != ref {e['pos']}/{e['ctx']}")
         if reply != e["reply"]: bad(f"turn {i} reply {reply!r} != decoded ref {e['reply']!r}")
+        tl = re.search(rb"ctx=\d+/\d+\r\ntime: prompt (\d+) tok \d+ ms, reply (\d+) tok \d+ ms, \d+\.\d tok/s", part)
+        if e.get("timing"):
+            if not tl or int(tl.group(1)) != len(pr) or int(tl.group(2)) != len(ge):
+                bad(f"turn {i}: no or wrong timing line (want prompt {len(pr)} tok, reply {len(ge)} tok)")
+        elif b"time: prompt" in part:
+            bad(f"turn {i}: timing line printed while /time is off")
         if ok:
-            print(f"PASS chat turn {i}: prompt {len(pr)} tokens, gen {len(ge)} tokens, ctx={pos}/{ctx}")
+            print(f"PASS chat turn {i}: prompt {len(pr)} tokens, gen {len(ge)} tokens, ctx={pos}/{ctx}"
+                  + (" (timing line ok)" if e.get("timing") else ""))
         prev = pos
     nseen = txt.count(b"ctx full, reset")
     if nseen != nres:
