@@ -4,8 +4,9 @@ previous line. Boots a prompt-loop kernel with a tiny model under QEMU (stdio se
   "the world\\r"              an ordinary turn
   ESC [ A, "\\r"              the up arrow brings back "the world"; the same turn runs again
   ESC [ B, ESC [ C, ESC O P, "hi\\r"   down, right and F1 are dropped: the line is "hi"
-  "the world\\rx"            a key waiting when the reply starts ends it at once: no generated ids
+  "the world\\r" ESC          Esc waiting when the reply starts ends it at once: no generated ids
                             (needs a -DCHAT_TRACE kernel: "CHAT gen:" with nothing after it)
+  "the world\\rx" ESC [ A    other keys and arrow sequences do not end it (ids generated)
 Usage: lineedit_test.py MODEL.bin KERNEL.img [--timeout S]. Exit 0 when all checks pass."""
 import queue, subprocess, sys, threading, time
 
@@ -37,7 +38,7 @@ def main(a):
     try:
         if not wait_for(b"\r\n> ", 0):
             print("FAIL no prompt"); return 1
-        turns = [b"the world\r", b"\x1b[A\r", b"\x1b[B\x1b[C\x1bOPhi\r", b"the world\rx"]
+        turns = [b"the world\r", b"\x1b[A\r", b"\x1b[B\x1b[C\x1bOPhi\r", b"the world\r\x1b", b"the world\rx\x1b[A"]
         marks = []
         for t in turns:
             marks.append(len(got))
@@ -48,7 +49,7 @@ def main(a):
                 for i in range(len(marks))]
         def reply(seg):                          # text up to the ctx= line
             return seg.split(b"ctx=")[0]
-        r0, r1, r2, r3 = (reply(s) for s in segs)
+        r0, r1, r2, r3, r4 = (reply(s) for s in segs)
         if not r0.startswith(b"the world\r\n"):
             print("FAIL turn 0 echo %r" % r0[:40]); ok = False
         if not r1.startswith(b"the world\r\n"):
@@ -56,9 +57,11 @@ def main(a):
         if b"[" in r2.split(b"\r\n")[0] or not r2.startswith(b"hi\r\n"):
             print("FAIL escape sequences not dropped: %r" % r2[:40]); ok = False
         if b"CHAT gen:\r\n" not in r3:
-            print("FAIL a key during the reply did not end it: %r" % r3[-80:]); ok = False
+            print("FAIL Esc during the reply did not end it: %r" % r3[-80:]); ok = False
+        if b"CHAT gen:\r\n" in r4 or b"CHAT gen: " not in r4:
+            print("FAIL another key or an arrow sequence ended the reply: %r" % r4[-80:]); ok = False
         if ok:
-            print("PASS any key ends a reply")
+            print("PASS Esc ends a reply, other keys and arrow keys do not")
         if ok:
             print("PASS line editor: up arrow recalls the line, other escape sequences dropped")
         return 0 if ok else 1

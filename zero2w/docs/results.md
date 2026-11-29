@@ -55,7 +55,7 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     3.3 tok/s; after `/clear` a turn fed 16 of 61 prompt ids (system-turn cache) in 4.8 s.
   - loop guard (instruct replies): when the last 16 generated ids repeat 16 consecutive ids that
     start earlier in the same reply, the reply ends as at the cap (Falcon looped a 60-70 token
-    paragraph that the 64-token penalty window could not see). Any key ends a reply.
+    paragraph that the 64-token penalty window could not see). Esc ends a reply.
   - slow tier after v4 + system-turn cache (2026-11-29): bitnet 6/6, TriLM 560M 5/6, TriLM 830M 5/6,
     Falcon 3/6, tokenizers and chat all PASS (unchanged).
   - 1200 MHz (`--overclock 1200`, firmware voltage 1250 mV, core 250 MHz, SDRAM 400 MHz): `/bench`

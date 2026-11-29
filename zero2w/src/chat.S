@@ -57,8 +57,9 @@
 // When the cap is reached instead, the stop id is fed and listed too (-DCHAT_CAPNOSTOP: not).
 // Loop guard: after each printed token, when the last LOOP_N (16) generated ids equal LOOP_N
 // consecutive ids starting earlier in the same reply, the reply ends as at the cap (stop id fed;
-// -DCHAT_NOLOOP turns it off, mutation test). Any key received while a reply is generated ends it
-// before the next token (continuation: as a stop; instruct: as the cap); the key is dropped.
+// -DCHAT_NOLOOP turns it off, mutation test). Esc received while a reply is generated ends it
+// before the next token (continuation: as a stop; instruct: as the cap); other keys and arrow-key
+// sequences are dropped (chat_escpoll).
 // "CHAT gen:" lists the generated ids including that stop id. A context-full reset in the
 // middle of an instruct turn drops everything before it, including the BOS and the first
 // '<|im_start|>' of an earlier turn; the turn continues at position 0.
@@ -203,6 +204,57 @@ chat_penalize:
 5:  add     x4, x4, #1
     b       1b
 9:  ret
+// chat_escpoll -> w0 = 1 when Esc on its own was received since the last call. Reads every waiting
+// byte (other keys are dropped). After an Esc it waits up to 10 ms for a following byte: '[' or
+// 'O' starts an arrow or function key sequence (ESC [ A ...), which is read to its final byte
+// (0x40..0x7E) and ignored. Clobbers x0-x5.
+chat_escpoll:
+    stp     x29, x30, [sp, #-16]!
+    mov     x5, #0                  // result
+1:  bl      uart_poll
+    tbnz    w0, #31, 9f             // nothing (more) waiting
+    cmp     w0, #27
+    b.ne    1b
+    mrs     x3, cntfrq_el0
+    mov     x4, #100
+    udiv    x3, x3, x4              // 10 ms in ticks
+    isb
+    mrs     x4, cntvct_el0
+    add     x4, x4, x3              // deadline
+2:  bl      uart_poll
+    tbz     w0, #31, 3f
+    isb
+    mrs     x3, cntvct_el0
+    cmp     x3, x4
+    b.lo    2b
+    mov     x5, #1                  // Esc alone
+    b       1b
+3:  cmp     w0, #'['
+    b.eq    4f
+    cmp     w0, #'O'
+    b.eq    4f
+    mov     x5, #1                  // Esc, then some other key: still an Esc
+    cmp     w0, #27
+    b.ne    1b
+    b       2b                      // another Esc: look at what follows it
+4:  isb                             // sequence: read up to the final byte (or 10 ms of silence)
+    mrs     x4, cntvct_el0
+    mrs     x3, cntfrq_el0
+    lsr     x3, x3, #7
+    add     x4, x4, x3
+5:  bl      uart_poll
+    tbz     w0, #31, 6f
+    isb
+    mrs     x3, cntvct_el0
+    cmp     x3, x4
+    b.lo    5b
+    b       1b
+6:  cmp     w0, #0x40
+    b.lo    5b
+    b       1b
+9:  mov     w0, w5
+    ldp     x29, x30, [sp], #16
+    ret
 // chat_loopchk(x0 = gen ids, x1 = n) -> w0 = 1 when the last LOOP_N ids equal LOOP_N consecutive
 // ids that start earlier in the same reply (gen[j..j+LOOP_N) == gen[n-LOOP_N..n), j < n-LOOP_N).
 // Clobbers x0-x7.
@@ -702,8 +754,8 @@ chat_main:
     cmp     x25, #CHAT_MAXGEN
 #endif
     b.hs    20f
-    bl      uart_poll               // any key ends the reply (the byte is dropped)
-    tbz     w0, #31, 20f
+    bl      chat_escpoll            // Esc ends the reply
+    cbnz    w0, 20f
 #ifndef CHAT_NOPEN
     bl      chat_penalize
 #endif
@@ -842,8 +894,8 @@ chat_main:
     cmp     x25, #CHAT_MAXGEN_I
 #endif
     b.hs    75f
-    bl      uart_poll               // any key ends the reply like the cap (stop id fed)
-    tbz     w0, #31, 75f
+    bl      chat_escpoll            // Esc ends the reply like the cap (stop id fed)
+    cbnz    w0, 75f
 #ifndef CHAT_NOPEN
     bl      chat_penalize
 #endif
