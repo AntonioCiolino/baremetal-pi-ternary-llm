@@ -186,6 +186,8 @@ def simulate(path, turns, maxgen, pen=True, stop=True):
                 printed += sum(1 for c in d if c > 0x20)
                 pend = d[-1:] in (b".", b"!", b"?")
             feed(t)
+            if loop_hit(gen):
+                break                           # loop guard (src/chat.S chat_loopchk)
         out.append(dict(prompt=ids, gen=gen, reply=reply, pos=len(seq), ctx=ctx, timing=sst.timing))
     return out, resets
 def simulate_instruct(m, bt, turns, maxgen_i, pen=True):
@@ -352,6 +354,8 @@ def follow(env, turns, kernel, maxgen, maxgen_i, margin, pen=True, stop=True):
                 printed += sum(1 for c in d if c > 0x20)
                 pend = d[-1:] in (b".", b"!", b"?")
             feed(k)
+            if loop_hit(gen):
+                break                       # loop guard ends a continuation reply
         if len(gen) >= cap or (env.instruct and gen and gen[-1] != stp and loop_hit(gen)):
             if env.instruct and stp >= 0 and (not gen or gen[-1] != stp):
                 if i < len(kg) and kg[i] == stp:

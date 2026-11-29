@@ -55,9 +55,9 @@
 // (<|im_end|>: not printed, but fed, so the context ends with it as in the chat template; the
 // separator of the next turn supplies the '\n'), or after CHAT_MAXGEN_I (default 1024) tokens.
 // When the cap is reached instead, the stop id is fed and listed too (-DCHAT_CAPNOSTOP: not).
-// Loop guard: after each printed token, when the last LOOP_N (16) generated ids equal LOOP_N
-// consecutive ids starting earlier in the same reply, the reply ends as at the cap (stop id fed;
-// -DCHAT_NOLOOP turns it off, mutation test). Esc received while a reply is generated ends it
+// Loop guard (instruct and continuation replies): after each printed and fed token, when the last
+// LOOP_N (16) generated ids equal LOOP_N consecutive ids starting earlier in the same reply, the
+// reply ends as at the cap (instruct: stop id fed; -DCHAT_NOLOOP turns it off, mutation test). Esc received while a reply is generated ends it
 // before the next token (continuation: as a stop; instruct: as the cap); other keys and arrow-key
 // sequences are dropped (chat_escpoll).
 // "CHAT gen:" lists the generated ids including that stop id. A context-full reset in the
@@ -92,7 +92,7 @@
 .equ SAMP_KMAX,  64                 // largest /topk
 .equ SAMP_KDEF,  40                 // default /topk
 .equ CHAT_HIST,  64                 // repetition penalty window, tokens (power of two)
-.equ LOOP_N,     16                 // loop guard: an instruct reply ends when its last LOOP_N ids repeat
+.equ LOOP_N,     16                 // loop guard: a reply ends when its last LOOP_N ids repeat
 .equ PEN_1_1,    0x3F8CCCCD         // 1.1f
 .equ SYS_IDS,    512                // longest system part kept in the system-turn cache, ids
 .global chat_main
@@ -809,8 +809,14 @@ chat_main:
     mov     x22, #0
 19: mov     w0, w24
     bl      chat_feed
-    cbnz    x0, 17b
-    b       80f
+    cbz     x0, 80f
+#ifndef CHAT_NOLOOP
+    mov     x0, x28
+    mov     x1, x25
+    bl      chat_loopchk            // the reply repeats itself: end it (the token stays fed)
+    cbnz    w0, 20f
+#endif
+    b       17b
 20: adr     x0, m_nl
     bl      uart_puts
 #ifdef CHAT_TRACE

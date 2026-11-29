@@ -442,6 +442,18 @@ g_chat_loop() {
     else
         echo "PASS chat loop guard mutation detected"
     fi
+    # Continuation replies: tiny-base repeats one token; with a 64-token cap the reply ends after
+    # 17 ids (16 repeat the first). The no-loop kernel runs to the cap: no match.
+    if ct chat-loopc.txt tiny-base "the world|hello in" build/chat-t-nopen/kernel8.img --nopen --maxgen 64; then
+        echo "PASS chat loop guard ends a repeating continuation reply"
+    else
+        cat "$T/chat-loopc.txt"; fail "chat loop guard (continuation)"
+    fi
+    if ct chat-loopc-mut.txt tiny-base "the world|hello in" build/chat-t-noloop/kernel8.img --nopen --maxgen 64; then
+        fail "CHAT_NOLOOP kernel matched the continuation simulation"
+    else
+        echo "PASS chat continuation loop guard mutation detected"
+    fi
 }
 g_chat_instructsmall() {
     if ct chat-instructsmall.txt tiny-instructsmall "the world|in a|hello in|of the" $CK --maxgen 8 --maxgen-i 12 --expect-reset; then
