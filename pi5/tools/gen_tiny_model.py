@@ -32,6 +32,10 @@ qwen2i4 / llamai4 (FLAG_QACT, FEAT-002): INT4 group-64 layer tensors with int8 g
 activations, float activations otherwise (act_bits 0). qwen2i4: Qwen2-like (q/k/v biases, tokenizer kind 3),
 hidden 128, ffn 192, 4 heads of 32, 2 kv heads, untied INT4 head with group 64 (the sdot head path).
 llamai4: hidden 64, ffn 128, tied INT4 embedding/head with group 32 (the float head path), no sub-LN.
+fim (FEAT-004): qwen2 (vocab 320) plus chat kind 2 (FIM-capable base model): template strings <|fim_prefix|>,
+<|fim_suffix|>, <|fim_middle|>, six added tokens at the end of the vocabulary (fim_prefix V-6, fim_suffix V-5,
+fim_middle V-4, then <|endoftext|> V-3 = H_STOP, <|im_start|> V-2, <|im_end|> V-1), H_STOPMIN1 = V-2 (ids >= V-3
+end a completion), name "coder".
 i4bad: FLAG_QACT with hidden 80 (not a multiple of 64): the engine must reject it (ENGINE FAIL 1).
 bigctx: base with ctx 16384 (engine ctx clamp test: loaded just below RAM_END the int8 KV cache
 for 16384 tokens does not fit in the heap)."""
@@ -41,7 +45,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modelfile as mf
 
 VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf", "smallctx", "bigctx", "int4", "int4odd", "falcon", "instruct", "instructsmall",
-            "llama", "llamaodd", "llamainst", "qwen2", "qwen3", "qwen2i4", "llamai4", "i4bad")
+            "llama", "llamaodd", "llamainst", "qwen2", "qwen3", "qwen2i4", "llamai4", "i4bad", "fim")
 
 
 SP_PIECES = ["\u2581", "\u2581t", "\u2581th", "\u2581the", "th", "the", "he", "\u2581a", "a", "t", "h",
@@ -55,7 +59,7 @@ BPE_MERGES = ["\u0120 t", "h e", "\u0120t he", "i n", "in g", "\u0120 a", "a n",
 # pre-tokeniser must never apply (digits are single pieces, punctuation runs are separate pieces).
 FALCON_MERGES = BPE_MERGES + ["1 2", "12 3", "3 4", ". .", ".. .", ", \u0120", "\u0120 \u0120", "\u010a \u010a",
                               "t .", "e ,", "\u0120 1", "! !", "- -", "' s", "s ."]
-def tiny_vocab(V, kind):
+def tiny_vocab(V, kind, fim=False):
     """Synthetic tokenizer blob. kind 0 (SentencePiece): <unk> <s> </s>, 256 <0xNN> byte
     tokens, SP_PIECES with descending scores, filler pieces; no merges. kind 1 (byte-level
     BPE): 256 GPT-2 byte characters, one token per merge, filler, then the added tokens
@@ -79,9 +83,13 @@ def tiny_vocab(V, kind):
     for m in merges:
         toks.append(m.replace(b" ", b""))
     ty = [mf.TOK_NORMAL] * len(toks)
-    while len(toks) < V - 3:
+    while len(toks) < V - (6 if fim else 3):
         toks.append(b"zz%d" % len(toks))
         ty.append(mf.TOK_NORMAL)
+    if fim:
+        toks += [b"<|fim_prefix|>", b"<|fim_suffix|>", b"<|fim_middle|>", b"<|endoftext|>", b"<|im_start|>", b"<|im_end|>"]
+        ty += [mf.TOK_USER] * 3 + [mf.TOK_CONTROL] * 3
+        return mf.tok_blob(toks, [0.0] * V, ty, merges, kind=kind, added=list(range(V - 6, V)))
     if kind == 3:
         toks += [b"<|im_start|>", b"<|im_end|>", b"<|fim_prefix|>"]
         ty += [mf.TOK_CONTROL, mf.TOK_CONTROL, mf.TOK_USER]   # as Qwen: fim tokens are not special
@@ -95,7 +103,7 @@ def tiny_vocab(V, kind):
 def make(variant="base", seed=1):
     rng = np.random.default_rng(seed)
     conv = variant in ("llama", "llamaodd", "llamainst")
-    qw = variant in ("qwen2", "qwen3", "qwen2i4")
+    qw = variant in ("qwen2", "qwen3", "qwen2i4", "fim")
     i4l = variant in ("qwen2i4", "llamai4", "i4bad")
     if variant in ("odd", "oddf", "llamaodd"):
         L, H, F, NH, NKV, HD, V, CTX = 3, 80, 176, 3, 1, 48, 300, 64
@@ -112,8 +120,8 @@ def make(variant="base", seed=1):
     elif variant == "int4odd":   # tied INT4 embedding/head, hidden 96 group 32 (3 groups), HD 24
         L, H, F, NH, NKV, HD, V, CTX = 2, 96, 144, 4, 2, 24, 300, 128
     else:
-        L, H, F, NH, HD, V, CTX = 2, 64, 128, 4, 16, 300, 128
-        NKV = 2 if variant in ("gqa", "falcon", "instruct", "instructsmall", "llama", "llamainst", "qwen2") else 4
+        L, H, F, NH, HD, V, CTX = 2, 64, 128, 4, 16, 320 if variant == "fim" else 300, 128
+        NKV = 2 if variant in ("gqa", "falcon", "instruct", "instructsmall", "llama", "llamainst", "qwen2", "fim") else 4
         if variant == "smallctx":
             CTX = 24
         if variant == "instructsmall":
@@ -121,13 +129,13 @@ def make(variant="base", seed=1):
         if variant == "bigctx":
             CTX = 16384
     flags = 0 if variant == "oddf" else mf.FLAG_GATED
-    if variant in ("qwen2", "qwen2i4"):
+    if variant in ("qwen2", "qwen2i4", "fim"):
         flags |= mf.FLAG_QKVBIAS
     if i4l:
         flags |= mf.FLAG_QACT
     if variant == "qwen3":
         flags |= mf.FLAG_QKNORM
-    if variant not in ("untied", "odd", "int4", "instruct", "instructsmall", "qwen2", "qwen2i4") and not conv:
+    if variant not in ("untied", "odd", "int4", "instruct", "instructsmall", "qwen2", "qwen2i4", "fim") and not conv:
         flags |= mf.FLAG_TIED
     inst = variant in ("instruct", "instructsmall")
     if variant not in ("nosubln", "oddf", "int4", "int4odd", "falcon") and not inst and not conv and not qw and not i4l:
@@ -138,7 +146,12 @@ def make(variant="base", seed=1):
                act_bits=0 if fp else 8, act_kind=0,
                tok_kind=3 if qw else 2 if variant == "falcon" or inst else 0 if conv else 1 if fp else 0,
                bos=-1 if fp and not conv else 1, eos=2, unk=0)
+    if variant == "fim":
+        cfg["stop_min1"] = V - 2
+        cfg["name"] = "coder"
     w = mf.Writer(cfg)
+    if variant == "fim":
+        w.chat = dict(kind=2, stop=V - 3, strings=[b"<|fim_prefix|>", b"<|fim_suffix|>", b"<|fim_middle|>"])
     if inst:
         w.chat = dict(kind=1, stop=V - 2,
                       strings=[b"<|im_start|>user\n", b"<|im_end|>\n<|im_start|>assistant\n", b"\n",
@@ -206,7 +219,7 @@ def make(variant="base", seed=1):
         if flags & mf.FLAG_SUBLN:
             w.add_f32(l, mf.R_FSUBNORM, norm(F))
         mat(l, mf.R_DOWN, H, F)
-    w.tok = tiny_vocab(V, cfg["tok_kind"])
+    w.tok = tiny_vocab(V, cfg["tok_kind"], variant == "fim")
     w.rope = mf.rope_table(CTX, HD, 10000.0)
     return w.build()
 

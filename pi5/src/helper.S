@@ -119,6 +119,8 @@ m_help:     .ascii "Commands (a line that is not one of these is sent to the mod
             .ascii "  /seed N    restart the random sequence (repeatable replies)\r\n"
             .ascii "  /model     list the models on the card; /model N or /model NAME switches (each\r\n"
             .ascii "             model keeps its own context, system prompt, sampler and KV cache)\r\n"
+            .ascii "  /fim       code completion (FIM models): paste code with <CURSOR>, then a line /end\r\n"
+            .ascii "  /fimmax N  longest completion in tokens (default 256)\r\n"
             .ascii "  /bench     memory and ternary-kernel speed (MB/s)\r\n"
             .asciz "  /reboot    restart the board (PSCI SYSTEM_RESET)\r\n"
 m_reboot:   .asciz "rebooting, partition "

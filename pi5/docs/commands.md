@@ -9,6 +9,8 @@ matched exactly; trailing spaces are stripped.
 | `/help` | list the commands |
 | `/context` | print the whole current context as text (control tokens print as `<id>`) |
 | `/clear` | empty the context (KV cache, position, penalty history) of the active model |
+| `/fim` | code completion on a FIM base model (chat kind 2, e.g. Qwen2.5-Coder base): prints `FIM-READY`, reads a paste block raw (no echo; tab kept; CR, LF, CR LF = one newline; other control bytes dropped) until a line that is exactly `/end`; the first `<CURSOR>` splits prefix and suffix (no marker: all prefix); prints `FIM-BEGIN`, the completion, `FIM-END`, `ctx=0/N`. Other models: `fim not supported by this model` |
+| `/fimmax N` | longest completion in tokens (1..1024, default 256); `/fimmax` shows it |
 | `/model` | list the models on the card (`N name (active) ctx=P/N`); `/model N` or `/model NAME` switches (prints `model: NAME` and `ctx=`); each model keeps its own context, system prompt, sampler and KV cache |
 | `/time` | toggle a per-reply line `time: prompt P tok A ms, reply G tok B ms, T.t tok/s, prompt U.u tok/s` (the prompt rate is the batched `engine_prefill` pass) |
 | `/system`, `/system <text>`, `/system off` | show, set or remove the system prompt (instruct models; setting it clears the context) |
@@ -31,3 +33,15 @@ the top-k logits (ties keep the lower index, so top-k 1 equals greedy), weights 
 with splitmix64; the start seed comes from `cntvct_el0`. Tests: the chat-sample group of `make test-llm`
 (settings, bad values, top-k 1 equals greedy, samples inside the reference top-k, repeatable seeds,
 `-DSAMP_MUTATE` detected). Sampling has not been tried on hardware or with real models.
+
+## Code completion (`/fim`, FEAT-004)
+Model: header `H_CHAT` 2 (`pack_model.py --arch qwen2|qwen3 --fim`, a base coder model, not the instruct one). The prompt is `<|fim_prefix|>` + prefix + `<|fim_suffix|>` + suffix + `<|fim_middle|>` (the three strings of the model's template blob), one `tok_encode` (BOS only if the model has one), `engine_prefill`, then greedy decoding with `engine_argmax`: no repetition penalty, no sentence stop, `/temp` is ignored. It ends at eos, the header stop id (`H_STOP`), any id >= `H_STOPMIN1 - 1` (Qwen: `<|endoftext|>` and above), the end of the context, or after `/fimmax` tokens; none of the ending ids is printed. Tokens print as bytes, so newlines and tabs in the completion are exact (a bare LF, no CR). Output frame: `FIM-READY\r\n` (accepted, send the block now), then `FIM-BEGIN\r\n`, the text, `\r\nFIM-END\r\n`, `ctx=0/N`. The context is emptied before the prefill and again after the completion, so a request never depends on earlier turns (conversation of an ordinary line before it is lost; other `/model` slots keep their own). Limits: the block text plus the template strings must fit `TOK_MAXTEXT` (16384 bytes) or the kernel prints `fim block too long (16384 bytes with the template strings)` after reading up to `/end`; a prompt with at least ctx tokens prints `fim prompt too long for the context`. A model with another chat kind prints `fim not supported by this model` and does not read a block. Ordinary lines on a kind-2 model are plain continuation text (no template).
+
+Host client `tools/pi5_client.py` (needs pyserial; installed in the FastDisk venv with `uv pip install --python /Volumes/FastDisk/ai/bitnet-baremetal/venv/bin/python pyserial`, since that venv has no pip):
+
+    PY=/Volumes/FastDisk/ai/bitnet-baremetal/venv/bin/python
+    $PY tools/pi5_client.py --port /dev/cu.usbserial-XXXX complete src/foo.py --line 12 --col 9 --model coder
+    $PY tools/pi5_client.py --port /dev/cu.usbserial-XXXX --json complete src/foo.py --line 12 --col 9 --max 128
+    $PY tools/pi5_client.py --port socket://127.0.0.1:5555 chat 'hello'
+
+`--line` and `--col` are 1-based (column 1 is before the first character; past the end appends). The client sends `/model NAME` when `--model` is given, `/fim`, waits for `FIM-READY`, sends the file with `<CURSOR>` in 64-byte chunks paced to the baud rate (about 5.5 ms per chunk at 115200), then `/end`, and prints only the completion (`--json`: `{"completion", "model", "line", "col", "max_tokens"}`). Errors (unsupported model, block too long, timeout) go to stderr with exit status 1. Under QEMU: `-serial tcp:127.0.0.1:PORT,server,nowait` and `--port socket://127.0.0.1:PORT`. Tests: `make test-llm` group `fim` (`tools/fim_test.py`; `-DFIM_MUTATE` swaps prefix and suffix and must fail).

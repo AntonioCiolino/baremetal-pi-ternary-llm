@@ -32,6 +32,8 @@
 #   src/dotprod.S) against tools/ref_engine.py (same integer arithmetic and float order); prefill ==
 #   sequential (engine_prefill vs engine_forward, 1/7/8/9/17 tokens, 4 cores and 1 core) on six tiny
 #   models; tiny-i4bad rejected; mutations DOT_MUTATE=1 (self-test) and =2 (prefill) must fail.
+#   FEAT-004 (pi5-qwen-coder): group fim, tiny-fim (H_CHAT 2) FIM completion over /fim ... /end blocks against the host
+#   reference, the stop-id and /fimmax rules, tools/pi5_client.py over socket://, -DFIM_MUTATE must fail (see g_fim).
 #   --chat [MODEL.bin]
 #             one chat turn (prompt line over the UART, 4 tokens) on a packed real model
 #             (default bitnet_b1_58-large) against tools/ref_engine.py. SKIP if absent.
@@ -238,6 +240,7 @@ build_all "$BD/llm|-DLLM_JOB" "$BD/llm-1c|-DLLM_JOB -DSINGLE_CORE" "$BD/llm-nowa
     "$BD/chat-t-nosys|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSYS" \
     "$BD/chat-t-sampmut|-DNO_SELFTEST -DCHAT_TRACE -DSAMP_MUTATE" \
     "$BD/chat-t-slotmut|-DNO_SELFTEST -DCHAT_TRACE -DSLOT_MUTATE" \
+    "$BD/chat-t-fimmut|-DNO_SELFTEST -DCHAT_TRACE -DFIM_MUTATE" \
     "$BD/llm-dotmut2|-DLLM_JOB -DDOT_MUTATE=2" "$BD/selftest-dotmut1|-DDOT_MUTATE=1"
 "$PY" tools/gen_tiny_model.py --all "$T" || fail "gen_tiny_model.py"
 TOK=1,17,42,99,250,3,7
@@ -597,6 +600,38 @@ g_tie() {
         cat "$T/tie.txt"; fail "chat tie-margin replay selftest"
     fi
 }
+# Code completion (FEAT-004, tools/fim_test.py): tiny-fim (chat kind 2, Qwen-style FIM tokens, stop-class ids)
+# on the chat kernel. /fim blocks (marker mid line, none, two markers, tabs/CR/control bytes, non-ASCII, empty,
+# over-length, longer than the context) against the host reference (prompt ids, completion ids and text, FIM-BEGIN/
+# FIM-END framing, ctx=0 after), stop-id and /fimmax cap rules both exercised, an unsupported model, tools/pi5_client.py
+# over a QEMU TCP serial (socket://), and the -DFIM_MUTATE kernel (prefix and suffix swapped) which must fail.
+fimt() { # out-file extra-args... kernel model
+    o=$1; shift
+    "$PY" tools/fim_test.py "$@" >"$T/$o" 2>&1
+}
+g_fim() {
+    if fimt fim.txt $CK "$T/tiny-fim.bin"; then
+        echo "PASS fim blocks, stop rule, cap, over-length, context, stateless"
+        grep -a '^PASS' "$T/fim.txt"
+    else
+        cat "$T/fim.txt"; fail "fim blocks"
+    fi
+    if fimt fim-unsup.txt $CK "$T/tiny-instruct.bin" --unsupported; then
+        grep -a '^PASS' "$T/fim-unsup.txt"
+    else
+        cat "$T/fim-unsup.txt"; fail "fim unsupported model"
+    fi
+    if fimt fim-client.txt $CK "$T/tiny-fim.bin" --client; then
+        grep -a '^PASS' "$T/fim-client.txt"
+    else
+        cat "$T/fim-client.txt"; fail "fim client"
+    fi
+    if fimt fim-mut.txt $BD/chat-t-fimmut/kernel8.$KEXT "$T/tiny-fim.bin"; then
+        fail "FIM_MUTATE kernel passed the fim test (prefix/suffix order not tested)"
+    else
+        echo "PASS fim mutation detected"
+    fi
+}
 # Without a model the chat loop must not start: the self-test finishes, then nothing follows.
 g_nomodel() {
     out=$T/chat-nomodel.txt
@@ -616,7 +651,7 @@ g_nomodel() {
         fail "chat without a model"
     fi
 }
-GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd engine-llama engine-llamaodd engine-qwen2 engine-qwen3 engine-qwen2i4 engine-llamai4 prefill i4bad dotmut switch smpmut clamp tok-base tok-nosubln tok-falcon tok-qwen mut1 mut2 mut3 mut4 mut5 mut6 chat-base chat-llama chat-nosubln chat-smallctx chat-odd chat-instruct chat-llamainst chat-system chat-instructsmall chat-notmpl chat-cap chat-sample multi prep tie nomodel"
+GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd engine-llama engine-llamaodd engine-qwen2 engine-qwen3 engine-qwen2i4 engine-llamai4 prefill i4bad dotmut switch smpmut clamp tok-base tok-nosubln tok-falcon tok-qwen mut1 mut2 mut3 mut4 mut5 mut6 chat-base chat-llama chat-nosubln chat-smallctx chat-odd chat-instruct chat-llamainst chat-system chat-instructsmall chat-notmpl chat-cap chat-sample multi fim prep tie nomodel"
 pids=""
 for g in $GROUPS_ORDER; do
     case $g in
@@ -645,6 +680,7 @@ for g in $GROUPS_ORDER; do
         chat-cap) f=g_chat_cap ;;
         chat-sample) f=g_chat_sample ;;
         multi) f=g_multi ;;
+        fim) f=g_fim ;;
         prep) f=g_prep ;;
         tie) f=g_tie ;;
         nomodel) f=g_nomodel ;;

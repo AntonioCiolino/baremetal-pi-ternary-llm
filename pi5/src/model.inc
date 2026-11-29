@@ -180,5 +180,5 @@
 .equ SL_FSIZE,    8
 .equ SL_NAME,     16
 .equ SL_ARENA,    24
-.equ TOK_MAXTEXT, 4096
+.equ TOK_MAXTEXT, 16384
 .equ TOK_WORK,    (36 * TOK_MAXTEXT + 256)

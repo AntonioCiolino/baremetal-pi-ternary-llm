@@ -56,6 +56,9 @@
 // "CHAT gen:" lists the generated ids including that stop id. A context-full reset in the
 // middle of an instruct turn drops everything before it, including the BOS and the first
 // '<|im_start|>' of an earlier turn; the turn continues at position 0.
+// Code completion (FIM-capable base models, header H_CHAT == 2): "/fim" and "/fimmax" are handled by
+// chat_fim_cmd below; ordinary lines of such a model take the continuation path above. -DFIM_MUTATE
+// (mutation test) swaps prefix and suffix in the FIM prompt; -DFIM_MAXGEN=n sets the default /fimmax.
 // Build flags: -DCHAT_MAXGEN=n token cap per turn (default 64); -DCHAT_MAXGEN_I=n the cap for
 // instruct models (default 1024); -DCHAT_NOPEN disables the penalty, -DCHAT_NOSTOP the sentence
 // stop (both for experiments); -DCHAT_NOTMPL (mutation test) sends instruct turns without the
@@ -88,6 +91,12 @@
 .equ CHAT_HIST,  64                 // repetition penalty window, tokens (power of two)
 .equ PEN_1_1,    0x3F8CCCCD         // 1.1f
 .equ CHAT_GRP_SZ, (128 + CHAT_LINE)  // chat_kind .. chat_sys, contiguous
+#ifndef FIM_MAXGEN
+#define FIM_MAXGEN 256
+#endif
+.equ FIM_BUF,    16384              // longest /fim block, bytes (== TOK_MAXTEXT)
+.equ FIM_IDS,    (TOK_MAXTEXT + 8)  // ids of one FIM prompt: at most one per text byte
+.equ FIM_TEXT,   (FIM_BUF + CHAT_TMPL_MAX + 16)
 .equ SLOT_NRANGES, 7
 .equ SLOT_SZ,     (S_STATE_SZ + 656 + CHAT_GRP_SZ + 24 + CHAT_LOGMAX * 4 + 8 + CHAT_HIST * 4)
 .global chat_main
@@ -315,6 +324,9 @@ chat_main:
     ldr     x27, =chat_ids_buf
     ldr     x28, =chat_gen_buf
     bl      chat_samp_init
+    ldr     x0, =chat_fimmax
+    mov     x1, #FIM_MAXGEN
+    str     x1, [x0]
 10: adr     x0, m_prompt
     bl      uart_puts
     // read a line
@@ -369,7 +381,10 @@ chat_main:
     cbz     w0, 17f
     bl      chat_status
     b       10b
-17:
+17: mov     x0, x23                 // /fim, /fimmax (code completion)
+    mov     x1, x22
+    bl      chat_fim_cmd
+    cbnz    w0, 10b
     // "/clear": empty the context
     cmp     x22, #6
     b.ne    46f
@@ -544,7 +559,8 @@ chat_main:
     b       10b
 40: ldr     x0, =chat_kind
     ldr     w0, [x0]
-    cbnz    w0, 60f                 // instruct model: build the templated turn text
+    cmp     w0, #1
+    b.eq    60f                     // instruct model: build the templated turn text (kind 2: FIM base model, plain text)
     // encode
     mov     x0, x23
     mov     x1, x22
@@ -576,7 +592,8 @@ chat_main:
     bl      chat_t_mid              // /time: prompt fed
     ldr     x0, =chat_kind
     ldr     w0, [x0]
-    cbnz    w0, 70f                 // instruct model: its own generation loop
+    cmp     w0, #1
+    b.eq    70f                     // instruct model: its own generation loop
     // generate
     mov     x25, #0                 // generated count
     mov     x19, #0                 // non-space bytes printed this turn
@@ -1576,6 +1593,307 @@ chat_parse_num:
     ret
 8:  mov     w1, #1
     ret
+// ---- Code completion (/fim, /fimmax). Only for models with H_CHAT == 2 (FIM-capable base model;
+// template strings: <|fim_prefix|>, <|fim_suffix|>, <|fim_middle|>). "/fim" prints "FIM-READY", then
+// reads a paste block raw from the UART (no echo; tab kept; CR, LF and CR LF each one '\n'; other
+// control bytes and DEL dropped; bytes >= 0x80 kept) until a line that is exactly "/end" (that line and
+// the newline before it are not part of the block). Block limit FIM_BUF bytes: a longer block is read to
+// the end and rejected (so is a block whose prompt text, template strings included, exceeds TOK_MAXTEXT = 16384). The first "<CURSOR>" splits prefix and suffix (no marker: all prefix, empty
+// suffix). Prompt = fim_prefix + prefix + fim_suffix + suffix + fim_middle (-DFIM_MUTATE swaps prefix and
+// suffix), one tok_encode (BOS as at an empty context), batched prefill, then greedy decoding (engine_argmax,
+// no repetition penalty, no sentence stop, /temp ignored) until eos, H_STOP or an id >= H_STOPMIN1 - 1 (none
+// of them printed or fed), the context end, or /fimmax tokens (default FIM_MAXGEN). Output:
+// "FIM-BEGIN\r\n" text "\r\nFIM-END\r\n" then ctx=. The context is emptied before the prefill and again after,
+// so requests are stateless. Uses x20 = engine_state; sets x21 (pos) to 0 when it empties the context;
+// preserves x19, x22-x28.
+// chat_fim_cmd(x0 = line, x1 = length) -> w0 = 1 when the line was /fim or /fimmax, else 0.
+chat_fim_cmd:
+    stp     x29, x30, [sp, #-96]!
+    stp     x19, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    stp     x25, x26, [sp, #48]
+    stp     x27, x28, [sp, #64]
+    mov     x19, x0
+    mov     x22, x1
+    cmp     x22, #4
+    b.ne    1f
+    mov     x4, #4
+    adr     x0, s_fim
+    bl      chat_pfxn
+    cbnz    w0, 20f
+1:  cmp     x22, #7
+    b.lo    90f
+    mov     x4, #7
+    adr     x0, s_fimmax
+    bl      chat_pfxn
+    cbz     w0, 90f
+    cmp     x22, #7
+    b.eq    30f                     // "/fimmax": show
+    ldrb    w0, [x19, #7]
+    cmp     w0, #' '
+    b.ne    90f
+    add     x0, x19, #8
+    sub     x1, x22, #8
+    bl      chat_parse_num
+    cbnz    w1, 81f
+    cbnz    w2, 81f
+    mov     x1, #100
+    udiv    x0, x0, x1
+    cbz     x0, 81f
+    cmp     x0, #CHAT_GENMAX
+    b.hi    81f
+    ldr     x1, =chat_fimmax
+    str     x0, [x1]
+30: adr     x0, m_fimmax
+    bl      uart_puts
+    ldr     x0, =chat_fimmax
+    ldr     x0, [x0]
+    bl      uart_put_dec
+    adr     x0, m_nl
+    bl      uart_puts
+    b       91f
+81: adr     x0, m_fimuse
+    bl      uart_puts
+    b       91f
+20: ldr     x0, =chat_kind
+    ldr     w0, [x0]
+    cmp     w0, #2
+    b.ne    82f
+    adr     x0, m_fimready
+    bl      uart_puts
+    ldr     x23, =chat_fim_buf
+    mov     x24, #0                 // bytes stored
+    mov     x25, #0                 // chars of "/end" matched on this line (>= 4: not a match)
+    mov     w26, #0                 // previous byte was CR
+    mov     x27, #0                 // block longer than the buffer
+21: bl      uart_getc
+    mov     w1, w26
+    mov     w26, #0
+    cmp     w0, #'\n'
+    b.ne    22f
+    cbnz    w1, 21b                 // LF right after CR: same newline
+    b       24f
+22: cmp     w0, #'\r'
+    b.ne    23f
+    mov     w26, #1
+    b       24f
+23: cmp     w0, #9
+    b.eq    25f
+    cmp     w0, #32
+    b.lo    21b                     // other control bytes dropped
+    cmp     w0, #127
+    b.eq    21b
+25: cmp     x25, #4                 // track "/end" at the start of the line
+    b.hs    26f
+    adr     x1, s_end
+    ldrb    w2, [x1, x25]
+    cmp     w0, w2
+    b.ne    26f
+    add     x25, x25, #1
+    b       28f
+26: mov     x25, #255
+    b       28f
+24: cmp     x25, #4
+    b.eq    40f                     // the line was "/end"
+    mov     x25, #0
+    mov     w0, #'\n'
+28: mov     x1, #(FIM_BUF + 5)      // room for the block, its newline and "/end"
+    cmp     x24, x1
+    b.hs    29f
+    strb    w0, [x23, x24]
+    add     x24, x24, #1
+    b       21b
+29: mov     x27, #1
+    b       21b
+40: cbnz    x27, 83f
+    sub     x24, x24, #4            // drop "/end" and the newline before it
+    cbz     x24, 41f
+    sub     x24, x24, #1
+41: mov     x1, #FIM_BUF
+    cmp     x24, x1
+    b.hi    83f
+    // split at the first "<CURSOR>": x25 = prefix length, x26 = start of the suffix
+    mov     x25, x24
+    mov     x26, x24
+    ldr     x2, =0x3e524f535255433c // "<CURSOR>"
+    mov     x1, #0
+42: add     x3, x1, #8
+    cmp     x3, x24
+    b.hi    43f
+    ldr     x4, [x23, x1]
+    cmp     x4, x2
+    b.eq    44f
+    add     x1, x1, #1
+    b       42b
+44: mov     x25, x1
+    add     x26, x1, #8
+43: ldr     x13, =chat_tp
+    ldr     x14, =chat_tl
+    ldr     x0, =chat_fim_text
+    mov     x15, x0
+#ifdef FIM_MUTATE
+    add     x1, x23, x26            // mutation: suffix where the prefix belongs
+    sub     x2, x24, x26
+    mov     x16, x23
+    mov     x17, x25
+#else
+    mov     x1, x23
+    mov     x2, x25
+    add     x16, x23, x26
+    sub     x17, x24, x26
+#endif
+    mov     x9, x1
+    mov     x10, x2
+    ldr     x1, [x13]
+    ldr     x2, [x14]
+    bl      chat_cat
+    mov     x1, x9
+    mov     x2, x10
+    bl      chat_cat
+    ldr     x1, [x13, #8]
+    ldr     x2, [x14, #8]
+    bl      chat_cat
+    mov     x1, x16
+    mov     x2, x17
+    bl      chat_cat
+    ldr     x1, [x13, #16]
+    ldr     x2, [x14, #16]
+    bl      chat_cat
+    sub     x1, x0, x15
+    mov     x0, x15
+    ldr     x2, =chat_fim_ids
+    mov     x3, #FIM_IDS
+    mov     w4, #1                  // empty context: BOS when the model has one
+    bl      tok_encode
+    cmp     x0, #-2
+    b.eq    83f
+    cmp     x0, #0
+    b.gt    45f
+    adr     x0, m_encfail
+    bl      uart_puts
+    b       91f
+45: mov     x24, x0                 // prompt token count
+    ldr     x1, [x20, #E_CTX]
+    cmp     x24, x1
+    b.lo    46f
+    adr     x0, m_fimctx
+    bl      uart_puts
+    b       91f
+46: ldr     x0, =model_state        // stateless: empty the context first
+    bl      engine_init
+    cbnz    w0, 80f
+    mov     x21, #0
+    ldr     x0, =chat_hist_n
+    str     xzr, [x0]
+#ifdef CHAT_TRACE
+    adr     x0, m_tp
+    bl      uart_puts
+    ldr     x0, =chat_fim_ids
+    mov     x1, x24
+    bl      chat_ids
+    adr     x0, m_nl
+    bl      uart_puts
+#endif
+    ldr     x0, =chat_fim_ids
+    mov     x1, x24
+    bl      chat_feed_n
+    cbz     x0, 80f
+    adr     x0, m_fimbegin
+    bl      uart_puts
+    ldr     x28, =chat_gen_buf
+    mov     x25, #0                 // generated tokens
+50: ldr     x9, =chat_fimmax
+    ldr     x9, [x9]
+    cmp     x25, x9
+    b.hs    60f
+    ldr     x1, [x20, #E_CTX]
+    cmp     x21, x1
+    b.hs    60f
+    bl      engine_argmax
+    mov     w24, w0
+    ldr     x1, =model_state
+    ldr     w2, [x1, #S_EOS]
+    cmp     w24, w2
+    b.eq    60f
+    ldr     x3, =chat_stop
+    ldr     w2, [x3]
+    cmp     w24, w2
+    b.eq    60f
+    ldr     x1, [x1, #S_BASE]
+    ldr     w2, [x1, #H_STOPMIN1]
+    cbz     w2, 51f
+    sub     w2, w2, #1
+    cmp     w24, w2
+    b.hs    60f
+51: str     w24, [x28, x25, lsl #2]
+    add     x25, x25, #1
+    mov     w0, w24
+    ldr     x1, =chat_dec
+    mov     x2, #CHAT_DEC
+    bl      tok_decode
+    cmp     x0, #0
+    csel    x26, x0, xzr, gt
+    ldr     x23, =chat_dec
+52: cbz     x26, 53f
+    ldrb    w0, [x23], #1
+    bl      uart_putc
+    sub     x26, x26, #1
+    b       52b
+53: mov     w0, w24
+    bl      chat_feed
+    cbnz    x0, 50b
+    adr     x0, m_fwdfail
+    bl      uart_puts
+60: adr     x0, m_fimend
+    bl      uart_puts
+#ifdef CHAT_TRACE
+    adr     x0, m_tg
+    bl      uart_puts
+    mov     x0, x28
+    mov     x1, x25
+    bl      chat_ids
+    adr     x0, m_nl
+    bl      uart_puts
+#endif
+    ldr     x0, =model_state        // and empty it again
+    bl      engine_init
+    mov     x21, #0
+    ldr     x0, =chat_hist_n
+    str     xzr, [x0]
+    bl      chat_status
+    b       91f
+80: adr     x0, m_fwdfail
+    bl      uart_puts
+    mov     x21, #0
+    b       91f
+82: adr     x0, m_fimns
+    bl      uart_puts
+    b       91f
+83: adr     x0, m_fimlong
+    bl      uart_puts
+91: mov     w0, #1
+    b       99f
+90: mov     w0, #0
+99: ldp     x19, x22, [sp, #16]
+    ldp     x23, x24, [sp, #32]
+    ldp     x25, x26, [sp, #48]
+    ldp     x27, x28, [sp, #64]
+    ldp     x29, x30, [sp], #96
+    ret
+// chat_pfxn(x0 = name, x4 = n, x19 = line) -> w0 = 1 if the line starts with the n bytes. Clobbers x1-x3.
+chat_pfxn:
+    mov     x1, #0
+1:  ldrb    w2, [x19, x1]
+    ldrb    w3, [x0, x1]
+    cmp     w2, w3
+    b.ne    2f
+    add     x1, x1, #1
+    cmp     x1, x4
+    b.lo    1b
+    mov     w0, #1
+    ret
+2:  mov     w0, #0
+    ret
 chat_status:
     stp     x29, x30, [sp, #-16]!
     adr     x0, m_ctx
@@ -1637,6 +1955,17 @@ m_fwdfail:  .asciz "CHAT forward failed\r\n"
 m_loadfail: .asciz "CHAT model load failed\r\n"
 m_tmplfail: .asciz "CHAT template too long\r\n"
 m_engfail:  .asciz "CHAT engine init failed "
+s_fim:      .ascii "/fim"
+s_fimmax:   .ascii "/fimmax"
+s_end:      .ascii "/end"
+m_fimready: .asciz "FIM-READY\r\n"
+m_fimbegin: .asciz "FIM-BEGIN\r\n"
+m_fimend:   .asciz "\r\nFIM-END\r\n"
+m_fimns:    .asciz "fim not supported by this model\r\n"
+m_fimlong:  .asciz "fim block too long (16384 bytes with the template strings)\r\n"
+m_fimctx:   .asciz "fim prompt too long for the context\r\n"
+m_fimmax:   .asciz "fimmax="
+m_fimuse:   .asciz "usage: /fimmax [N]\r\n"
 #ifdef CHAT_TRACE
 m_tp:       .asciz "CHAT prompt:"
 m_tg:       .asciz "CHAT gen:"
@@ -1648,6 +1977,10 @@ chat_ids_buf:  .skip (CHAT_IDS_I * 4)
 chat_gen_buf:  .skip (CHAT_GENMAX * 4 + 16)
 chat_text:     .skip CHAT_TEXT
 chat_dec:      .skip CHAT_DEC
+chat_fim_buf:  .skip (FIM_BUF + 8)       // /fim paste block
+chat_fim_text: .skip FIM_TEXT           // assembled FIM prompt text
+chat_fim_ids:  .skip (FIM_IDS * 4)
+chat_fimmax:   .skip 8                  // /fimmax (shared by all slots)
 .balign 8
 chat_kind:     .skip 8              // H_CHAT of the loaded model (0 continuation, 1 instruct)
 chat_stop:     .skip 8              // H_STOP (stop id, -1 none)

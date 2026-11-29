@@ -40,7 +40,7 @@ multiple of 64 bytes. The total file size is a multiple of 64.
 | 120 | u64 | tokenizer blob size |
 | 128 | u64 | RoPE table offset (0 = none, engine computes it) |
 | 136 | u64 | RoPE table size |
-| 144 | u32 | `H_CHAT`: 0 = continuation model (default, old files), 1 = instruct model with a chat template, 2 = FIM-capable base model (template strings: the `<|fim_prefix|>`, `<|fim_suffix|>`, `<|fim_middle|>` tokens; `model_check` accepts it, the prompt loop support is a later step) |
+| 144 | u32 | `H_CHAT`: 0 = continuation model (default, old files), 1 = instruct model with a chat template, 2 = FIM-capable base model (template strings: the `<|fim_prefix|>`, `<|fim_suffix|>`, `<|fim_middle|>` tokens; `model_check` accepts it; `/fim` in `src/chat.S` uses it, ordinary lines take the continuation path) |
 | 148 | i32 | `H_STOP`: stop id that ends an instruct reply (`<|im_end|>`; -1 = none) |
 | 152 | u64 | `H_TMPL`: offset of the chat template block (0 when `H_CHAT` is 0) |
 | 160 | u64 | `H_TMPLSZ`: size of the template block |
@@ -115,7 +115,7 @@ merge table, byte table, added ids.
   `<pad>` and `</line>`), and sets the type of `special` ones to 3 so decode skips them.
 Strings are the GGUF strings (UTF-8; SentencePiece pieces use U+2581, the BPE vocab uses the
 GPT-2 byte-to-unicode mapping). The tokenizer work area (`TOK_WORK` = 36 x `TOK_MAXTEXT` + 256
-bytes, `TOK_MAXTEXT` = 4096) is carved by `engine_init` from the heap and published in
+bytes, `TOK_MAXTEXT` = 16384, raised from 4096 for `/fim` blocks, about 590 KB per model slot) is carved by `engine_init` from the heap and published in
 `model_state` (S_TOKW, S_TOKWSZ). Algorithms and deviations: header comment of `src/tokenizer.S`
 and `docs/model-notes.md` section 8.
 ## Validation (`model_check`, run by `model_locate` and `model_load`)
