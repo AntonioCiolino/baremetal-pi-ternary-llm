@@ -61,6 +61,11 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     for fmsub/fmadd, a mask for x < -87.3 and NaN) and the division four lanes at a time; the sum
     stays in index order. Byte-identical on every tiny variant; a Horner mutation fails the
     self-test softmax cases. Board figure pending (matters at long context).
+  - INT4 head with int8 input (`dot_i8_i4`, Falcon's head): 32 weights per step, low nibbles =
+    even elements and high nibbles = odd ones against `ld2`-split activations (no zip), smlal into
+    int16 widened every 16 steps; the int32 group sum is unchanged, so the head is byte-identical.
+    About 7 NEON operations per 32 weights instead of about 16. Mutation `-DHEAD4_MUTATE` (tiny-int4odd,
+    group 32) detected. Board figure pending (was 28 ms per Falcon token).
   - Final card check (2026-11-29, all four partitions, core 400, sampling temp 0.70 / top-k 40 by
     default): Falcon-E-1B 3.6 tok/s ("The capital of France is Paris."), BitNet 7.2 tok/s (" the city
     of Paris."), TriLM 560M (int8 activations) 10.1 tok/s, TriLM 830M (int8 activations) 6.3-6.4 tok/s.
@@ -170,7 +175,7 @@ Four cores, `gpu_mem=16`, serial console at 115200.
 | `make test` | 211 PASS, `SELFTEST PASS` |
 | `make test-faults` | 11 PASS (10 forbidden accesses plus the `gpu_mem` check) |
 | `make test-model` | 51 PASS |
-| `make test-llm` | 67 PASS in about 5 s |
+| `make test-llm` | 68 PASS in about 5 s |
 | `make test-llm-real` | four real models, about 6 minutes |
 
 ## Model quality against the fp32 reference (QEMU, 6 greedy prompts)

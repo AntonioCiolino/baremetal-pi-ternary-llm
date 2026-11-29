@@ -400,7 +400,8 @@ axpy_i8:
 //                 uint64_t group /*x3*/, const float *scales /*x4*/) -> s0.
 // Integer version of dot_f32_i4 for the quantised head input: per group the int8 x int4 products
 // are summed exactly in int32 (smull/sadalp, |sum| <= group * 127 * 8), converted to f32 and
-// added as s0 += float(sum_g) * scale_g (fmadd), groups in order. Clobbers v0-v7, x0-x10.
+// added as s0 += float(sum_g) * scale_g (fmadd), groups in order. Clobbers v0-v7, v16-v19,
+// x0-x10.
 // group must be a nonzero multiple of 16; only the last group may have a tail (n % 16).
 .global dot_i8_i4
 dot_i8_i4:
@@ -411,8 +412,42 @@ dot_i8_i4:
     sub     x2, x2, x5
     movi    v0.4s, #0
     movi    v6.4s, #0
-    lsr     x6, x5, #4
-    cbz     x6, 3f
+    // 32 weights per step: low nibbles are the even elements, high nibbles the odd ones; ld2
+    // splits the activations the same way, so no zip is needed (the int32 group sum does not
+    // depend on the order). smlal into int16 (|product| <= 8 * 128), widened every 16 steps.
+    lsr     x6, x5, #5
+    cbz     x6, 21f
+    movi    v16.8h, #0
+    movi    v17.8h, #0
+    movi    v18.8h, #0
+    movi    v19.8h, #0
+20: ldr     q1, [x1], #16
+    ld2     {v4.16b, v5.16b}, [x0], #32
+    shl     v2.16b, v1.16b, #4
+    sshr    v2.16b, v2.16b, #4      // elements 2j
+    sshr    v3.16b, v1.16b, #4      // elements 2j + 1
+#ifdef HEAD4_MUTATE
+    smlal   v16.8h, v3.8b, v4.8b    // mutation: odd weights times even activations
+#else
+    smlal   v16.8h, v2.8b, v4.8b
+#endif
+    smlal2  v17.8h, v2.16b, v4.16b
+    smlal   v18.8h, v3.8b, v5.8b
+    smlal2  v19.8h, v3.16b, v5.16b
+    subs    x6, x6, #1
+    tst     x6, #15
+    b.ne    20b
+    sadalp  v0.4s, v16.8h
+    sadalp  v6.4s, v17.8h
+    sadalp  v0.4s, v18.8h
+    sadalp  v6.4s, v19.8h
+    movi    v16.8h, #0
+    movi    v17.8h, #0
+    movi    v18.8h, #0
+    movi    v19.8h, #0
+    cbnz    x6, 20b
+21: tbz     x5, #4, 3f              // one more block of 16
+    mov     x6, #1
 2:  ldr     d1, [x1], #8
     UNPACK4                         // v1.16b = 16 signed weights (clobbers v2, v3)
     ldr     q5, [x0], #16
