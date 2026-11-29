@@ -218,7 +218,8 @@ build_all "build/llm|-DLLM_JOB" "build/llm-1c|-DLLM_JOB -DSINGLE_CORE" "build/ll
     "build/chat-t-nosys|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSYS" \
     "build/chat-t-sampmut|-DNO_SELFTEST -DCHAT_TRACE -DSAMP_MUTATE" \
     "build/chat-t-syscmut|-DNO_SELFTEST -DCHAT_TRACE -DSYSC_MUTATE" \
-    "build/chat-t-noloop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOPEN -DCHAT_NOLOOP"
+    "build/chat-t-noloop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOPEN -DCHAT_NOLOOP" \
+    "build/chat-def|-DNO_SELFTEST"
 "$PY" tools/gen_tiny_model.py --all "$T" || fail "gen_tiny_model.py"
 TOK=1,17,42,99,250,3,7
 NG=8
@@ -492,6 +493,13 @@ g_chat_sample() {
         echo "PASS chat sampling on an instruct model"
     else
         cat "$T/chat-samp-instr.txt"; fail "chat sampling on an instruct model"
+    fi
+    # Card kernel (no CHAT_TRACE): sampling at temp 0.70, top-k 40 from boot; /temp 0 is greedy.
+    if "$PY" tools/expect_test.py "$T/tiny-base.bin" build/chat-def/kernel8.img "/temp=>sampling temp=0.70 topk=40" \
+        "the world=>ctx=" "/temp 0=>(greedy)" "the world=>ctx=" >"$T/chat-def.txt" 2>&1; then
+        echo "PASS chat default sampling temp 0.70 top-k 40 (card kernel)"
+    else
+        cat "$T/chat-def.txt"; fail "chat default sampling"
     fi
     if ct chat-samp-mut.txt tiny-int4 "$SAMP_TURNS" build/chat-t-sampmut/kernel8.img --replay --maxgen 8; then
         fail "SAMP_MUTATE kernel passed the top-k replay (sampling not tested)"

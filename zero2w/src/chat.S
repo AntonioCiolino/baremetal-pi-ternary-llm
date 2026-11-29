@@ -30,8 +30,8 @@
 //     feeding them, with the same result.
 //   - "/time" toggles a per-reply line "time: prompt P tok A ms, reply G tok B ms, T.t tok/s"
 //     after ctx= (ARM generic timer). Off at boot.
-//   - "/temp X" (0..2, two decimals) turns on top-k sampling at temperature X ("/temp 0", the
-//     default, is greedy and calls engine_argmax exactly as before); "/topk N" (1..64, default 40)
+//   - "/temp X" (0..2, two decimals) sets top-k sampling at temperature X (default 0.70, SAMP_TDEF;
+//     "/temp 0" is greedy and calls engine_argmax exactly as before); "/topk N" (1..64, default 40)
 //     sets k; "/seed N" restarts the xorshift64* sequence (seeded from cntvct_el0 at start), so a
 //     seed plus the same context repeats a reply. "/temp" or "/topk" alone prints
 //     "sampling temp=T topk=K" (plus " (greedy)" at 0). None of them touch the context.
@@ -91,6 +91,16 @@
 .equ CHAT_LOGMAX, 4096              // token log for /context, entries (one per context position)
 .equ SAMP_KMAX,  64                 // largest /topk
 .equ SAMP_KDEF,  40                 // default /topk
+// Default temperature in hundredths: 70 (top-k 40 sampling, as llama.cpp-style front ends) on the
+// card kernel; 0 (greedy) in -DCHAT_TRACE test kernels, whose replies are compared with the greedy
+// simulation. -DSAMP_TDEF=N overrides it (0 = greedy).
+#ifndef SAMP_TDEF
+#ifdef CHAT_TRACE
+#define SAMP_TDEF 0
+#else
+#define SAMP_TDEF 70
+#endif
+#endif
 .equ CHAT_HIST,  64                 // repetition penalty window, tokens (power of two)
 .equ LOOP_N,     16                 // loop guard: a reply ends when its last LOOP_N ids repeat
 .equ PEN_1_1,    0x3F8CCCCD         // 1.1f
@@ -1180,17 +1190,24 @@ chat_t_ms:
     ret
 // Prints "ctx=<x21>/<engine ctx>" and a newline. Uses x20, x21.
 // Sampling (/temp, /topk, /seed). chat_samp: +0 xorshift64 state, +8 temp in hundredths (0 =
-// greedy, the default), +12 top-k (1..SAMP_KMAX, default 40), +16 1/temp (float).
+// greedy; default SAMP_TDEF, 70 on the card kernel), +12 top-k (1..SAMP_KMAX, default 40), +16 1/temp (float).
 // chat_samp_init seeds the state from cntvct_el0 (differs per boot on hardware) and resets temp
-// and top-k. Clobbers x0-x2.
+// and top-k. Clobbers x0-x2, s0, s1.
 chat_samp_init:
     mrs     x0, cntvct_el0
     stp     x29, x30, [sp, #-16]!
     bl      chat_seed
     ldp     x29, x30, [sp], #16
     ldr     x0, =chat_samp
-    str     wzr, [x0, #8]
-    mov     w1, #SAMP_KDEF
+    mov     w1, #SAMP_TDEF
+    str     w1, [x0, #8]
+    cbz     w1, 1f
+    scvtf   s0, w1
+    ldr     w2, =0x42C80000         // 100.0
+    fmov    s1, w2
+    fdiv    s0, s1, s0              // 1 / temp = 100 / hundredths (as /temp)
+    str     s0, [x0, #16]
+1:  mov     w1, #SAMP_KDEF
     str     w1, [x0, #12]
     ret
 // chat_seed(x0 = seed): state = splitmix64(seed), so nearby seeds give unrelated sequences
