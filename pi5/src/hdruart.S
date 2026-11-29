@@ -353,6 +353,9 @@ hdr_init:
     bl      uart_puts
     b       hdr_done
 2:
+#if defined(PLAT_PI5)
+    bl      rp1_pcie_setup          // outbound window, bridge, RP1 BARs and command (rp1pcie.S)
+#endif
 #endif
 #ifdef LED_DIAG
     mov     x0, #4
