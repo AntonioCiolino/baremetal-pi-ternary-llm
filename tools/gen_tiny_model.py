@@ -16,6 +16,13 @@ byte-level BPE, added tokens <|im_start|> <|im_end|> <|end|>); used by the token
 instruct: the falcon variant (but untied int8 head, so the reply is not just the last token) as an instruct model (H_CHAT 1, stop id <|im_end|> = V-2, eos 2,
 template '<|im_start|>user\\n' / '<|im_end|>\\n<|im_start|>assistant\\n' / '\\n'); instructsmall: ctx 48
 (instruct chat reset test).
+llama: conventional model like TinyLlama: 2 layers, hidden 64, ffn 128, GQA 4/2, head_dim 16,
+vocab 300, ctx 128, untied, no sub-LN, gated, float activations (act_bits 0), INT8 layer tensors
+with per-row scales (stride = cols rounded up to 64), INT8 embedding/head, SentencePiece with
+bos 1. llamaodd: the odd dimensions (hidden 80, ffn 176, 3 heads of 48, 1 kv head: cols % 16 == 0
+but not % 64) with INT8 layers. llamainst: llama as a zephyr-style instruct model (H_CHAT 1,
+stop id = eos 2, template '<|user|>\\n' / '</s>\\n<|assistant|>\\n' / '\\n', system turn
+'<|system|>\\n' / '</s>\\n').
 bigctx: base with ctx 16384 (engine ctx clamp test: loaded just below RAM_END the int8 KV cache
 for 16384 tokens does not fit in the heap)."""
 import argparse, os, sys
@@ -23,7 +30,8 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modelfile as mf
 
-VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf", "smallctx", "bigctx", "int4", "int4odd", "falcon", "instruct", "instructsmall")
+VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf", "smallctx", "bigctx", "int4", "int4odd", "falcon", "instruct", "instructsmall",
+            "llama", "llamaodd", "llamainst")
 
 
 SP_PIECES = ["\u2581", "\u2581t", "\u2581th", "\u2581the", "th", "the", "he", "\u2581a", "a", "t", "h",
@@ -73,7 +81,8 @@ def tiny_vocab(V, kind):
     return mf.tok_blob(toks, [0.0] * V, ty, merges, kind=kind, added=[V - 3, V - 2, V - 1])
 def make(variant="base", seed=1):
     rng = np.random.default_rng(seed)
-    if variant in ("odd", "oddf"):
+    conv = variant in ("llama", "llamaodd", "llamainst")
+    if variant in ("odd", "oddf", "llamaodd"):
         L, H, F, NH, NKV, HD, V, CTX = 3, 80, 176, 3, 1, 48, 300, 64
     elif variant == "int4":      # untied GQA, INT4 embedding and head, group 16 (4 groups)
         L, H, F, NH, NKV, HD, V, CTX = 2, 64, 128, 4, 2, 16, 300, 128
@@ -81,7 +90,7 @@ def make(variant="base", seed=1):
         L, H, F, NH, NKV, HD, V, CTX = 2, 96, 144, 4, 2, 24, 300, 128
     else:
         L, H, F, NH, HD, V, CTX = 2, 64, 128, 4, 16, 300, 128
-        NKV = 2 if variant in ("gqa", "falcon", "instruct", "instructsmall") else 4
+        NKV = 2 if variant in ("gqa", "falcon", "instruct", "instructsmall", "llama", "llamainst") else 4
         if variant == "smallctx":
             CTX = 24
         if variant == "instructsmall":
@@ -89,22 +98,27 @@ def make(variant="base", seed=1):
         if variant == "bigctx":
             CTX = 16384
     flags = 0 if variant == "oddf" else mf.FLAG_GATED
-    if variant not in ("untied", "odd", "int4", "instruct", "instructsmall"):
+    if variant not in ("untied", "odd", "int4", "instruct", "instructsmall") and not conv:
         flags |= mf.FLAG_TIED
     inst = variant in ("instruct", "instructsmall")
-    if variant not in ("nosubln", "oddf", "int4", "int4odd", "falcon") and not inst:
+    if variant not in ("nosubln", "oddf", "int4", "int4odd", "falcon") and not inst and not conv:
         flags |= mf.FLAG_SUBLN
-    fp = variant in ("nosubln", "oddf", "falcon") or inst
+    fp = variant in ("nosubln", "oddf", "falcon") or inst or conv
     cfg = dict(n_layers=L, hidden=H, ffn=F, n_heads=NH, n_kv_heads=NKV, head_dim=HD, vocab=V,
                ctx_len=CTX, rope_theta=10000.0, norm_eps=1e-5, flags=flags,
                act_bits=0 if fp else 8, act_kind=0,
-               tok_kind=2 if variant == "falcon" or inst else 1 if fp else 0, bos=-1 if fp else 1, eos=2, unk=0)
+               tok_kind=2 if variant == "falcon" or inst else 0 if conv else 1 if fp else 0,
+               bos=-1 if fp and not conv else 1, eos=2, unk=0)
     w = mf.Writer(cfg)
     if inst:
         w.chat = dict(kind=1, stop=V - 2,
                       strings=[b"<|im_start|>user\n", b"<|im_end|>\n<|im_start|>assistant\n", b"\n",
                                b"<|im_start|>system\n", b"<|im_end|>\n", b"be brief."])
 
+    if variant == "llamainst":
+        w.chat = dict(kind=1, stop=2,
+                      strings=[b"<|user|>\n", b"</s>\n<|assistant|>\n", b"\n",
+                               b"<|system|>\n", b"</s>\n", b"be brief."])
     def tern(r, c):
         return rng.choice([-1, 0, 1], size=(r, c), p=[0.33, 0.34, 0.33]).astype(np.int8)
 
@@ -117,6 +131,12 @@ def make(variant="base", seed=1):
     def int4(r, c, g):
         return (rng.integers(-7, 8, size=(r, c)).astype(np.int8),
                 (0.01 + 0.01 * rng.random((r, (c + g - 1) // g))).astype(np.float32))
+    def mat(l, role, r, c):
+        if conv:
+            q = rng.integers(-127, 128, size=(r, c)).astype(np.int8)
+            w.add_int8(l, role, q, (0.001 + 0.002 * rng.random(r)).astype(np.float32))
+        else:
+            w.add_ternary(l, role, tern(r, c), 0.02 + 0.01 * rng.random())
     if variant in ("int4", "int4odd"):
         g = 16 if variant == "int4" else 32
         q, s = int4(V, H, g)
@@ -134,19 +154,19 @@ def make(variant="base", seed=1):
     qd, kvd = NH * HD, NKV * HD
     for l in range(L):
         w.add_f32(l, mf.R_ANORM, norm(H))
-        w.add_ternary(l, mf.R_Q, tern(qd, H), 0.02 + 0.01 * rng.random())
-        w.add_ternary(l, mf.R_K, tern(kvd, H), 0.02 + 0.01 * rng.random())
-        w.add_ternary(l, mf.R_V, tern(kvd, H), 0.02 + 0.01 * rng.random())
+        mat(l, mf.R_Q, qd, H)
+        mat(l, mf.R_K, kvd, H)
+        mat(l, mf.R_V, kvd, H)
         if flags & mf.FLAG_SUBLN:
             w.add_f32(l, mf.R_ASUBNORM, norm(qd))
-        w.add_ternary(l, mf.R_O, tern(H, qd), 0.02 + 0.01 * rng.random())
+        mat(l, mf.R_O, H, qd)
         w.add_f32(l, mf.R_FFNNORM, norm(H))
         if flags & mf.FLAG_GATED:
-            w.add_ternary(l, mf.R_GATE, tern(F, H), 0.02 + 0.01 * rng.random())
-        w.add_ternary(l, mf.R_UP, tern(F, H), 0.02 + 0.01 * rng.random())
+            mat(l, mf.R_GATE, F, H)
+        mat(l, mf.R_UP, F, H)
         if flags & mf.FLAG_SUBLN:
             w.add_f32(l, mf.R_FSUBNORM, norm(F))
-        w.add_ternary(l, mf.R_DOWN, tern(H, F), 0.02 + 0.01 * rng.random())
+        mat(l, mf.R_DOWN, H, F)
     w.tok = tiny_vocab(V, cfg["tok_kind"])
     w.rope = mf.rope_table(CTX, HD, 10000.0)
     return w.build()

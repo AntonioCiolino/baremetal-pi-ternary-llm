@@ -8,6 +8,8 @@ Prints the last-position logits summary and the greedy continuation. Rules (docs
    act_bits 0: float activations, out = scale * (Wq . x).
  - sub-LN norms before o_proj and down_proj when flag bit1; gated MLP silu(gate)*up (bit2).
  - RoPE NEOX split halves from the file's cos/sin table (or computed if absent).
+ - INT8 layer tensors (act_bits 0, conventional models): out = row_scale * (w_int8 . x), float
+   activations, no activation quantisation.
  - int8 embedding/head: row * per-row f32 scale. Tied head reuses the embedding.
    int4 embedding/head (TT_INT4): row = nibble code * f32 scale of its group (group along the row).
  - Attention scores / sqrt(head_dim), softmax in fp32, GQA by head grouping.
@@ -70,6 +72,13 @@ class Model:
             q, s, g = self._i4(layer, role)
             self.cache[k] = (q.astype(np.float32) * np.repeat(s, g, axis=1)[:, :q.shape[1]]).astype(np.float32)
         return self.cache[k]
+    def i8mat(self, layer, role):
+        """INT8 layer tensor (act_bits 0 models): (int8 codes as f32 (rows, cols), row scales)."""
+        k = ("i8m", layer, role)
+        if k not in self.cache:
+            q, sc = self.i8rows(layer, role)
+            self.cache[k] = (q.astype(np.float32), sc)
+        return self.cache[k]
     def tern(self, layer, role):
         k = (layer, role)
         if k not in self.cache:
@@ -90,6 +99,10 @@ def rha(x):  # round half away from zero
 
 
 def bitlinear(m, layer, role, x):
+    if m.t[(layer, role)]["type"] == mf.TT_INT8:
+        assert m.cfg["act_bits"] == 0, "INT8 layer tensors need float activations"
+        q, rs = m.i8mat(layer, role)
+        return ((q @ x) * rs).astype(np.float32)  # engine: rscale[r] * sum_i w[r,i] * x[i]
     w, scale = m.tern(layer, role)
     if m.cfg["act_bits"] == 8:
         amax = np.float32(np.max(np.abs(x)))

@@ -213,7 +213,7 @@ fi
 build_all "$BD/llm|-DLLM_JOB" "$BD/llm-1c|-DLLM_JOB -DSINGLE_CORE" "$BD/llm-nowake|-DLLM_JOB -DSMP_NOWAKE" \
     "$BD/llm-smpmut|-DLLM_JOB -DSMP_MUTATE" "$BD/llm-tokmut|-DLLM_JOB -DTOK_MUTATE" \
     "$BD/llm-mut1|-DLLM_JOB -DENGINE_MUTATE=1" "$BD/llm-mut2|-DLLM_JOB -DENGINE_MUTATE=2" \
-    "$BD/llm-mut3|-DLLM_JOB -DENGINE_MUTATE=3" \
+    "$BD/llm-mut3|-DLLM_JOB -DENGINE_MUTATE=3" "$BD/llm-mut4|-DLLM_JOB -DENGINE_MUTATE=4" \
     "$BD/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "$BD/chat-t-nopen|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOPEN" \
     "$BD/chat-t-notmpl|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOTMPL" "$BD/chat-full|-DCHAT_TRACE" \
     "$BD/chat-t-capnostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_CAPNOSTOP" \
@@ -271,16 +271,18 @@ g_nowake() {
 # Partition mutation (-DSMP_MUTATE: smp_range drops the last row of every chunk): both the
 # reference comparison and the 1c/4c comparison must fail.
 g_smpmut() {
-    "$PY" tools/llm_test.py expect "$T/exp-smpmut.json" "$T/tiny-base.bin" --tokens $TOK --n $NG
-    run_job $BD/llm-smpmut/kernel8.$KEXT "$T/seq.job" "$T/out-smpmut.txt" 20 "$T/tiny-base.bin@$MODEL_BASE"
-    run_job $K1 "$T/seq.job" "$T/out1c-smpmut.txt" 20 "$T/tiny-base.bin@$MODEL_BASE"
-    if "$PY" tools/llm_test.py check "$T/exp-smpmut.json" "$T/out-smpmut.txt" >/dev/null; then
-        fail "smp partition mutation not detected by the reference check"
-    elif "$PY" tools/llm_test.py same-output "$T/out-smpmut.txt" "$T/out1c-smpmut.txt" >/dev/null; then
-        fail "smp partition mutation not detected by the 1c/4c check"
-    else
-        echo "PASS smp partition mutation detected"
-    fi
+    for mv in base llama; do
+        "$PY" tools/llm_test.py expect "$T/exp-smpmut-$mv.json" "$T/tiny-$mv.bin" --tokens $TOK --n $NG
+        run_job $BD/llm-smpmut/kernel8.$KEXT "$T/seq.job" "$T/out-smpmut-$mv.txt" 20 "$T/tiny-$mv.bin@$MODEL_BASE"
+        run_job $K1 "$T/seq.job" "$T/out1c-smpmut-$mv.txt" 20 "$T/tiny-$mv.bin@$MODEL_BASE"
+        if "$PY" tools/llm_test.py check "$T/exp-smpmut-$mv.json" "$T/out-smpmut-$mv.txt" >/dev/null; then
+            fail "smp partition mutation not detected by the reference check ($mv)"
+        elif "$PY" tools/llm_test.py same-output "$T/out-smpmut-$mv.txt" "$T/out1c-smpmut-$mv.txt" >/dev/null; then
+            fail "smp partition mutation not detected by the 1c/4c check ($mv)"
+        else
+            echo "PASS smp partition mutation detected ($mv: INT8 layer job included when llama)"
+        fi
+    done
 }
 # Engine ctx clamp (FEAT-004 path 'ENGINE ctx clamped'): tiny-bigctx has header ctx 16384 and is
 # loaded at 0x1EC00000, so the heap above it is 2 MB (RAM_END 0x1F000000) and the int8 KV cache
@@ -316,6 +318,7 @@ g_tok() { # variant prompts-file
 g_mut() { # m
     m=$1; mv=base
     [ "$m" = 3 ] && mv=int4
+    [ "$m" = 4 ] && mv=llama
     "$PY" tools/llm_test.py expect "$T/exp-mut$m.json" "$T/tiny-$mv.bin" --tokens $TOK --n $NG
     run_job $BD/llm-mut$m/kernel8.$KEXT "$T/seq.job" "$T/out-mut$m.txt" 20 "$T/tiny-$mv.bin@$MODEL_BASE"
     if "$PY" tools/llm_test.py check "$T/exp-mut$m.json" "$T/out-mut$m.txt" >/dev/null; then
@@ -392,6 +395,13 @@ g_chat_system() {
         fail "CHAT_NOSYS kernel matched the simulation (system turn not tested)"
     else
         echo "PASS chat system mutation detected"
+    fi
+}
+g_chat_llamainst() {
+    if ct chat-llamainst.txt tiny-llamainst "the world|in a|hello in|/clear|of the" $CK --maxgen 8 --maxgen-i 12; then
+        echo "PASS chat tiny-llamainst (INT8 layers, zephyr-style template)"
+    else
+        cat "$T/chat-llamainst.txt"; fail "chat tiny-llamainst"
     fi
 }
 g_chat_instructsmall() {
@@ -477,7 +487,7 @@ g_nomodel() {
         fail "chat without a model"
     fi
 }
-GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-system chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
+GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd engine-llama engine-llamaodd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 mut4 chat-base chat-llama chat-nosubln chat-smallctx chat-odd chat-instruct chat-llamainst chat-system chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
 pids=""
 for g in $GROUPS_ORDER; do
     case $g in
@@ -491,6 +501,8 @@ for g in $GROUPS_ORDER; do
         mut*) f="g_mut ${g#mut}" ;;
         chat-base) f="g_chat_tiny base" ;;
         chat-nosubln) f="g_chat_tiny nosubln" ;;
+        chat-llama) f="g_chat_tiny llama" ;;
+        chat-llamainst) f=g_chat_llamainst ;;
         chat-smallctx) f=g_chat_smallctx ;;
         chat-odd) f=g_chat_odd ;;
         chat-instruct) f=g_chat_instruct ;;

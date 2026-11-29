@@ -37,12 +37,23 @@
 //   No multiply in the dot: each code selects the activation (and with a lane mask) and
 //   -1 flips its sign bit (eor), then adds. Same row layout and read bounds as
 //   ternary_matvec; reads exactly nblocks*16 floats. Reserved code 10 counts as 0.
+//
+// void int8_matvec_f32(const int8_t *w /*x0*/, const float *act /*x1*/, float *out /*x2*/,
+//                      uint64_t rows /*x3*/, uint64_t cols /*x4, any value*/,
+//                      const float *rscale /*x5*/);
+//   INT8 layer tensors of conventional models (act_bits 0): out[r] = rscale[r] *
+//   sum_i float(w[r,i]) * act[i]. Row stride is cols rounded up to 64 bytes
+//   (docs/model-format.md). Reads exactly cols bytes per row and cols floats, so neither
+//   the row padding nor anything past the activation is touched. rows == 0 is a no-op.
+//   i8mvf_job(core, w, act, out, rows, cols, rscale) is the smp_run row-split wrapper.
 .global ternary_matvec
 .global quantize_act
 .global int8_matvec
 .global ternary_matvec_f32
 .global tmv_job
 .global tmvf_job
+.global int8_matvec_f32
+.global i8mvf_job
 .section .text
 ternary_matvec:
     cbz     x3, 9f
@@ -278,6 +289,88 @@ tmvf_job:
     bl      ternary_matvec
     b       2f
 3:  bl      ternary_matvec_f32
+2:  ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x29, x30, [sp], #64
+    ret
+int8_matvec_f32:
+    cbz     x3, 9f
+    and     x6, x4, #15             // tail elements
+    lsr     x7, x4, #4              // 16-element blocks
+    add     x8, x4, #63
+    and     x8, x8, #-64            // row stride
+1:  mov     x9, x0                  // weight cursor
+    mov     x10, x1                 // act cursor
+    movi    v16.4s, #0
+    movi    v17.4s, #0
+    movi    v18.4s, #0
+    movi    v19.4s, #0
+    mov     x11, x7
+    cbz     x11, 3f
+2:  ldr     q0, [x9], #16
+    sxtl    v1.8h, v0.8b
+    sxtl2   v2.8h, v0.16b
+    sxtl    v4.4s, v1.4h
+    sxtl2   v5.4s, v1.8h
+    sxtl    v6.4s, v2.4h
+    sxtl2   v7.4s, v2.8h
+    scvtf   v4.4s, v4.4s
+    scvtf   v5.4s, v5.4s
+    scvtf   v6.4s, v6.4s
+    scvtf   v7.4s, v7.4s
+    ld1     {v20.4s, v21.4s, v22.4s, v23.4s}, [x10], #64
+    fmla    v16.4s, v4.4s, v20.4s
+    fmla    v17.4s, v5.4s, v21.4s
+    fmla    v18.4s, v6.4s, v22.4s
+    fmla    v19.4s, v7.4s, v23.4s
+    subs    x11, x11, #1
+    b.ne    2b
+3:  fadd    v16.4s, v16.4s, v17.4s
+    fadd    v18.4s, v18.4s, v19.4s
+    fadd    v16.4s, v16.4s, v18.4s
+    faddp   v16.4s, v16.4s, v16.4s
+    faddp   s16, v16.2s
+    cbz     x6, 5f
+    mov     x11, x6
+4:  ldrsb   w12, [x9], #1
+    scvtf   s17, w12
+    ldr     s18, [x10], #4
+    fmadd   s16, s17, s18, s16
+    subs    x11, x11, #1
+    b.ne    4b
+5:  ldr     s17, [x5], #4
+    fmul    s16, s16, s17
+    str     s16, [x2], #4
+    add     x0, x0, x8
+    subs    x3, x3, #1
+    b.ne    1b
+9:  ret
+// i8mvf_job: x0 = core, x1 = w, x2 = act, x3 = out, x4 = rows, x5 = cols, x6 = rscale.
+i8mvf_job:
+    stp     x29, x30, [sp, #-64]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    mov     x19, x1
+    mov     x20, x2
+    mov     x21, x3
+    mov     x22, x5
+    mov     x23, x6
+    mov     x1, x0
+    mov     x0, x4
+    bl      smp_range
+    sub     x3, x1, x0              // rows in this share
+    cbz     x3, 2f
+    add     x4, x22, #63
+    and     x4, x4, #-64            // row stride
+    madd    x19, x0, x4, x19        // w + lo * stride
+    add     x2, x21, x0, lsl #2     // out + lo * 4
+    add     x5, x23, x0, lsl #2     // rscale + lo * 4
+    mov     x4, x22
+    mov     x0, x19
+    mov     x1, x20
+    bl      int8_matvec_f32
 2:  ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
     ldp     x23, x24, [sp, #48]

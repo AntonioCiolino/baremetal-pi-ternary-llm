@@ -40,6 +40,8 @@
 //   -DENGINE_MUTATE=1 RoPE pairs (2i, 2i+1) instead of (i, i + hd/2)
 //   -DENGINE_MUTATE=2 drop the attention residual (x = o(...) instead of x += o(...))
 //   -DENGINE_MUTATE=3 INT4 embedding lookup reads its group scales shifted by one group
+//   -DENGINE_MUTATE=4 INT8 layer tensors read their row scales shifted by one row (the
+//                     row scale is wrong, so the result no longer matches the reference)
 #include "model.inc"
 .equ E_READY,   0
 .equ E_L,       8
@@ -373,6 +375,21 @@ engine_init:
     add     x5, x25, x22, lsl #4
     ldr     x8, [x0, x5, lsl #3]
     cbz     x8, 91f
+    cmp     w1, #TT_TERN2           // act_bits 0: a layer matmul tensor may be INT8
+    b.ne    10f
+    ldr     x0, [x20, #E_ACTB]
+    cbnz    x0, 10f
+    ldr     w0, [x8, #T_TYPE]
+    cmp     w0, #TT_INT8
+    b.ne    10f
+    ldr     w0, [x8, #T_COLS]
+    add     x0, x0, #63
+    and     x0, x0, #-64            // INT8 layer rows are cols rounded up to 64 bytes
+    ldr     w2, [x8, #T_STRIDE]
+    cmp     x2, x0
+    b.ne    91f
+    mov     w1, #TT_INT8
+10: ldrb    w2, [x23, #-3]          // row symbol again (x2 was reused)
     bl      chk
     cbnz    w0, 91f
     b       7b
@@ -516,6 +533,23 @@ prep_act:
 bitlin:
     stp     x29, x30, [sp, #-16]!
     ldr     w4, [x0, #T_ROWS]
+    ldr     w5, [x0, #T_TYPE]
+    cmp     w5, #TT_INT8
+    b.ne    3f
+    ldr     w5, [x0, #T_COLS]       // INT8 (act_bits 0 only, checked in engine_init)
+    ldr     x6, [x0, #T_RSCALE]
+    ldr     x8, [x19, #E_MBASE]
+    add     x6, x6, x8
+#if defined(ENGINE_MUTATE) && ENGINE_MUTATE == 4
+    add     x6, x6, #4
+#endif
+    mov     x3, x1
+    ldr     x7, [x0, #T_OFF]
+    add     x1, x7, x8
+    ldr     x2, [x19, #E_AIN]
+    adr     x0, i8mvf_job
+    b       2f
+3:
     ldr     w5, [x0, #T_COLS]
     lsr     x5, x5, #4
     ldr     w6, [x0, #T_SCALE]      // f32 weight scale (bits)
