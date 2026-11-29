@@ -1,0 +1,140 @@
+# Hardware bring-up: Raspberry Pi 5 (unverified)
+**Nothing in this guide has been run on a Pi 5.** The Pi 5 code is tested only under QEMU (`virt`
+machine, Cortex-A76 CPU, `make test-virt`), because QEMU 11.1.3 has no raspi5 machine. Every
+statement about the real board is a reading of documentation or a device tree, and is repeated in
+"Unverified assumptions" at the end. Zero 2 W bring-up is in [hardware-bringup.md](hardware-bringup.md).
+
+Sources read when this was written (fetched as data, none of it run):
+- config.txt options `kernel`, `arm_64bit`, `initramfs`, `uart_2ndstage`:
+  `documentation/asciidoc/computers/config_txt/boot.adoc` in github.com/raspberrypi/documentation
+  (the same text as raspberrypi.com/documentation/computers/config_txt.html, which refused the fetch
+  with HTTP 403). It says the Pi 5 firmware loads `kernel_2712.img` by default and falls back to
+  `kernel8.img`, that `initramfs` takes a file and an address with no `=`, that several
+  comma-separated files are concatenated in memory, and that `uart_2ndstage=1` enables debug
+  logging to the UART.
+- Board overview (`computers/sbcs/sbc-models.adoc`): a dedicated 3-pin JST header for UART debug
+  between the two micro-HDMI ports; its datasheet is RP-008189-DS (pip.raspberrypi.com). The pin
+  order was not read.
+- Device tree (`bcm2712.dtsi`, `bcm2712-rpi.dtsi`, `bcm2712-rpi-5-b.dts`, branch rpi-6.12.y of
+  github.com/raspberrypi/linux): the debug UART is `uart10`, an `arm,pl011` at `serial@7d001000`
+  inside `soc@107c000000` whose `ranges` map child address 0 to 0x10_0000_0000, so the bus address
+  is 0x10_7d00_1000. That equals `UART_BASE` in `src/platform.inc`. The DTS marks `uart10` as the
+  console UART. The four CPUs have `reg` 0x000, 0x100, 0x200, 0x300 (MPIDR Aff1 = core number, equals
+  `PSCI_AFF_SHIFT 8`), `enable-method = "psci"`, and the `psci` node uses `method = "smc"` (equals
+  `PSCI_CALL`). No constant in `src/platform.inc` had to change.
+- Firmware files: github.com/raspberrypi/firmware, branch stable, `boot/` holds
+  `bcm2712-rpi-5-b.dtb`, the file `scripts/prep-sd-pi5.sh` downloads.
+
+## What you need
+- Raspberry Pi 5 with 4 GB or more of RAM (the build assumes 3072 MB are usable).
+- The official 27 W USB-C supply. Four A76 cores at full load draw more than a weak supply gives.
+- micro SD card with one FAT32 partition (MBR). `scripts/prep-sd-pi5.sh` never formats or partitions.
+- A 3.3 V USB-to-UART adapter, the Raspberry Pi Debug Probe, or the ESP32 bridge in `hardware/` and
+  `tools/esp32s3-bridge/`. Do not use 5 V levels.
+- A cable for the 3-pin JST debug header (the Debug Probe ships one; whether it fits is unverified).
+- Current EEPROM firmware (update with Raspberry Pi Imager, Misc utility images, Bootloader), since
+  `uart_2ndstage`, `kernel=` and the 2712 kernel lookup are firmware features.
+
+## Serial wiring (3.3 V, no level shifter)
+Console: the dedicated debug UART, not the GPIO header.
+| Bridge | Pi 5 debug header |
+|---|---|
+| GND | GND |
+| bridge RX | Pi TX |
+| bridge TX | Pi RX |
+Pin order on the 3-pin header: not read here; take it from the datasheet RP-008189-DS or the labels
+on the board. Crossing TX and RX is the usual first mistake (it was on the Zero 2 W). The GPIO header
+UART (GPIO14/15) is behind the RP1 chip on PCIe and is **not supported** by this build.
+Terminal on the Mac: `screen /dev/cu.usbmodem* 115200` (Debug Probe, ESP32-C6) or
+`screen /dev/cu.usbserial* 115200`. 115200 8N1, no flow control. Quit `screen` with Ctrl-A K Y.
+The kernel does not set the baud rate on the Pi 5 (it does not know the UART clock); it relies on the
+firmware's setup with `uart_2ndstage=1` (unverified).
+
+## Preparing the card
+```
+FD=/Volumes/FastDisk/ai/bitnet-baremetal
+scripts/prep-sd-pi5.sh /Volumes/BOOT --no-model                            # stage 1: banner, self-test
+scripts/prep-sd-pi5.sh /Volumes/BOOT --model $FD/Falcon-E-1B-Instruct.bin # stage 2: ternary instruct
+scripts/prep-sd-pi5.sh /Volumes/BOOT                                       # stage 3: TinyLlama (default)
+```
+The script builds `PLATFORM=pi5` into `build/sd-pi5`, downloads the DTB once (`build/firmware-pi5`),
+and writes `kernel8.img`, `config.txt`, `bcm2712-rpi-5-b.dtb` and `model.bin`. It copies no
+`bootcode.bin`, `start*.elf` or `fixup*.dat`: the Pi 5 firmware is in its SPI EEPROM. Options:
+`--split 256` (model in pieces, one `initramfs` line, 80 character limit), `--ram-mb N` (default
+3072, rebuilds with `-DRAM_MB_SET=N`), `--single-core`, `--dry-run`.
+The `initramfs` address in `config.txt` is `MODEL_BASE` from `make PLATFORM=pi5 print-consts`
+(`0x00800000`). `boot/config-pi5.txt` is the template: `arm_64bit=1`, `kernel=kernel8.img` (so the
+firmware does not look for `kernel_2712.img`), `disable_commandline_tags=1`, `uart_2ndstage=1`.
+
+## Stages
+### 1. Banner only (`--no-model`)
+Expected, taken from the QEMU virt run (on the real board RAM is not zeroed, so `MODEL none` will
+probably read `MODEL invalid`, as on the Zero 2 W):
+```
+Hello from bare-metal Pi 5
+NEON OK
+SMP cores=4
+MODEL none
+PASS ... (221 lines)
+SELFTEST PASS
+```
+The Pi 5 build prints no `RESET rsts` line and has no UART register check, so the self-test has one
+PASS line fewer than on the Zero 2 W (virt 221, Zero 2 W 222).
+- `SMP cores=1 (cores 1-3 did not start, running on core 0)`: PSCI `CPU_ON` failed. The engine still
+  runs on one core. Report it.
+- `EXCEPTION esr=... far=... elr=...`: copy the whole line.
+### 2. Falcon-E-1B-Instruct (ternary instruct, 453 MiB)
+```
+> /time
+> What is the capital of France?
+The capital of France is Paris.
+```
+Expected before the prompt: `MODEL ok size=...`, `ctx=0/2048`. Under QEMU virt this model gave
+greedy 3/6 against the fp32 reference and a two-turn chat PASS (docs/results.md).
+### 3. TinyLlama-1.1B-Chat (conventional int8, 1,103,322,496 bytes)
+The same prompt loop with the zephyr chat template. Under QEMU virt: tokenizer 39/39, greedy 3/6
+(near ties from int8 rounding), two-turn chat PASS. Its layers are int8 with float activations
+(`int8_matvec_f32`). A 1.05 GiB `initramfs` file is larger than anything loaded on the Zero 2 W
+(453 MiB); use `--split 256` if the firmware refuses it.
+### 4. Timing: `/bench` and `/time`
+`/time` prints per reply: `time: prompt P tok A ms, reply G tok B ms, T.t tok/s`. `/bench` prints
+read and kernel MB/s. Fill in:
+| model | cores | prompt tok | prompt ms | reply tok | reply ms | tok/s |
+|---|---|---|---|---|---|---|
+| Falcon-E-1B-Instruct | 4 | | | | | |
+| TinyLlama-1.1B-Chat | 4 | | | | | |
+| TinyLlama-1.1B-Chat | 1 (`--single-core`) | | | | | |
+QEMU virt speeds (Falcon-E-1B about 1.55 tok/s, TinyLlama 0.56 tok/s, bitnet about 4.5 tok/s) are
+emulation on the Mac and say nothing about the Pi.
+Commands that differ: `/reboot N` ignores N and does a PSCI `SYSTEM_RESET`; `/model` is a Zero 2 W
+partition feature and does not apply here.
+
+## Troubleshooting
+| Symptom | Likely cause and next step |
+|---|---|
+| No output at all | Swap TX and RX; check GND; terminal at 115200. Look for the firmware's own log (`uart_2ndstage=1`): no log either points at the wires or the debug header, not our kernel. Update the EEPROM with Raspberry Pi Imager if the firmware ignores `uart_2ndstage` or `kernel=`. |
+| Firmware log, no banner | The kernel did not start or the UART base is wrong. Copy the last firmware lines. |
+| Garbage characters | Baud or UART clock differs from the firmware setup. Report the exact bytes. |
+| Hangs after `NEON OK` or before `SMP` | Try `--single-core`; if that boots, build with `-DSMP_SPIN` (EXTRA_CFLAGS) and report. |
+| `SMP cores=1` | PSCI `CPU_ON` via `smc` failed; the code runs on core 0. Try `-DPSCI_HVC` and report. |
+| `MODEL invalid` with a model on the card | The firmware did not load it. Check the file size, retry with `--split 256`, report the limit. |
+| Reset during a long reply | Power or heat. Use the 27 W supply, add cooling, try `--single-core`. |
+| `EXCEPTION ...` line | Copy it whole; `elr` names the instruction. |
+
+## Unverified assumptions
+All of these come from documents, device trees or QEMU. None was observed on a Pi 5.
+1. The debug UART PL011 is at 0x10_7d00_1000 and the firmware leaves it at 115200 baud.
+2. The 3-pin header pin order and the Debug Probe cable fit.
+3. MPIDR Aff1 holds the core number (device tree `reg`), so the PSCI target of core n is `n << 8`.
+4. PSCI `CPU_ON` via `smc` works from EL1 (the kernel drops from EL2 itself; QEMU virt accepted `smc`).
+5. The firmware starts the kernel at EL2 at 0x80000 with the MMU off and loads `initramfs` at 0x00800000.
+6. `RAM_MB` 3072 is safe on a 4 GB board (memory the firmware reserves near the top is not mapped).
+7. The firmware loads a 1.05 GiB `initramfs` file, or several files concatenated.
+8. `ldaxr` + `wfe` / `sev` wakes the cores correctly (worked on QEMU; `-DSMP_SPIN` is the fallback).
+9. Four A76 cores at full load do not throttle badly without a heatsink or fan.
+10. The firmware wants `bcm2712-rpi-5-b.dtb` on the card even though the kernel ignores the tree.
+
+## What to report back
+The first 30 lines of serial output (with the firmware log if `uart_2ndstage` printed one), the
+`SMP cores=` line, `SELFTEST PASS` or the first failing line, the `MODEL ok` line, one `/time` line
+per model, the board's RAM size and the EEPROM version.

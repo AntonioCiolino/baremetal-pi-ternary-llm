@@ -1,0 +1,12 @@
+# Boot config for the Raspberry Pi 5 (BCM2712). scripts/prep-sd-pi5.sh writes this file to the SD
+# card with kernel8.img, the device tree (bcm2712-rpi-5-b.dtb) and the model. The Pi 5 firmware
+# lives in the SPI EEPROM, so the card needs no bootcode.bin, start*.elf or fixup*.dat.
+# Pi 5 hardware behaviour of this build is unverified (docs/hardware-bringup-pi5.md).
+arm_64bit=1
+# The Pi 5 firmware looks for kernel_2712.img first; name ours explicitly.
+kernel=kernel8.img
+disable_commandline_tags=1
+# The firmware initialises and logs on the dedicated 3-pin debug UART (the console of this build).
+uart_2ndstage=1
+# Model file, loaded by the firmware at MODEL_BASE (src/platform.inc). Not "=" syntax.
+initramfs model.bin 0x00800000

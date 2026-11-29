@@ -98,7 +98,10 @@ Coverage table (every check at 40e2e9f, tier now):
 ## Pi 5 code under QEMU virt (slow tiers)
 The Pi 5 code runs under `qemu-system-aarch64 -M virt,virtualization=on -cpu cortex-a76 -smp 4 -m 4G`
 (`tests/platform.sh`). Set `PLATFORM=virt` in front of any test script; unset means the Zero 2 W.
-- `make test-virt`: self-test, faults, model and tiny-model engine checks on virt.
+- `make test-virt`: self-test, faults, model and tiny-model engine checks on virt. On virt the
+  tiny-model groups run at most 4 at a time (`GROUPS_PAR`, 0 = all at once, the Zero 2 W default):
+  with every group at once the 4-vCPU QEMUs, whose `wfe` waits spin under TCG, slowed a 5 ms job to
+  about 30 s and the 20 s job limit failed; capped, the suite takes about 8 s.
 - `PLATFORM=virt tests/run-llmtests.sh --slow [NAMES]`: every real model present on FastDisk, up to
   3 at a time (about 24 minutes for all six on an M2). Model list and documented minimum greedy
   matches: bitnet_b1_58-large 6, TriLM_560M 5, TriLM_830M 5, Falcon-E-1B-Instruct 3,
@@ -106,6 +109,7 @@ The Pi 5 code runs under `qemu-system-aarch64 -M virt,virtualization=on -cpu cor
 - `PLATFORM=virt tests/run-llmtests.sh --chat MODEL.bin`: two real turns with the chat template on an
   instruct model.
 - `PLATFORM=virt tests/run-llmtests.sh --tok` / `--real MODEL.bin REF.txt`: tokenizer or greedy only.
+- SD preparation check (no hardware): `scripts/prep-sd-pi5.sh DIR --no-model` into an empty folder must yield `kernel8.img`, `config.txt` and `bcm2712-rpi-5-b.dtb`; its `initramfs` address must equal `MODEL_BASE` in `make PLATFORM=pi5 print-consts`.
 - Files larger than the platform's MODEL_MAX (464 MiB on the Zero 2 W, 1.5 GiB on virt/pi5) print
   SKIP. So TinyLlama-1.1B-Chat and Falcon-E-3B-Instruct only run with `PLATFORM=virt`.
 - Host references: `tools/ref_hf.py --model HF_DIR [--kind llama] greedy --prompts tools/ref_prompts.txt -n 16`

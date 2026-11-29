@@ -521,6 +521,12 @@ for g in $GROUPS_ORDER; do
         tie) f=g_tie ;;
         nomodel) f=g_nomodel ;;
     esac
+    # Groups run in parallel. On virt (4-vCPU QEMUs whose wfe waits spin under TCG) all groups at
+    # once oversubscribe the host so far that a 1 s job passes its 20 s limit; cap them there.
+    # GROUPS_PAR overrides; 0 = no cap (the Zero 2 W default).
+    if [ "${GROUPS_PAR:=$([ "$PLATFORM" = virt ] && echo 4 || echo 0)}" -gt 0 ]; then
+        while [ "$(for p in $pids; do kill -0 "$p" 2>/dev/null && echo x; done | wc -l)" -ge "$GROUPS_PAR" ]; do sleep 0.2; done
+    fi
     # shellcheck disable=SC2086
     ( eval "$f" ) >"$T/res-$g.txt" 2>&1 &
     pids="$pids $!"
