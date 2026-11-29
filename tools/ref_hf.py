@@ -55,6 +55,7 @@ def kv_quant(x, bits):
     return q / s
 class Model:
     embq = ""  # embedding/head fake quantisation (--embq)
+    force_kind = ""  # --kind llama: conventional (unquantised) Llama, e.g. TinyLlama
     kvq = 0   # KV cache bits for the experiment (--kvq); 0 = unquantised
     def __init__(self, d):
         self.cfg = json.load(open(os.path.join(d, "config.json")))
@@ -66,6 +67,8 @@ class Model:
             self.kind = "falcon"
         else:
             self.kind = "bitnet" if "model.layers.0.self_attn.inner_attn_ln.weight" in keys else "trilm"
+        if self.force_kind:
+            self.kind = self.force_kind
         self.L = c["num_hidden_layers"]
         self.H = c["hidden_size"]
         self.nh = c["num_attention_heads"]
@@ -98,6 +101,9 @@ class Model:
                 q, a = act_quant(x, self.abits)
                 return (q @ w.t()) / a * s
             w = self.t(name)
+            if self.kind == "llama":
+                self.cache[name] = (w.contiguous(), 1.0)
+                return x @ self.cache[name][0].t()
             if self.kind == "bitnet":
                 s = w.abs().mean().clamp(min=1e-5)
                 w = (w / s).round().clamp(-1, 1)  # torch round: half-even; ties vanishingly rare
@@ -211,10 +217,12 @@ def main():
     ap.add_argument("--chunks", type=int, default=50)
     ap.add_argument("--kvq", type=int, default=0, help="simulate an N-bit KV cache (0 = off)")
     ap.add_argument("--embq", default="", help="int8 | int4g32 | int4g64 | int4g128")
+    ap.add_argument("--kind", default="", choices=["", "llama"], help="llama: plain float Llama (TinyLlama), no ternary rounding")
     ap.add_argument("--pen", type=float, default=0.0, help="chat: repetition penalty over the last 64 tokens (0 = off)")
     a = ap.parse_args()
     Model.kvq = a.kvq
     Model.embq = a.embq
+    Model.force_kind = a.kind
     m, tok = Model(a.model), load_tok(a.model)
     print(f"# kind={m.kind} L={m.L} H={m.H} heads={m.nh}/{m.nkv} hd={m.hd} eps={m.eps} theta={m.theta} tied={m.tied}")
     if a.mode == "greedy":

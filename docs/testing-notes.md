@@ -94,6 +94,24 @@ Coverage table (every check at 40e2e9f, tier now):
 | tokenizer bitnet_b1_58-large, TriLM_560M, TriLM_830M (39/39), Falcon-E-1B-Instruct (74/74) | slow (`--slow`, also `--tok`) |
 | `--real` greedy on each real model | slow (`--slow`, also `--real`) |
 | `--chat` real turns, sentence-stop mutation (continuation models) | slow (`--slow`, also `--chat`) |
+| tokenizer and greedy on TinyLlama-1.1B-Chat (39/39) and Falcon-E-3B-Instruct (74/74) | slow, `PLATFORM=virt` only |
+## Pi 5 code under QEMU virt (slow tiers)
+The Pi 5 code runs under `qemu-system-aarch64 -M virt,virtualization=on -cpu cortex-a76 -smp 4 -m 4G`
+(`tests/platform.sh`). Set `PLATFORM=virt` in front of any test script; unset means the Zero 2 W.
+- `make test-virt`: self-test, faults, model and tiny-model engine checks on virt.
+- `PLATFORM=virt tests/run-llmtests.sh --slow [NAMES]`: every real model present on FastDisk, up to
+  3 at a time (about 24 minutes for all six on an M2). Model list and documented minimum greedy
+  matches: bitnet_b1_58-large 6, TriLM_560M 5, TriLM_830M 5, Falcon-E-1B-Instruct 3,
+  TinyLlama-1.1B-Chat 3, Falcon-E-3B-Instruct 4. One name runs one model (TinyLlama alone: 8 minutes).
+- `PLATFORM=virt tests/run-llmtests.sh --chat MODEL.bin`: two real turns with the chat template on an
+  instruct model.
+- `PLATFORM=virt tests/run-llmtests.sh --tok` / `--real MODEL.bin REF.txt`: tokenizer or greedy only.
+- Files larger than the platform's MODEL_MAX (464 MiB on the Zero 2 W, 1.5 GiB on virt/pi5) print
+  SKIP. So TinyLlama-1.1B-Chat and Falcon-E-3B-Instruct only run with `PLATFORM=virt`.
+- Host references: `tools/ref_hf.py --model HF_DIR [--kind llama] greedy --prompts tools/ref_prompts.txt -n 16`
+  (`--kind llama` = plain float Llama, used for TinyLlama) and `tools/ref_tokenizer.py hf tokenizer.json
+  tests/ref/tokenizer-prompts.txt OUT`. Falcon-E-3B uses the same tokenizer.json as Falcon-E-1B (same
+  md5), so its tokenizer reference is a copy.
 ## 4 cores (stage B, QEMU only)
 Cores 1-3 wake from the spin table (0xe0/0xe8/0xf0, written by core 0 with the MMU off), drop to EL1 like core 0, set SMPEN (CPUECTLR_EL1 bit 6; raspberrypi/tools `armstub8.S` already sets it, boot.S repeats it), get their own 64 KB stack with an unmapped guard page, and turn on the MMU with core 0's tables. `src/smp.S` splits each matvec (`tmv_job`, `tmvf_job`), the INT8/INT4 head (`head_job`) and attention over heads (`attn_job`, one score buffer per core) into four fixed contiguous row ranges (`smp_range`: ceil(n/4), multiple of 16 when n >= 64). `engine_argmax`, norms, RoPE and the KV store stay on core 0. `-DSINGLE_CORE` runs the same four shares one after another on core 0, so results are bit-identical by construction and the tests check it.
 
