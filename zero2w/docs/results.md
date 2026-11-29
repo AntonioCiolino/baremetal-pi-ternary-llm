@@ -57,6 +57,10 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     start earlier in the same reply, the reply ends as at the cap (Falcon looped a 60-70 token
     paragraph that the 64-token penalty window could not see). Esc ends a reply. Since TriLM 560M
     copied a repeated prompt to the 64-token cap (2026-11-29), the guard also ends continuation replies.
+  - Vectorized softmax (2026-11-29): max, expf (EXPF4: the operations of expf per lane, fmls/fmla
+    for fmsub/fmadd, a mask for x < -87.3 and NaN) and the division four lanes at a time; the sum
+    stays in index order. Byte-identical on every tiny variant; a Horner mutation fails the
+    self-test softmax cases. Board figure pending (matters at long context).
   - Final card check (2026-11-29, all four partitions, core 400, sampling temp 0.70 / top-k 40 by
     default): Falcon-E-1B 3.6 tok/s ("The capital of France is Paris."), BitNet 7.2 tok/s (" the city
     of Paris."), TriLM 560M (int8 activations) 10.1 tok/s, TriLM 830M (int8 activations) 6.3-6.4 tok/s.
