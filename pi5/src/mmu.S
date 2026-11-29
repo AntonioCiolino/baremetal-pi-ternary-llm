@@ -20,6 +20,8 @@
 //   RAM_END    .. 0x3F000000        unmapped (faults)
 //   0x3F000000 .. 0x40000000        Device-nGnRnE (BCM2710 peripherals, UART)
 //   0x40000000 .. 0x80000000        Device-nGnRnE (ARM local peripherals)
+// Pi 5 with the header UART (not -DHDR_OFF): also 0x1f00000000 (1GB, the RP1 window) and
+// 0x1000000000 (1GB, PCIe root complex registers) as Device-nGnRnE blocks.
 // Zero 2 W as listed above (one L2 table for the first GB). Pi 5 and QEMU virt (PLAT_PSCI, see
 // platform.inc): RAM_BASE .. RAM_END can span several GB, so L1 gets one entry per GB, each
 // pointing at its own L2 table (L2_TABLES = 8 reserved, contiguous, indexed from the GB that holds
@@ -98,6 +100,19 @@ mmu_init:
     ldr     x0, =DEV_BASE
     lsr     x0, x0, #30
     str     x1, [x9, x0, lsl #3]
+#if defined(HDR_ENABLED) && defined(PLAT_PI5)
+    // Header UART (hdruart.S): two more 1GB Device-nGnRnE blocks, the RP1 window (CPU
+    // 0x1f00000000, L1 slot 124) and the PCIe root complex registers (0x1000120000, slot 64).
+    // Device-nGnRnE loads are non-posted, so an unreachable window aborts at the load.
+    ldr     x1, =(D_DEVICE_BLK | RP1_BASE)
+    ldr     x0, =RP1_BASE
+    lsr     x0, x0, #30
+    str     x1, [x9, x0, lsl #3]
+    ldr     x1, =(D_DEVICE_BLK | (PCIE_RC_BASE & ~0x3FFFFFFF))
+    ldr     x0, =PCIE_RC_BASE
+    lsr     x0, x0, #30
+    str     x1, [x9, x0, lsl #3]
+#endif
     // L2: 2MB RW blocks for [RAM_BASE, RAM_END), everything else invalid.
     ldr     x2, =D_RW_BLK
     ldr     x3, =RAM_BASE

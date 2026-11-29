@@ -26,6 +26,31 @@
 .equ DEV_BASE,    0x1040000000      // 1 GB Device block, covers UART_BASE
 .equ PSCI_AFF_SHIFT, 8              // MPIDR of core n: n << 8 (Aff1)
 #endif
+// Header UART (GPIO14 TX = pin 8, GPIO15 RX = pin 10) as a second console, src/hdruart.S.
+// Pi 5: the PL011 UART0 inside the RP1 I/O chip, reached through PCIe (addresses are CPU
+// addresses: RP1 bus 0x40000000 + x = CPU 0x1f00000000 + x). On unless -DHDR_OFF. QEMU virt has
+// no RP1: the header console is built only for tests, as QEMU's second PL011 (-DHDR_TEST, or
+// -DHDR_TEST_BAD / -DHDR_TEST_DOWN for the failure paths).
+#if defined(PLAT_PI5)
+#if !defined(HDR_OFF)
+#define HDR_ENABLED 1
+#endif
+.equ RP1_BASE,      0x1f00000000    // L1 slot 124, mapped Device by mmu.S
+.equ PCIE_RC_BASE,  0x1000120000    // pcie2 root complex registers (L1 slot 64)
+.equ HDR_UART0_BASE, 0x1f00030000   // RP1 UART0 (PL011)
+.equ HDR_IO_BANK0,  0x1f000d0000
+.equ HDR_PADS_BANK0, 0x1f000f0000
+.equ HDR_CLK_MAIN,  0x1f00018000
+.equ HDR_SYSINFO,   0x1f00000000    // CHIP_ID at +0
+#elif defined(PLAT_VIRT)
+#if defined(HDR_TEST) || defined(HDR_TEST_BAD) || defined(HDR_TEST_ZERO) || defined(HDR_TEST_DOWN)
+#if !defined(HDR_OFF)
+#define HDR_ENABLED 1
+#endif
+#endif
+.equ HDR_UART0_BASE, 0x09040000     // QEMU's second -serial
+#endif
+.equ HDR_SPIN,      100000          // bound for every header poll loop
 // Default: the 8 GB Pi 5 (the user's board) minus the top 64 MB, left unmapped because the
 // firmware may keep data near the top of RAM (unverified on hardware). RAM_MB_SET overrides it
 // (scripts/prep-sd-pi5.sh --ram-mb, e.g. 3072 on a 4 GB board; MODEL_MAX then shrinks with it).

@@ -21,6 +21,7 @@
 .global secondary_entry
 .global uart_init
 .global uart_puts
+.global uart_puts_dbg
 .global uart_putc
 .global uart_getc
 .global uart_put_hex32
@@ -118,6 +119,9 @@ _start:
     sev
 #endif
     bl      uart_init
+#ifdef HDR_ENABLED
+    bl      hdr_init            // header UART (hdruart.S): second console, off if RP1 is unusable
+#endif
     bl      main
 // Cores 1-3 (entered from the spin table at EL2 or EL1, MMU and caches off). Same EL drop,
 // NEON and vectors as core 0, own stack, then wait for core 0 to finish building the page
@@ -167,7 +171,31 @@ uart_init:
     ldr     w2, =0x301          // UARTEN, TXE, RXE
     str     w2, [x1]
     ret
-// x0 = NUL-terminated string
+// Console fan-out: every output routine writes the debug UART (UART_BASE) as before and, when
+// hdr_base != 0, the header UART too (hdruart.S; hdr_base is the PL011 base, 0 = off). The
+// header wait is bounded (HDR_SPIN polls); on a timeout hdr_base is cleared and the byte dropped,
+// so the debug UART never depends on the header. Input comes from either (uart_getc).
+// HDR_TX \c, \t1, \t2, \t3: send character \c (w) to the header UART; clobbers x\t1-\t3.
+.macro HDR_TX c, t1, t2, t3
+#ifdef HDR_ENABLED
+#if !defined(HDR_MUTATE) || HDR_MUTATE != 2
+    ldr     \t1, =hdr_base
+    ldr     \t1, [\t1]
+    cbz     \t1, 93f
+    ldr     \t3, =HDR_SPIN
+91: ldr     \t2, [\t1, #0x18]
+    tbz     \t2, #5, 92f           // TXFF clear: room in the FIFO
+    subs    \t3, \t3, #1
+    b.ne    91b
+    ldr     \t2, =hdr_base         // timed out: header console off
+    str     xzr, [\t2]
+    b       93f
+92: str     \c, [\t1]
+93:
+#endif
+#endif
+.endm
+// x0 = NUL-terminated string, to both consoles. Clobbers x0-x4.
 uart_puts:
     ldr     x1, =UART0_FR
     ldr     x2, =UART0_DR
@@ -176,25 +204,51 @@ uart_puts:
 6:  ldr     w4, [x1]
     tbnz    w4, #5, 6b          // wait while TXFF
     str     w3, [x2]
+#ifdef HDR_ENABLED
+    HDR_TX  w3, x1, x2, x4
+    ldr     x1, =UART0_FR
+    ldr     x2, =UART0_DR
+#endif
     b       5b
 7:  ret
-
-// w0 = character
+// x0 = NUL-terminated string, debug UART only (the old uart_puts).
+uart_puts_dbg:
+    ldr     x1, =UART0_FR
+    ldr     x2, =UART0_DR
+5:  ldrb    w3, [x0], #1
+    cbz     w3, 7f
+6:  ldr     w4, [x1]
+    tbnz    w4, #5, 6b
+    str     w3, [x2]
+    b       5b
+7:  ret
+// w0 = character, to both consoles. Clobbers x1-x3.
 uart_putc:
     ldr     x1, =UART0_FR
     ldr     x2, =UART0_DR
 9:  ldr     w3, [x1]
     tbnz    w3, #5, 9b          // wait while TXFF
     str     w0, [x2]
+    HDR_TX  w0, x1, x2, x3
     ret
-
-// Blocks until a byte arrives (checks UARTFR.RXFE, sleeps in wfi until the RX interrupt
-// is pending), returns it in w0. Clobbers x1-x2.
+// Blocks until a byte arrives on either console (debug UART first, then the header UART when
+// hdr_base != 0; polls UARTFR.RXFE), returns it in w0. Clobbers x1-x3.
 uart_getc:
     ldr     x1, =UART0_FR
     ldr     x2, =UART0_DR
 8:  ldr     w0, [x1]
     tbz     w0, #4, 9f
+#if defined(HDR_ENABLED) && (!defined(HDR_MUTATE) || HDR_MUTATE != 3)
+    ldr     x3, =hdr_base
+    ldr     x3, [x3]
+    cbz     x3, 10f
+    ldr     w0, [x3, #0x18]
+    tbnz    w0, #4, 10f         // header RXFE
+    ldr     w0, [x3]
+    and     w0, w0, #0xFF
+    ret
+10:
+#endif
     yield                       // RXFE: poll (no interrupt controller set up)
     b       8b
 9:  ldr     w0, [x2]

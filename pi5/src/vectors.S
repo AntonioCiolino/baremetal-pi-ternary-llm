@@ -9,10 +9,32 @@
 .section .text.vectors, "ax"
 .balign 2048
 vector_table:
+#ifdef HDR_ENABLED
+// Current EL with SP_EL1: the synchronous (0x200) and SError (0x380) entries first give the header
+// UART's guarded accessors (hdruart.S) a chance to recover from an abort; all other faults go
+// to fault_handler unchanged.
+.rept 4
+    .balign 0x80
+    b       fault_handler
+.endr
+    .balign 0x80
+    b       hdr_sync_stub
+.rept 2
+    .balign 0x80
+    b       fault_handler
+.endr
+    .balign 0x80
+    b       hdr_serr_stub
+.rept 8
+    .balign 0x80
+    b       fault_handler
+.endr
+#else
 .rept 16
     .balign 0x80
     b       fault_handler
 .endr
+#endif
 
 .section .text
 fault_handler:

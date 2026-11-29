@@ -182,6 +182,8 @@ main:
     add     x21, x21, x0
     bl      llm_tests               // matvec and float library (llmtests.S)
     add     x21, x21, x0
+    bl      hdr_selftests           // header UART divisor and clock decode (hdruart.S)
+    add     x21, x21, x0
 verdict:
     cbnz    x21, 10f
     adr     x0, selftest_pass
@@ -528,6 +530,95 @@ check:
     ldp     x29, x30, [sp], #48
     ret
 
+// Header UART pure functions (hdruart.S): divisor for 115200 8N1 from the UART clock, and the
+// clk_uart register decode. Returns x0 = number of failures.
+hdr_selftests:
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    mov     x21, #0
+    adr     x19, hdr_baud_cases
+    adr     x20, hdr_baud_cases_end
+1:  cmp     x19, x20
+    b.hs    2f
+    ldp     w0, w1, [x19]           // clock, baud
+    bl      hdr_baud_calc
+    lsl     w0, w0, #8
+    orr     w0, w0, w1              // got = IBRD << 8 | FBRD
+    ldp     w2, w3, [x19, #8]
+    lsl     w1, w2, #8
+    orr     w1, w1, w3              // want
+    ldr     x2, [x19, #16]
+    adr     x3, empty_s
+    bl      check
+    add     x21, x21, x0
+    add     x19, x19, #24
+    b       1b
+2:  adr     x19, hdr_clk_cases
+    adr     x20, hdr_clk_cases_end
+3:  cmp     x19, x20
+    b.hs    4f
+    ldp     w0, w1, [x19]           // CTRL, DIV_INT
+    bl      hdr_clk_decode
+    mov     w2, #1000
+    udiv    w0, w0, w2
+    lsl     w0, w0, #1
+    orr     w0, w0, w1              // got = rate / 1000 << 1 | assumed
+    ldr     w1, [x19, #8]
+    ldr     x2, [x19, #16]
+    adr     x3, empty_s
+    bl      check
+    add     x21, x21, x0
+    add     x19, x19, #24
+    b       3b
+4:  mov     x0, x21
+    ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x29, x30, [sp], #48
+    ret
+.section .rodata
+.balign 8
+hdr_baud_cases:
+    .word 50000000, 115200, 27, 8
+    .quad hn_b50
+    .word 48000000, 115200, 26, 3
+    .quad hn_b48
+    .word 100000000, 115200, 54, 16
+    .quad hn_b100
+    .word 54000000, 115200, 29, 19
+    .quad hn_b54
+    .word 50000000, 9600, 325, 33
+    .quad hn_b9600
+    .word 51596400, 115200, 28, 0
+    .quad hn_bcarry
+hdr_baud_cases_end:
+hdr_clk_cases:                      // ctrl, div_int, want = rate / 1000 << 1 | assumed
+    .word 0x800, 2, 100000, 0       // enabled, source 0 (100 MHz) / 2
+    .quad hn_c0
+    .word 0x840, 1, 100000, 0       // enabled, source 2 (50 MHz) / 1
+    .quad hn_c2
+    .word 0x820, 1, 100001, 1       // enabled, source 1 (pll_video): assumed 50 MHz
+    .quad hn_c1
+    .word 0x040, 1, 100001, 1       // clock not enabled: assumed
+    .quad hn_cdis
+    .word 0x800, 0, 200000, 0       // DIV_INT 0 counts as 1: 100 MHz
+    .quad hn_cdiv0
+    .word 0x800, 100, 100001, 1     // 1 MHz, below 16 x 115200: assumed
+    .quad hn_cslow
+hdr_clk_cases_end:
+hn_b50:    .asciz "hdr_baud_50MHz_115200"
+hn_b48:    .asciz "hdr_baud_48MHz_115200_round_up"
+hn_b100:   .asciz "hdr_baud_100MHz_115200"
+hn_b54:    .asciz "hdr_baud_54MHz_115200"
+hn_b9600:  .asciz "hdr_baud_50MHz_9600"
+hn_bcarry: .asciz "hdr_baud_fbrd_64_carries"
+hn_c0:     .asciz "hdr_clk_pll_sys_div2"
+hn_c2:     .asciz "hdr_clk_xosc"
+hn_c1:     .asciz "hdr_clk_other_source_assumed"
+hn_cdis:   .asciz "hdr_clk_disabled_assumed"
+hn_cdiv0:  .asciz "hdr_clk_div0_is_1"
+hn_cslow:  .asciz "hdr_clk_too_slow_assumed"
+.section .text
 .section .rodata
 .balign 8
 guard_prefixes: .quad gp0, gp1, gp2, gp3

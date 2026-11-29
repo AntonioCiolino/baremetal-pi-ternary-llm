@@ -38,6 +38,10 @@ else
   OBJCOPY := llvm-objcopy
 endif
 
+# HDR=off: no header UART console (src/hdruart.S, same as EXTRA_CFLAGS=-DHDR_OFF).
+ifeq ($(HDR),off)
+  PLAT_FLAGS += -DHDR_OFF
+endif
 CFLAGS += $(PLAT_FLAGS) $(EXTRA_CFLAGS)
 all: $(BUILD)/kernel8.img
 
@@ -64,7 +68,9 @@ test-llm:
 	PLATFORM=virt tests/run-llmtests.sh
 test-llm-real:
 	PLATFORM=virt tests/run-llmtests.sh --slow
-test-virt: test test-faults test-model test-llm
+test-hdr:
+	PLATFORM=virt tests/run-hdrtests.sh
+test-virt: test test-faults test-model test-llm test-hdr
 # Platform addresses as shell assignments (from src/platform.inc via linker/consts.S).
 print-consts:
 	@mkdir -p $(BUILD)
@@ -80,4 +86,4 @@ debug: all
 clean:
 	rm -f $(BUILD)/*.o $(BUILD)/*.elf $(BUILD)/*.img $(BUILD)/*.map
 
-.PHONY: all print-consts test-virt run test test-faults test-model test-llm test-llm-real clean
+.PHONY: all print-consts test-virt test-hdr run test test-faults test-model test-llm test-llm-real clean
