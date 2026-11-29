@@ -109,6 +109,11 @@ def main():
         if baud(clk, b) != (i, f):
             bad.append(f"baud mirror {clk} {b}: {baud(clk, b)} != {(i, f)}")
     srccheck(bad)
+    dis = subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", elf], capture_output=True, text=True, check=True).stdout
+    for fn in ("uart_putc", "uart_puts"):
+        mt = re.search(r"^[0-9a-f]+ <%s>:\n(.*?)\n\n" % fn, dis, re.M | re.S)
+        if mt and re.search(r"ldr\s+x\d+, \[x\d+, #0x18\]", mt.group(1)):
+            bad.append(f"{fn}: 64-bit read of the header FR (must be a w-register load)")
     if bad:
         print("FAIL:", "; ".join(bad))
         return 1

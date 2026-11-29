@@ -175,16 +175,16 @@ uart_init:
 // hdr_base != 0, the header UART too (hdruart.S; hdr_base is the PL011 base, 0 = off). The
 // header wait is bounded (HDR_SPIN polls); on a timeout hdr_base is cleared, the byte dropped and a
 // warning printed on the debug UART, so the debug UART never depends on the header. Input comes from either (uart_getc).
-// HDR_TX \c, \t1, \t2, \t3: send character \c (w) to the header UART; clobbers x\t1-\t3.
-.macro HDR_TX c, t1, t2, t3
+// HDR_TX \c, \t1, \t2, \t3, \w2 (w name of \t2: the FR read must be 32-bit, like every RP1 access): send character \c (w) to the header UART; clobbers x\t1-\t3.
+.macro HDR_TX c, t1, t2, t3, w2
 #ifdef HDR_ENABLED
 #if !defined(HDR_MUTATE) || HDR_MUTATE != 2
     ldr     \t1, =hdr_base
     ldr     \t1, [\t1]
     cbz     \t1, 93f
     ldr     \t3, =HDR_SPIN
-91: ldr     \t2, [\t1, #0x18]
-    tbz     \t2, #5, 92f           // TXFF clear: room in the FIFO
+91: ldr     \w2, [\t1, #0x18]
+    tbz     \w2, #5, 92f           // TXFF clear: room in the FIFO
     subs    \t3, \t3, #1
     b.ne    91b
     ldr     \t2, =hdr_base         // timed out: header console off, say so on the debug UART
@@ -208,7 +208,7 @@ uart_puts:
     tbnz    w4, #5, 6b          // wait while TXFF
     str     w3, [x2]
 #ifdef HDR_ENABLED
-    HDR_TX  w3, x1, x2, x4
+    HDR_TX  w3, x1, x2, x4, w2
     ldr     x1, =UART0_FR
     ldr     x2, =UART0_DR
 #endif
@@ -249,7 +249,7 @@ uart_putc:
 9:  ldr     w3, [x1]
     tbnz    w3, #5, 9b          // wait while TXFF
     str     w0, [x2]
-    HDR_TX  w0, x1, x2, x3
+    HDR_TX  w0, x1, x2, x3, w2
     ret
 // Blocks until a byte arrives on either console (debug UART first, then the header UART when
 // hdr_base != 0; polls UARTFR.RXFE), returns it in w0. Clobbers x1-x3.
