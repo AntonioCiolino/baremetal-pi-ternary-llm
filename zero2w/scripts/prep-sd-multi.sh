@@ -11,11 +11,38 @@
 # blinking until power-off). The partition table must match model_tab in src/helper.S.
 #
 #   scripts/prep-sd-multi.sh /dev/diskN [--yes] [prep-sd.sh options, e.g. --gpu-mem 32]
+#   scripts/prep-sd-multi.sh --kernel-only [prep-sd.sh options, e.g. --no-throttle]
 #
+# --kernel-only does not erase: it runs prep-sd.sh --kernel-only on each of the four mounted
+# partitions (/Volumes/PI1FALCON..PI4TRI830; mounts the rest of the card if one is missing), so only kernel8.img changes (config.txt too with
+# --no-throttle); models are left alone. Stops if a partition is not mounted.
 # Refuses anything that diskutil does not report as removable Secure Digital media.
 set -e
 cd "$(dirname "$0")/.." || exit 1
 FD=/Volumes/FastDisk/ai/bitnet-baremetal
+if [ "$1" = "--kernel-only" ]; then
+    shift
+    for v in PI1FALCON PI2BITNET PI3TRI560 PI4TRI830; do      # macOS sometimes leaves one unmounted
+        [ -d "/Volumes/$v" ] && continue
+        for w in PI1FALCON PI2BITNET PI3TRI560 PI4TRI830; do
+            [ -d "/Volumes/$w" ] || continue
+            d=$(diskutil info "/Volumes/$w" | sed -n 's/.*Part of Whole: *//p')
+            [ -n "$d" ] && diskutil mountDisk "/dev/$d" >/dev/null && break
+        done
+        break
+    done
+    for v in PI1FALCON PI2BITNET PI3TRI560 PI4TRI830; do
+        [ -d "/Volumes/$v" ] || { echo "/Volumes/$v not mounted; insert the multi-model card" >&2; exit 1; }
+    done
+    for v in PI1FALCON PI2BITNET PI3TRI560 PI4TRI830; do
+        echo "== /Volumes/$v kernel"
+        ./scripts/prep-sd.sh "/Volumes/$v" --kernel-only "$@"
+    done
+    sync
+    disk=$(diskutil info /Volumes/PI1FALCON | sed -n 's/.*Part of Whole: *//p')
+    echo "done. Eject with: diskutil eject /dev/$disk"
+    exit 0
+fi
 DISK=$1; shift || true
 YES=0
 if [ "$1" = "--yes" ]; then YES=1; shift; fi

@@ -193,6 +193,7 @@ Also verified: `/bench` (kernel-bound), `/reboot N` boots partition N of the car
 - `/reboot 2` with a `[partition=2]` section in a single-partition card's config.txt hangs with the
   green LED blinking: the firmware does not apply the config.txt filter, it tries to boot partition 2
   of the card. Power-cycle to recover (power-on clears PM_RSTS).
+- Kernel update for all four partitions without erasing: `scripts/prep-sd-multi.sh --kernel-only`.
 - So `/model` uses one FAT32 partition per model. `scripts/prep-sd-multi.sh /dev/diskN` ERASES the
   card (refuses anything that is not removable SD media) and writes partition 1 Falcon (default),
   2 bitnet, 3 TriLM 560M, 4 TriLM 830M, each a full prep-sd.sh boot partition. `/model` lists them,
