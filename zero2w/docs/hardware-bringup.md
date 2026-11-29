@@ -29,6 +29,22 @@ connecting the Pi, short GPIO16 to GPIO17 and type in the terminal: the characte
 Terminal on the Mac: `screen /dev/cu.usbmodem* 115200` (ESP32-C6) or `screen /dev/cu.usbserial* 115200`
 (CP2102/FTDI). Quit screen with Ctrl-A then K. A WebSerial page works too. 115200 8N1, no flow control.
 
+### Flipper Zero as the bridge (verified 2026-11-29)
+The stock Flipper firmware already has the bridge: GPIO > USB-UART Bridge. Nothing to flash, so this is wiring only.
+| Flipper header | Pi Zero 2 W header |
+|---|---|
+| pin 8 or 18 (GND) | pin 6 (GND) |
+| pin 13 (TX) | pin 10 (GPIO15, Pi RX) |
+| pin 14 (RX) | pin 8 (GPIO14, Pi TX) |
+In the app choose the USART channel on pins 13/14, set 115200 (check the default baud) and set USB Channel to 1.
+Channel 1 adds a second port (`..._Ranlora3` here) and leaves the Flipper CLI on the first (`..._Ranlora1`). Do not connect the
+Flipper's 5V or 3V3 pins; power the Pi from its own USB supply (low battery power caused brownout resets).
+Result: `hw_echo_test.py` PASS, max and median 0.8 ms, Pi at the `falcon> ` prompt. The user also ran a typed
+session in `screen` and it works. Not yet tried: long replies, stress runs or pastes. On the Mac the bridge port is the higher-numbered `/dev/cu.usbmodemflip_*`: `screen /dev/cu.usbmodemflip_* 115200`, or set `PI5_PORT` for
+`tools/pi5_client.py`. To check a new setup, short pins 13 and 14 and check the echo, then run `tools/hw_echo_test.py`
+for latency. Meant for typed prompts and streamed replies. Large pastes (the Pi 5 `/fim`) are untested because
+the app's buffer is small. Use the ESP32 bridge for those.
+
 ## Preparing the card
 ```
 scripts/prep-sd.sh /Volumes/BOOT --no-model                 # stage 1: banner and self-test
