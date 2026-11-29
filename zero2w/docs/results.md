@@ -77,7 +77,12 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     converted once, no output load/store per position). Same operations per head in the same order:
     logits byte-identical to the single-head path (tiny-gqa4, new 16:2 variant; mutation
     `-DATTN_MUTATE` detected). Used when heads per kv head >= 4 and head_dim % 16 == 0 (Falcon);
-    other models keep the old path and memory layout. Board figure pending.
+    other models keep the old path and memory layout. Board (core 400, 1000 MHz): Falcon story from
+    ctx 0 to 371, `prompt 54 tok 14640 ms, reply 317 tok 88834 ms, 3.5 tok/s`, profile 103.4 s =
+    ternary 85.8 + attention 3.0 + head 10.3 + rest 4.3 s over 371 forwards: attention 8.0 ms per
+    token at an average position of about 185 = 0.043 ms per position (was 0.088), 2.0x faster;
+    about 90 ms per token at position 2048 (was about 180). Per token now ternary 231 + head 28 +
+    rest 12 + attention ms.
   - software prefetch (2026-11-29, `/bench` rows `DRAM pfN`): no prfm 1869 MB/s, prfm 256 / 512 /
     1024 bytes ahead 1818 / 1795 / 1803 MB/s on 4 cores. The A53's hardware prefetcher already keeps
     the stream at the memory read rate (1837 MB/s); explicit prfm only costs issue slots. The default
