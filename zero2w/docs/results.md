@@ -85,7 +85,14 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     4 cores 2396 (+8%, SDRAM-bound before), matvec up 2003 (+7%), read 2263. Greedy France answer
     unchanged ("The capital of France is Paris."), reply 3.9 tok/s, prompt about 193 ms per token.
     Story (greedy, ctx 109-283): 3.8 tok/s, ended by the loop guard after 174 tokens; `/clock` after
-    it 51.5 C, flags 0. Kept as the card setting; the performance work on this board ends here.
+    it 51.5 C, flags 0.
+  - 1100 MHz + core 450 + SDRAM 550 (`--overclock 1100 --core-freq 450 --sdram-freq 550`, no
+    over_voltage, 1250 mV): `/bench` ternary DRAM 4 cores 2442 MB/s (+2%), matvec up 2104 (+5%),
+    read 2450 / 2363, ternary L1 4 cores 2543 (CPU unchanged): the stream is at 96% of the kernel
+    rate, so further memory clocks cannot help without a faster CPU (1200 MHz faulted at 1250 mV).
+    Falcon story (sampled, ctx 90-537): 447 tokens at 4.0 tok/s, ternary 207 ms per token (was
+    219), 59.0 C after it, flags 0; coherent text. Card setting; the performance work on this board
+    ends here.
   - Final card check (2026-11-29, all four partitions, core 400, sampling temp 0.70 / top-k 40 by
     default): Falcon-E-1B 3.6 tok/s ("The capital of France is Paris."), BitNet 7.2 tok/s (" the city
     of Paris."), TriLM 560M (int8 activations) 10.1 tok/s, TriLM 830M (int8 activations) 6.3-6.4 tok/s.
