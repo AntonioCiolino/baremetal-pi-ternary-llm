@@ -12,7 +12,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 sys.path.insert(0, __import__("os").path.dirname(__file__))
 import modelfile as mf
 
-d = sys.argv[1] if len(sys.argv) > 1 else "/Volumes/FastDisk/ai/bitnet-baremetal/hf/Falcon-E-1B-Instruct-bf16"
+d = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("--") else "/Volumes/FastDisk/ai/bitnet-baremetal/hf/Falcon-E-1B-Instruct-bf16"
 tok = AutoTokenizer.from_pretrained(d)
 dev = "mps" if torch.backends.mps.is_available() else "cpu"
 m = AutoModelForCausalLM.from_pretrained(d, dtype=torch.float16 if dev == "mps" else torch.float32).to(dev).eval()
@@ -37,6 +37,15 @@ def run(name, system, lines):
         print(f"  > {line}\n    {r}")
     print(f"  ({time.time() - t:.0f} s)\n", flush=True)
 
+if "--single" in sys.argv:
+    run("single turn, fact and question together", None,
+        ["My dog is named Sammie. He is an Australian Shepherd and a red merle. What is my dog's name?"])
+    run("fact given as notes in the same turn", None,
+        ["Notes: The user's dog is named Sammie. Sammie is an Australian Shepherd, red merle.\n"
+         "Question: What is the name of the user's dog?"])
+    run("two turns, third person", None,
+        ["Sammie is a red merle Australian Shepherd.", "What breed is Sammie?"])
+    sys.exit(0)
 SAMMIE = ["my dog is named Sammie. He is an australian shepard. Say ok when complete.",
           "my dog is a red merle.", "can you tell me the name of my dog?"]
 run("no system prompt", None, SAMMIE)
