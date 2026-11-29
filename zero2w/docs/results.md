@@ -65,6 +65,16 @@ Four cores, `gpu_mem=16`, serial console at 115200.
 - With `--no-throttle` (2026-11-29): BitNet 5.8 tok/s (`prompt 8 tok 1349 ms, reply 4 tok 678 ms`),
   profile per token 169 ms = ternary 133 + head 27 + rest 8 + attention 0.8. The ternary matvecs run
   at about 1280 MB/s, the kernel's full rate in `/bench`.
+- Falcon with `--no-throttle`, long reply (2026-11-29, no heatsink, USB power): 2.6 tok/s reply
+  (`prompt 60 tok 20748 ms, reply 724 tok 275699 ms`), prompt 2.9 tok/s; profile 296 s =
+  ternary 237.4 + attention 27.2 + head 22.4 + rest 9.2 (attention grows with position, 784 at the
+  end). `/clock` before 35.3 C, flags 0; after about 5 minutes of generation 66.6 C, 1000 MHz,
+  flags 0x00020000 (bit 17: frequency capping happened at some point since boot; bits 18/19, throttling
+  and soft temperature limit, stayed clear). `/bench` right after matched the cold figures
+  (ternary 1334 MB/s on 4 cores), so the run held full speed. Memory read showed 1806/1817 MB/s
+  (the lower of the two figures seen before).
+- Model text newlines: decoded tokens carry bare LF, so serial terminals continued the next line at
+  the old column (staircase indentation). Model text is now sent through `uart_putc_text` (LF as CRLF).
 - Hardware fixes found: `uart_getc` needs RTIM as well as RXIM; trailing spaces are stripped.
 
 ## Test suites (Mac, QEMU raspi3b)

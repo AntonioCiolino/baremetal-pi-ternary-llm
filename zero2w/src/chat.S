@@ -344,7 +344,7 @@ chat_main:
     mov     x26, x0
     ldr     x19, =chat_dec
 55: ldrb    w0, [x19], #1
-    bl      uart_putc
+    bl      uart_putc_text
     subs    x26, x26, #1
     b.ne    55b
     b       58f
@@ -550,7 +550,7 @@ chat_main:
 18: ldrb    w0, [x23], #1
     cmp     w0, #' '
     cinc    x19, x19, hi
-    bl      uart_putc
+    bl      uart_putc_text
     subs    x26, x26, #1
     b.ne    18b
     ldurb   w0, [x23, #-1]
@@ -673,7 +673,7 @@ chat_main:
     ldr     x23, =chat_dec
 73: cbz     x26, 74f
     ldrb    w0, [x23], #1
-    bl      uart_putc
+    bl      uart_putc_text
     sub     x26, x26, #1
     b       73b
 74: mov     w0, w24

@@ -24,6 +24,7 @@
 .global uart_init
 .global uart_puts
 .global uart_putc
+.global uart_putc_text
 .global uart_getc
 .global uart_put_hex32
 .global uart_put_hex64
@@ -234,6 +235,22 @@ uart_puts:
     str     w3, [x2]
     b       5b
 7:  ret
+
+// w0 = character of model text; a '\n' is sent as "\r\n" so serial terminals return to
+// column 0 (decoded tokens carry bare LF). Clobbers x1-x3 like uart_putc.
+uart_putc_text:
+    ldr     x1, =UART0_FR
+    ldr     x2, =UART0_DR
+    cmp     w0, #'\n'
+    b.ne    9f
+8:  ldr     w3, [x1]
+    tbnz    w3, #5, 8b
+    mov     w3, #'\r'
+    str     w3, [x2]
+9:  ldr     w3, [x1]
+    tbnz    w3, #5, 9b
+    str     w0, [x2]
+    ret
 
 // w0 = character
 uart_putc:
