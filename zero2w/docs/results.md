@@ -54,14 +54,17 @@ Four cores, `gpu_mem=16`, serial console at 115200.
   `ternary L1 4 cores` v1 956, v2 1207, v3 1336 MB/s; `ternary DRAM 4 cores` 1315; `dispatch` 0.4 us;
   `matvec up` 1254 MB/s (the engine path now reaches 95% of the kernel). BitNet reply speed
   2.4 -> 3.7 tok/s; profile per token 266 ms = ternary 220 + head 32 + rest 13 + attention 1.4.
-- Thermal throttling: the same `/bench` right after replies gave about 60% (v3 801 MB/s, matvec up
-  761, reads 1531): the firmware lowers the ARM clock toward `arm_freq_min` (600 MHz on the Zero 2 W)
-  between 80 and 85 C. The warm matvec rate matches the forward pass (about 770 MB/s), so the code
-  loses nothing; the chip slows down. Cold the same kernel gives about 5 tok/s for BitNet.
-  `/clock` reads the ARM clock, temperature and throttle flags from the firmware. `prep-sd.sh
-  --no-throttle` adds `force_turbo=1` and `arm_freq_min=1000` (85 C hard limit unchanged); whether
-  the 80-85 C throttling respects `arm_freq_min` is not yet measured. A heatsink or fan is the
-  documented fix.
+- Clock drop after boot: the same `/bench` a minute or two after boot gave about 60% (v3 801 MB/s,
+  matvec up 761, reads 1531), matching the forward pass then (about 770 MB/s). The ratio is
+  600/1000 MHz (`arm_freq_min` / `arm_freq` on the Zero 2 W). Most likely cause: the firmware's
+  `initial_turbo` (full clock for 60 s after boot, then back toward the minimum because no OS
+  frequency driver asks for more), not heat: with `force_turbo=1` and `arm_freq_min=1000`
+  (`prep-sd.sh --no-throttle`) two prompts and two benches later `/clock` showed 1000 MHz, 36.4 C,
+  throttle flags 0, and `/bench` stayed at the cold figures. Not checked with `/clock` during the slow
+  run itself. Heat can still throttle long runs at 80-85 C (watch `/clock`).
+- With `--no-throttle` (2026-11-29): BitNet 5.8 tok/s (`prompt 8 tok 1349 ms, reply 4 tok 678 ms`),
+  profile per token 169 ms = ternary 133 + head 27 + rest 8 + attention 0.8. The ternary matvecs run
+  at about 1280 MB/s, the kernel's full rate in `/bench`.
 - Hardware fixes found: `uart_getc` needs RTIM as well as RXIM; trailing spaces are stripped.
 
 ## Test suites (Mac, QEMU raspi3b)
