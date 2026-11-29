@@ -3,6 +3,8 @@
 #
 #   scripts/prep-sd.sh TARGET [--model FILE | --no-model] [--split MB] [--gpu-mem 16|32]
 #                             [--single-core] [--no-serial-boot] [--kernel-only] [--no-throttle]
+#                             [--overclock MHZ] [--core-freq MHZ] [--sdram-freq MHZ] [--over-voltage N]
+#                             [--stock-clocks]
 #                             [--debug-fw] [--dry-run]
 #
 # TARGET is the mounted FAT boot partition (e.g. /Volumes/BOOT on macOS) or any empty folder
@@ -34,6 +36,17 @@
 #                the under-voltage protection stay in place; no over_voltage is set, so the warranty
 #                bit is not set. With --kernel-only it patches the card's config.txt (a copy of the
 #                old one goes to build/card-config-backup/). Check the effect with /clock.
+# --overclock MHZ  pin the ARM at MHZ (600..1400): arm_freq=arm_freq_min=MHZ, plus force_turbo=1
+#                unless --over-voltage is given (force_turbo=1 with over_voltage > 0 sets the
+#                permanent warranty bit, so then the clock is held by the *_min settings only).
+# --core-freq MHZ  core_freq=core_freq_min=MHZ (250..550; drives the L2 cache and memory bus).
+# --sdram-freq MHZ sdram_freq=sdram_freq_min=MHZ (400..600).
+# --over-voltage N over_voltage=over_voltage_min=N (1..6, 0.025 V steps; needed near 1400 MHz).
+#                The clock options replace --no-throttle; they are written as one block between
+#                "# >>> clocks" and "# <<< clocks". With --kernel-only the card's block (and old
+#                --no-throttle lines) is replaced, after a backup to build/card-config-backup/.
+# --stock-clocks remove the clock block and --no-throttle lines (firmware defaults).
+#                Check every step with /clock, /bench, the self-test and a known greedy answer.
 # --debug-fw     add uart_2ndstage=1: the firmware logs its boot (files loaded, initramfs) on the
 #                same UART before our kernel starts. Use it when the board prints nothing.
 # --dry-run      print what would be written.
@@ -43,6 +56,7 @@ ROOT=$(pwd)
 FD=/Volumes/FastDisk/ai/bitnet-baremetal
 MODEL=$FD/Falcon-E-1B-Instruct.bin
 SPLIT=0; GPU=16; CFLAGS=""; DRY=0; TARGET=""; DBG=0; SB="-DSERIAL_BOOT"; KONLY=0; NT=0
+OC=""; CF=""; SF=""; OV=""; STOCK=0
 while [ $# -gt 0 ]; do
     case $1 in
         --model) MODEL=$2; shift 2 ;;
@@ -53,9 +67,14 @@ while [ $# -gt 0 ]; do
         --no-serial-boot) SB=""; shift ;;
         --kernel-only) KONLY=1; shift ;;
         --no-throttle) NT=1; shift ;;
+        --overclock) OC=$2; shift 2 ;;
+        --core-freq) CF=$2; shift 2 ;;
+        --sdram-freq) SF=$2; shift 2 ;;
+        --over-voltage) OV=$2; shift 2 ;;
+        --stock-clocks) STOCK=1; shift ;;
         --debug-fw) DBG=1; shift ;;
         --dry-run) DRY=1; shift ;;
-        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
         -*) echo "unknown option $1" >&2; exit 2 ;;
         *) TARGET=$1; shift ;;
     esac
@@ -63,6 +82,42 @@ done
 [ -n "$TARGET" ] || { sed -n '2,32p' "$0"; exit 2; }
 [ -d "$TARGET" ] || { echo "not a directory: $TARGET (mount the SD card's boot partition first)" >&2; exit 1; }
 case $GPU in 16|32) ;; *) echo "--gpu-mem must be 16 or 32" >&2; exit 2 ;; esac
+# Clock block (config.txt lines between the markers), empty when no clock option is given.
+inrange() { case $2 in ''|*[!0-9]*) return 1 ;; esac; [ "$2" -ge "$3" ] && [ "$2" -le "$4" ] || return 1; }
+for v in "OC:$OC:600:1400:--overclock" "CF:$CF:250:550:--core-freq" "SF:$SF:400:600:--sdram-freq" "OV:$OV:1:6:--over-voltage"; do
+    val=$(echo "$v" | cut -d: -f2); lo=$(echo "$v" | cut -d: -f3); hi=$(echo "$v" | cut -d: -f4)
+    [ -z "$val" ] || inrange x "$val" "$lo" "$hi" || { echo "$(echo "$v" | cut -d: -f5) must be $lo..$hi" >&2; exit 2; }
+done
+CLK=""
+if [ -n "$OC$CF$SF$OV" ]; then
+    [ $STOCK = 0 ] || { echo "--stock-clocks cannot be combined with clock options" >&2; exit 2; }
+    NT=0                                    # never force_turbo with these (warranty bit with over_voltage)
+    if [ -n "$OV" ]; then
+        CLK="# >>> clocks (prep-sd.sh; over_voltage without force_turbo: the warranty bit is not set)"
+    else
+        CLK="# >>> clocks (prep-sd.sh; force_turbo without over_voltage does not set the warranty bit)
+force_turbo=1"
+    fi
+    [ -n "$OC" ] && CLK="$CLK
+arm_freq=$OC
+arm_freq_min=$OC"
+    [ -n "$CF" ] && CLK="$CLK
+core_freq=$CF
+core_freq_min=$CF"
+    [ -n "$SF" ] && CLK="$CLK
+sdram_freq=$SF
+sdram_freq_min=$SF"
+    [ -n "$OV" ] && CLK="$CLK
+over_voltage=$OV
+over_voltage_min=$OV"
+    CLK="$CLK
+# <<< clocks"
+fi
+# strip_clocks FILE: config.txt without the clock block and the --no-throttle lines.
+strip_clocks() {
+    sed -e '/^# >>> clocks/,/^# <<< clocks/d' -e '/^# Hold the ARM at 1000 MHz/d' -e '/^force_turbo=/d' \
+        -e '/^arm_freq_min=/d' "$1"
+}
 if [ -n "$MODEL" ] && [ ! -f "$MODEL" ]; then echo "model not found: $MODEL" >&2; exit 1; fi
 # Refuse an obviously wrong target: on macOS a mounted volume must be FAT (msdos).
 case $TARGET in
@@ -96,12 +151,22 @@ if [ $KONLY = 1 ]; then
     [ -f "$TARGET/config.txt" ] || { echo "$TARGET has no config.txt: not a prepared boot partition" >&2; exit 1; }
     grep -q "^gpu_mem=$GPU" "$TARGET/config.txt" || { echo "$TARGET/config.txt does not say gpu_mem=$GPU; pass the matching --gpu-mem" >&2; exit 1; }
     run cp "$B/kernel8.img" "$TARGET/kernel8.img"
-    if [ $NT = 1 ] && ! grep -q '^force_turbo=1' "$TARGET/config.txt"; then
+    if [ $NT = 1 ] || [ -n "$CLK" ] || [ $STOCK = 1 ]; then
         mkdir -p build/card-config-backup
-        cp "$TARGET/config.txt" "build/card-config-backup/$(basename "$TARGET")-config.txt"
-        if [ $DRY = 1 ]; then echo "  would: add force_turbo=1, arm_freq_min=1000 to $TARGET/config.txt"
-        else printf '# Hold the ARM at 1000 MHz under load (prep-sd.sh --no-throttle); 85 C limit still applies.\nforce_turbo=1\narm_freq_min=1000\n' >> "$TARGET/config.txt"; fi
-        echo "config.txt: force_turbo=1, arm_freq_min=1000 added (backup in build/card-config-backup/)"
+        bk="build/card-config-backup/$(basename "$TARGET")-config-$(date +%Y%m%d-%H%M%S).txt"
+        cp "$TARGET/config.txt" "$bk"
+        new=$(strip_clocks "$TARGET/config.txt")
+        if [ $NT = 1 ]; then
+            new="$new
+# Hold the ARM at 1000 MHz under load (prep-sd.sh --no-throttle); 85 C limit still applies.
+force_turbo=1
+arm_freq_min=1000"
+        fi
+        [ -n "$CLK" ] && new="$new
+$CLK"
+        if [ $DRY = 1 ]; then echo "  would write clock settings to $TARGET/config.txt:"; echo "$new" | sed -n '/clocks\|force_turbo\|_freq\|over_voltage/p'
+        else printf '%s\n' "$new" > "$TARGET/config.txt"; fi
+        echo "config.txt clock settings: $( [ $STOCK = 1 ] && echo stock )$( [ $NT = 1 ] && echo no-throttle )$( [ -n "$CLK" ] && echo "arm=${OC:-default} core=${CF:-default} sdram=${SF:-default} over_voltage=${OV:-0}" ) (backup $bk)"
     fi
     [ $DRY = 1 ] || sync
     echo "kernel8.img copied to $TARGET"
@@ -128,6 +193,7 @@ fi
         echo "force_turbo=1"
         echo "arm_freq_min=1000"
     fi
+    [ -n "$CLK" ] && printf '%s\n' "$CLK"
     [ $DBG = 1 ] && echo "uart_2ndstage=1"
     if [ -n "$NAMES" ]; then
         echo "# Model, loaded by the firmware at MODEL_BASE (src/model.inc). No '=' in this line."

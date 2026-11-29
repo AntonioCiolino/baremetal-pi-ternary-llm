@@ -199,3 +199,20 @@ Also verified: `/bench` (kernel-bound), `/reboot N` boots partition N of the car
   2 bitnet, 3 TriLM 560M, 4 TriLM 830M, each a full prep-sd.sh boot partition. `/model` lists them,
   `/model bitnet` = `/reboot 2`. The table is `model_tab` in src/helper.S; keep both in sync.
   Booting partitions 2-4 by `/model` is not yet confirmed on the board.
+
+## Overclocking (prep-sd.sh clock options, 2026-11-29)
+The engine is memory-bound since the v4 kernel (ternary stream about 1850 MB/s = memory read rate),
+so the ARM clock alone helps only the head, attention and the rest (about 20% of a token). The
+memory side depends on `core_freq` (L2 and memory bus) and `sdram_freq`. Steps, each checked with
+`/clock` (now shows ARM, core and SDRAM clocks and the core voltage), `/bench`, `SELFTEST PASS`
+and a known greedy answer ("What is the capital of France?"):
+1. `scripts/prep-sd-multi.sh --kernel-only --overclock 1200` (no extra voltage; force_turbo=1 is kept,
+   which does not set the warranty bit without over_voltage).
+2. Add `--core-freq 450`, then 500; then `--sdram-freq 500`. Keep a step only when `/bench`
+   `ternary DRAM 4 cores` rises and the self-test still passes.
+3. 1400 MHz only with a heatsink: `--overclock 1400 --over-voltage 6`. Then force_turbo is left out
+   (force_turbo=1 with over_voltage > 0 sets the permanent warranty bit); the *_min settings hold
+   the clocks.
+If the board does not boot, put the card in the Mac and run
+`scripts/prep-sd-multi.sh --kernel-only --stock-clocks` (or `--no-throttle` for the previous setup).
+Every config change keeps a dated backup in `build/card-config-backup/`.
