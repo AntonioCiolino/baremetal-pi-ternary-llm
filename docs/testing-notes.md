@@ -23,6 +23,9 @@ Rules:
   `tiny-instruct`) and a mutation kernel that must fail. Real models only in the slow tier.
 - Repacking a model on the host (tools/pack_model.py) takes about 25 s; verify the packed file on
   the host (tools/modelfile.py read_model: tensors, tokenizer, template), not by booting it.
+- Output must stream: run Python with `-u` and write to a log file (`nohup ... > log &`, then read
+  the log), or use `grep --line-buffered`. A pipe into `grep`/`tail` holds the output until the
+  process exits, so a running job looks hung. Use the Mac GPU (`mps`, fp16) for HF model probes.
 - Never wait with long fixed sleeps; poll the process. Stop and report instead of retrying a slow
   run.
 - Interactive checks on real models are the user's sign-off; give them the command.
