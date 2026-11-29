@@ -227,3 +227,15 @@ Packed weights (RTN, group 64, scale = max|group|/7) against the checkpoint's bf
 | Qwen2.5-Coder-0.5B | 82.59% | 95.69% | 16/20 | 0.429 |
 
 4-bit costs a little accuracy, not context length: the KV cache is int8 regardless of the weight format, and the context is set by the header (4096) and the 1 GiB above the model window. Larger models lose less (the 7B's KL is a tenth of the 0.5B's). Most top-1 differences are near ties where the bf16 choice stays in the top 5.
+
+Engine top-2 margin at each greedy miss (measured with the kernel itself under QEMU virt: a job feeds prompt + the reference tokens before the miss and prints the engine's top-5 logits, `LLM top5`; logs `margin-<model>.txt` on FastDisk). Miss = first token where the engine differs from `ref_engine.py` on the packed file:
+| Model | Prompt, position | Engine top-1 vs the reference's token (engine logits) | Engine margin |
+|---|---|---|---|
+| Qwen2.5-Coder-7B | 4, token 4 | 17693 (16.535) vs 1752 (16.466) | 0.069 (ref_engine: 0.027 the other way) |
+| Qwen3-4B-Instruct-2507 | 5, token 5 | 6388 (11.614) vs 671 (11.585) | 0.030 (ref_engine: 0.19) |
+| Qwen2.5-Coder-1.5B | 5, token 7 | 671 (21.709) vs 198 (21.520) | 0.190 |
+| Qwen3-1.7B | 5, token 4 | 198 (23.256) vs 271 (23.213) | 0.043 |
+| Qwen2.5-Coder-0.5B | 1, token 11 | 624 (21.102) vs 13 (21.047) | 0.055 |
+| Qwen2.5-Coder-0.5B | 4, token 15 | 13 (18.556) vs 624 (18.252) | 0.305 |
+| Qwen2.5-Coder-0.5B | 5, token 5 | 495 (16.506) vs 753 (16.290) | 0.216 |
+In every case the reference's token is the engine's runner-up, and the gap is 0.03-0.31 logits on logits of 11-23 (0.1%-1.7%). The engine's own margin on the 7B (0.069) and 4B (0.030) differs from the reference's, which is the float-order effect itself: both sides see a near tie, they break it differently. The 0.5B's gaps are larger than the 0.04-0.18 quoted before, so its minimum of 3 stays a statement about a flat model, not only about ties.
