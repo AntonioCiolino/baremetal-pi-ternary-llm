@@ -1,7 +1,6 @@
 #!/bin/sh
-# Builds one kernel per forbidden access (src/faulttest.S), runs it under QEMU (raspi3b, or virt with PLATFORM=virt) and
-# checks the exception syndrome and fault address. Also checks that GPU_MEM_MB in
-# src/platform.inc matches gpu_mem in boot/config.txt. Exits 0 only if every case behaves.
+# Builds one kernel per forbidden access (src/faulttest.S), runs it under QEMU virt and
+# checks the exception syndrome and fault address. Exits 0 only if every case behaves.
 cd "$(dirname "$0")/.." || exit 1
 . tests/platform.sh || exit 1
 rc=0
@@ -52,10 +51,4 @@ run_case 7 unmapped_gap    $GAP $(hex16 $RAM_END)
 run_case 8 write_model     9600004e $(hex16 $MODEL_BASE)
 run_case 9 core1_stack_overflow 96000047 $STK 1
 run_case 10 core3_null_read 96000007 $(hex16 $RAM_BASE) 3
-if [ "$PLATFORM" = zero2w ]; then
-    gpu=$(sed -n 's/^\.equ GPU_MEM_MB, *\([0-9][0-9]*\).*/\1/p' src/platform.inc)
-    cfg=$(sed -n 's/^gpu_mem=\([0-9]*\).*/\1/p' boot/config.txt)
-    if [ -n "$gpu" ] && [ "$gpu" = "$cfg" ]; then echo "PASS gpu_mem $cfg MB matches RAM_END"
-    else fail "GPU_MEM_MB in platform.inc ('$gpu') != gpu_mem in config.txt ('$cfg')"; fi
-fi
 exit $rc

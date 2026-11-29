@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the kernel and run the ternary self-test under QEMU (raspi3b, or virt with PLATFORM=virt).
+# Build the kernel and run the ternary self-test under QEMU virt (the Pi 5 code on cortex-a76).
 # Exits 0 only if the serial output has "SELFTEST PASS" and no "FAIL".
 cd "$(dirname "$0")/.." || exit 1
 . tests/platform.sh || exit 1

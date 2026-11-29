@@ -94,18 +94,7 @@ smp_run:
     add     x8, x8, #1
     stlr    x8, [x19]               // release: fn, args and done are visible before this
     dsb     sy                      // and the generation before the mailbox writes below
-#ifdef PLAT_PSCI
     sev
-#else
-    ldr     x1, =(LOCAL_BASE + 0x50)
-    mov     w2, #(1 << 5)           // core 0: mailbox 1 interrupt (wake from wfi)
-    str     w2, [x1]
-    ldr     x1, =(LOCAL_BASE + 0x80)
-    mov     w2, #1
-    str     w2, [x1, #16]           // wake workers 1-3
-    str     w2, [x1, #32]
-    str     w2, [x1, #48]
-#endif
     ldr     x9, [x19, #J_FN]
     mov     x0, #0
     ldp     x1, x2, [x19, #J_A0]
@@ -113,24 +102,12 @@ smp_run:
     ldp     x5, x6, [x19, #(J_A0 + 32)]
     blr     x9
     add     x1, x19, #J_DONE
-#ifdef PLAT_PSCI
 2:  ldaxr   x2, [x1]                // arms the exclusive monitor: a worker's stlxr wakes the wfe
     cmp     x2, #3
     b.eq    3f
     WAIT_EVENT
     b       2b
 3:  clrex
-#else
-2:  ldar    x2, [x1]
-    cmp     x2, #3
-    b.eq    3f
-    wfi
-    b       2b
-3:  ldr     x1, =(LOCAL_BASE + 0xC4)  // core 0 mailbox 1 read/clear
-    mov     w2, #-1
-    str     w2, [x1]
-    dsb     sy
-#endif
 6:
 #endif
     ldp     x19, x20, [sp, #16]
@@ -188,30 +165,12 @@ smp_worker:
     add     x2, x2, #1
     stlxr   w3, x2, [x1]
     cbnz    w3, 7b
-#ifndef PLAT_PSCI
-    ldr     x1, =(LOCAL_BASE + 0x50)
-    mov     w2, #(1 << 4)           // mailbox 0 interrupt on this core
-    str     w2, [x1, x19, lsl #2]
-    ldr     x23, =(LOCAL_BASE + 0xC0)
-    add     x23, x23, x19, lsl #4   // this core's mailbox 0 read/clear register
-#endif
-#ifdef PLAT_PSCI
 1:  ldaxr   x22, [x21]              // arms the exclusive monitor: core 0's stlr wakes the wfe
     cmp     x22, x20
     b.ne    2f
     WAIT_EVENT
     b       1b
 2:  clrex
-#else
-1:  ldar    x22, [x21]
-    cmp     x22, x20
-    b.ne    2f
-    wfi
-    mov     w2, #-1
-    str     w2, [x23]               // acknowledge, then look at the generation again
-    b       1b
-2:
-#endif
     mov     x20, x22
     ldr     x9, [x21, #J_FN]
     mov     x0, x19
@@ -219,21 +178,13 @@ smp_worker:
     ldp     x3, x4, [x21, #(J_A0 + 16)]
     ldp     x5, x6, [x21, #(J_A0 + 32)]
     blr     x9
-#ifndef PLAT_PSCI
-    ldr     x1, =(LOCAL_BASE + 0x84)  // core 0 mailbox 1 set: wake core 0
-    mov     w2, #1
-    str     w2, [x1]
-    dsb     sy                      // the wake request lands before done counts this core
-#endif
     add     x1, x21, #J_DONE
 3:  ldaxr   x2, [x1]
     add     x2, x2, #1
     stlxr   w3, x2, [x1]
     cbnz    w3, 3b
-#ifdef PLAT_PSCI
     dsb     sy
     sev                             // wake core 0 even if the monitor event was missed
-#endif
     b       1b
 // smp_range(x0 = n, x1 = share) -> x0 = lo, x1 = hi: this share's rows [lo, hi). chunk =
 // ceil(n / 4), rounded up to a multiple of 16 when n >= 64 so that the float outputs of two

@@ -1,21 +1,14 @@
-# A ternary LLM on a bare-metal Raspberry Pi Zero 2 W
+# Bare-metal LLMs on a Raspberry Pi 5
 
-A language model that runs on a $15 Raspberry Pi Zero 2 W with no operating system: no Linux, no C, no
-libc, no libm. The kernel is about 38 KB of hand-written AArch64 assembly. It boots from the SD card,
-loads a model file the firmware placed in RAM, and answers questions over a serial console.
+The Raspberry Pi 5 version of the project: a kernel in AArch64 assembly, with no operating system and
+no C, that boots the Pi 5 from the SD card and runs a language model on the serial console. It runs
+ternary (1.58-bit) models and conventional int8 models.
 
-```
-ctx=0/2048
-> What is the capital of France?
-The capital of France is Paris.
-ctx=24/2048
-> And of Italy?
-The capital of Italy is Rome.
-ctx=46/2048
-```
+**Status: tested under an emulator only. Nothing has run on a real Pi 5 yet.** The Zero 2 W version,
+which does run on hardware, is in [`../zero2w`](../zero2w/README.md). The two directories share no files.
 
-This project has two parts. **Part 1** is for anyone who wants to know what it is and try it. **Part 2**
-is for engineers and lists the technical components, each with a link to its document.
+This README has two parts. **Part 1** is for anyone who wants to know what it is and try it. **Part 2**
+is for engineers.
 
 ---
 
@@ -23,161 +16,121 @@ is for engineers and lists the technical components, each with a link to its doc
 
 ## What this is
 
-A Raspberry Pi Zero 2 W is a 512 MB computer the size of a stick of gum. This project turns it into a
-single-purpose machine that does one thing: run a language model. When power comes on, the Pi's firmware
-loads our kernel and a model file from the SD card. The kernel sets up the processor, runs a self-test,
-and starts a prompt on the serial port. You type a line, the model answers.
+A Raspberry Pi 5 has four Cortex-A76 cores and, on the board this targets, 8 GB of RAM. When power
+comes on, the Pi's firmware (in its EEPROM) loads our kernel and a model file from the SD card. The
+kernel sets up the processor, runs a self-test and starts a prompt on the serial console. You type a
+line, the model answers. Every instruction that runs is in this directory.
 
-Nothing sits between the model and the hardware. Every instruction that runs is in this repository.
+## Why a second board
 
-## Why it is interesting
+The Zero 2 W holds at most a 464 MiB model and is limited by how fast its cores can run the ternary
+kernel. The Pi 5 has 16 times the RAM and much faster cores, so it can hold larger models and
+conventional (non-ternary) ones. The default build maps 8128 MB of RAM and allows model files up to
+6080 MiB, leaving 2 GiB for the attention cache and scratch.
 
-- **Ternary models make it fit.** In a ternary ("1.58-bit") model every weight is -1, 0 or +1. A 0.7
-  billion parameter model packs into about 220 MB, and the large matrix products need no multiplications:
-  the code adds or subtracts, depending on the weight's sign.
-- **512 MB is the whole machine.** The model, its attention cache and the code share 496 MB. Every byte
-  is accounted for (see [docs/size-report.md](docs/size-report.md)).
-- **No operating system means nothing is hidden.** Boot, page tables, the four processor cores, the math
-  library, the tokenizer and the sampler are all ours, so it is clear where time and memory go.
+## What it runs (under the emulator)
 
-## What it does on real hardware
+| Model | Type | Weights | File size |
+|---|---|---|---|
+| bitnet_b1_58-large (0.7B) | ternary, continuation | 1.58-bit | 221 MB |
+| TriLM 560M / 830M | ternary, continuation | 1.58-bit | 242 / 328 MB |
+| Falcon-E-1B-Instruct | ternary, instruct | 1.58-bit, INT4 head | 475 MB |
+| Falcon-E-3B-Instruct | ternary, instruct | 1.58-bit | 808 MB |
+| TinyLlama-1.1B-Chat | conventional, instruct | int8 | 1.10 GB |
 
-Measured on a Pi Zero 2 W (November 2026), four cores, over a serial bridge:
+All six match a host reference under QEMU (greedy tokens, tokenizer, two-turn chat; misses are near
+ties). Speeds under the emulator say nothing about the real board.
 
-| Model | Type | File size | Boot to prompt | Speed |
-|---|---|---|---|---|
-| bitnet_b1_58-large (0.7B) | continuation | 221 MB | 14 s | 2.4 tokens/s |
-| Falcon-E-1B-Instruct (1B) | instruct (chat) | 475 MB | 27 s | 1.1 to 1.3 tokens/s |
-
-Falcon answers "What is the capital of France?" with "The capital of France is Paris." A 70-token reply
-takes about a minute. Most of the boot time is the firmware reading the model from the SD card.
-
-A *continuation* model continues text ("The capital of Italy is" gives " Rome."). It does not follow
-instructions. An *instruct* model answers questions and keeps a conversation going.
-
-Limits, stated plainly:
-
-- The models are small (0.7B to 1B parameters). Falcon handles simple questions and short code, but it
-  does not reliably recall a personal fact from an earlier turn.
-- It is slow. A token needs the whole model read from memory, and the Zero 2 W's memory is the limit.
-- On a weak battery the board resets during long replies. Use a 5 V supply that can give 2 A.
-- Two hardware experiments are still pending: the `/bench` speed numbers and the `/reboot 2` partition
-  test. See [docs/hardware-bringup.md](docs/hardware-bringup.md).
-
-## Raspberry Pi 5 (branch `raspi5`, not yet run on a Pi 5)
-The same kernel has a second target for the Raspberry Pi 5 (4x Cortex-A76, 4 GB or more). It adds a
-conventional int8 model (TinyLlama-1.1B-Chat) next to the ternary ones. It has run only under an
-emulator: QEMU has no Pi 5 machine, so `make test-virt` runs the Pi 5 code on QEMU's generic `virt`
-machine with a Cortex-A76. **Nothing has run on a real Pi 5.** Build with `make PLATFORM=pi5`, prepare
-a card with `scripts/prep-sd-pi5.sh`, and follow [docs/hardware-bringup-pi5.md](docs/hardware-bringup-pi5.md)
-(console on the 3-pin debug header; the unverified assumptions are listed there).
 ## How to try it
 
-You need a Pi Zero 2 W with the header soldered, a micro SD card, a 5 V supply, and a 3.3 V USB-to-UART
-adapter (wiring: pin 6 GND, pin 8 to the adapter's RX, pin 10 to its TX, 115200 8N1).
+You need a Pi 5 (8 GB; on a 4 GB board use `--ram-mb 3072`), a micro SD card, the 27 W USB-C supply,
+and a 3.3 V serial adapter on the 3-pin debug header (the Raspberry Pi Debug Probe, or the ESP32 bridge
+in `tools/esp32s3-bridge` with a JST-SH cable). 115200 8N1.
 
-**Without a Pi**, on a Mac, you can run it under QEMU:
+**Without a Pi**, on a Mac:
 
 ```
 brew install qemu llvm lld
-make test                          # boot and self-test: SELFTEST PASS
-scripts/run-chat.sh MODEL.bin      # talk to a packed model (quit: Ctrl-A then X)
+make test                                    # the Pi 5 code on QEMU virt: SELFTEST PASS
+scripts/run-qemu-pi5.sh MODEL.bin            # talk to a packed model in the emulator
 ```
 
 **On the board:**
 
 ```
-scripts/prep-sd.sh /Volumes/BOOT --no-model     # first: banner and self-test only
-scripts/prep-sd.sh /Volumes/BOOT                # Falcon-E-1B-Instruct (default model)
+scripts/prep-sd-pi5.sh /Volumes/BOOT --no-model    # first: banner and self-test only
+scripts/prep-sd-pi5.sh /Volumes/BOOT --model FILE  # with a model
 ```
 
-Model files are not in the repository. Build them from the Hugging Face checkpoints with
-`tools/pack_model.py` ([docs/model-notes.md](docs/model-notes.md)). Each model keeps its own license
-(Falcon-E: TII Falcon LLM license). Wiring, expected output and fixes for common problems:
-[docs/hardware-bringup.md](docs/hardware-bringup.md).
+Then follow [docs/hardware-bringup-pi5.md](docs/hardware-bringup-pi5.md): wiring, expected output and
+the list of assumptions that only the real board can confirm.
 
-**Console commands** (type `/help` on the board to list them): `/help`, `/context`, `/clear`, `/time`,
-`/system`, `/temp`, `/topk`, `/seed`, `/bench`, `/reboot [N]`. Any other line goes to the model.
-Details: [docs/commands.md](docs/commands.md).
+**Console commands** (`/help` lists them): `/help`, `/context`, `/clear`, `/time`, `/system`, `/temp`,
+`/topk`, `/seed`, `/bench`, `/reboot`. Any other line goes to the model.
 
 ---
 
 # Part 2: Technical components
 
+## Targets
+
+`make` builds `build-pi5/kernel8.img` for the real board (`PLATFORM=pi5`). The tests build the same
+code as `PLATFORM=virt` for QEMU's generic `virt` machine with a Cortex-A76, because QEMU has no Pi 5
+machine. The two differ only in constants in `src/platform.inc`: RAM base (0 on the Pi 5, 0x40000000 on
+virt), UART base (the Pi 5 debug PL011 at 0x107d001000, unverified; 0x09000000 on virt) and the MPIDR
+field that holds the core number.
+
 ## Source layout
 
 ```
- SD card (FAT):  bootcode.bin start*.elf fixup*.dat  config.txt  kernel8.img  model.bin (221-475 MB)
-                 GPU firmware loads kernel8.img at 0x80000 and model.bin at 0x00800000
-
- src/boot.S       EL2 -> EL1, NEON, wake cores 1-3, stacks, PL011 UART
- src/mmu.S        identity map, caches, W^X, guard pages, model mapped read-only
- src/vectors.S    exception vectors with ESR, FAR, ELR reports
- src/smp.S        four-core dispatch with mailbox wake-ups
- src/ternary.S    ternary dot-product kernels (NEON, no multiply)
- src/matvec.S     ternary, int8 and int4 matrix-vector kernels, activation quantiser
- src/fmath.S      expf, softmax, SiLU, RMSNorm (no libm)
- src/model.S      model header and tensor table validation (format v2)
- src/engine.S     generic transformer forward pass, int8 KV cache, RoPE, attention
- src/tokenizer.S  SentencePiece, byte-level BPE, Falcon pre-tokenizer
- src/chat.S       prompt loop and sampling
- src/helper.S     console command table (/help, /bench, /reboot)
- src/bench.S      /bench
+ src/platform.inc  board constants: RAM, UART, model window (8128 MB, 6080 MiB by default)
+ src/boot.S        EL2 -> EL1, NEON, PSCI CPU_ON for cores 1-3, stacks, PL011 UART (polled)
+ src/mmu.S         identity map over up to 8 GB (one L2 table per GB), caches, W^X, guard pages
+ src/vectors.S     exception vectors with ESR, FAR, ELR reports
+ src/smp.S         four-core dispatch (ldaxr + wfe/sev)
+ src/ternary.S     ternary dot-product kernels (NEON, no multiply)
+ src/matvec.S      ternary, int8 and int4 matrix-vector kernels, int8 x float matvec
+ src/fmath.S       expf, softmax, SiLU, RMSNorm (no libm)
+ src/model.S       model header and tensor table validation (format v2)
+ src/engine.S      transformer forward pass, int8 KV cache, RoPE, attention
+ src/tokenizer.S   SentencePiece, byte-level BPE, Falcon pre-tokenizer
+ src/chat.S        prompt loop and sampling
+ src/helper.S      console commands (/help, /bench, /reboot = PSCI SYSTEM_RESET)
+ src/bench.S       /bench
  src/main.S, llmtests.S, faulttest.S, llmjob.S   self-tests and test modes
 ```
 
-## Components and documents
+## Documents
 
 | Component | Document |
 |---|---|
-| Boot, MMU, caches, exception vectors, SMP | [docs/architecture.md](docs/architecture.md) |
-| Ternary and quantised kernels, math library | [docs/architecture.md](docs/architecture.md) |
-| Engine and KV cache | [docs/architecture.md](docs/architecture.md), [docs/model-notes.md](docs/model-notes.md) |
-| Tokenizer | [docs/architecture.md](docs/architecture.md), [docs/model-notes.md](docs/model-notes.md) section 8 |
+| Pi 5 bring-up and unverified assumptions | [docs/hardware-bringup-pi5.md](docs/hardware-bringup-pi5.md) |
+| Boot, MMU, SMP, kernels, engine, tokenizer | [docs/architecture.md](docs/architecture.md) |
 | Model file format v2 | [docs/model-format.md](docs/model-format.md) |
+| Models and how they were packed | [docs/model-notes.md](docs/model-notes.md) |
 | Prompt loop, sampling and commands | [docs/commands.md](docs/commands.md) |
-| Memory budgets and kernel size | [docs/size-report.md](docs/size-report.md) |
 | Tests | [docs/testing-notes.md](docs/testing-notes.md) |
-| Hardware bring-up and findings | [docs/hardware-bringup.md](docs/hardware-bringup.md) |
-| Pi 5 bring-up (unverified) | [docs/hardware-bringup-pi5.md](docs/hardware-bringup-pi5.md) |
-| Measured results | [docs/results.md](docs/results.md) |
 | QEMU and GDB | [docs/debugging.md](docs/debugging.md) |
 
-## Key design points
-
-- **Models.** One engine reads every dimension from the model file. Supported: bitnet_b1_58-large,
-  TriLM 560M and 830M (continuation), Falcon-E-1B-Instruct (instruct, INT4 embedding and head).
-- **Four cores.** Each matrix-vector product is split by fixed row ranges, so results are bit-identical
-  to the single-core build (`-DSINGLE_CORE`). If cores 1-3 do not start, core 0 runs all shares.
-- **int8 KV cache.** One scale per token and KV head. Host perplexity on wikitext-2: 13.1670 against
-  13.1715 for fp32.
-- **Hardening.** W^X (WXN set), unmapped null page and stack guard pages, and a fault report instead of
-  a silent hang.
-- **Model delivery.** Default: a separate file loaded by the firmware (`initramfs model.bin
-  0x00800000`). Alternative: `-DMODEL_LINKED` embeds it through `.incbin`.
-- **Host tools.** llama.cpp and bitnet.cpp are used on the Mac only, for conversion and reference
-  output. They never run on the Pi.
+These documents came over from the shared tree. Where they describe Zero 2 W details (spin table,
+mailboxes, `gpu_mem`, `/model` partitions, Zero measurements), those parts are history; the Zero 2 W
+is documented in `../zero2w`.
 
 ## Build and test (Mac)
 
 ```
 brew install qemu llvm lld
-make                 # build/kernel8.img (38,548 bytes)
-make test            # 222 PASS lines + SELFTEST PASS
-make test-faults     # 11 PASS: forbidden accesses must fault, gpu_mem matches RAM_END
+make                 # build-pi5/kernel8.img (43,324 bytes), the SD-card kernel
+make test            # QEMU virt self-test: 221 PASS lines + SELFTEST PASS
+make test-faults     # 10 PASS: forbidden accesses must fault
 make test-model      # 51 PASS: model file validation
-make test-llm        # 61 PASS in about 10 s: engine, tokenizer, prompt loop on tiny models
-make test-llm-real   # slow tier: the real packed models (minutes)
-make test-virt       # the Pi 5 code on QEMU virt + cortex-a76: 343 PASS lines over the four suites
-make PLATFORM=pi5    # build-pi5/kernel8.img for a real Pi 5 (unverified on hardware)
+make test-llm        # 61 PASS: engine, tokenizer, prompt loop on tiny models
+make test-llm-real   # slow tier: the real packed models (about 25 minutes)
+make test-virt       # all four suites
 ```
 
-## Related work and credits
+## Credits
 
-- [PiTorch](https://masonjwang.com/projects/pitorch): LLM inference and training on a cluster of bare-metal
-  Pi Zeros (C, with the VideoCore GPU). It showed that the firmware can load the model with `initramfs`.
-- [llm.asm](https://github.com/alesha-pro/llm.asm): Qwen3-0.6B in pure x86-64 assembly, including a
-  bare-metal variant. Design reference only; no code is shared.
-- [BitNet b1.58](https://arxiv.org/abs/2402.17764) (Microsoft) and its open reproductions,
-  [TriLM / Spectra](https://huggingface.co/SpectraSuite), and [Falcon-Edge](https://huggingface.co/tiiuae)
-  (TII) for the ternary models. Weights are not in this repository.
+[BitNet b1.58](https://arxiv.org/abs/2402.17764) (Microsoft), [TriLM / Spectra](https://huggingface.co/SpectraSuite),
+[Falcon-Edge](https://huggingface.co/tiiuae) (TII) and [TinyLlama](https://huggingface.co/TinyLlama) for
+the models. Weights are not in this repository; each keeps its own license.

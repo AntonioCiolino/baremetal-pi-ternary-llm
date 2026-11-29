@@ -7,13 +7,6 @@
 // Pi 5 / QEMU virt (platform.inc, PLAT_PSCI): other cores are woken with PSCI CPU_ON, the UART
 // is the firmware-configured PL011 (no GPIO, no divisor, no interrupt controller), uart_getc polls.
 #include "platform.inc"
-#ifndef PLAT_PSCI
-.equ PERI_BASE, 0x3F000000
-.equ GPFSEL1,   PERI_BASE + 0x200004
-.equ GPFSEL3,   PERI_BASE + 0x20000C
-.equ GPPUD,     PERI_BASE + 0x200094
-.equ GPPUDCLK0, PERI_BASE + 0x200098
-#endif
 .equ UART0_DR,   UART_BASE + 0x000
 .equ UART0_FR,   UART_BASE + 0x018
 .equ UART0_IBRD, UART_BASE + 0x024
@@ -69,12 +62,6 @@
 // the D-cache is enabled. The firmware stub (armstub8.S) already sets it, this repeats it.
 // Cortex-A76 has no such register (access would be UNDEFINED): coherency is the DSU's job.
 .macro smpen
-#ifndef PLAT_PSCI
-    mrs     x0, S3_1_C15_C2_1
-    orr     x0, x0, #(1 << 6)
-    msr     S3_1_C15_C2_1, x0
-    isb
-#endif
 .endm
 _start:
     CORE_ID x0
@@ -164,7 +151,6 @@ park:
     wfe
     b       park
 
-#ifdef PLAT_PSCI
 // Init PL011: FIFOs on, 8 data bits, UART/TX/RX enabled. No baud divisor and no pin setup: the
 // firmware (Pi 5: config.txt uart_2ndstage=1) or QEMU has configured the port, and the clock is
 // not known here. No interrupts: uart_getc polls.
@@ -181,74 +167,6 @@ uart_init:
     ldr     w2, =0x301          // UARTEN, TXE, RXE
     str     w2, [x1]
     ret
-#else
-// Init PL011 at 115200 8N1, assuming a 48 MHz UART clock.
-uart_init:
-    ldr     x1, =UART0_CR
-    str     wzr, [x1]
-    // GPIO14/15 -> ALT0
-    ldr     x1, =GPFSEL1
-    ldr     w2, [x1]
-    ldr     w3, =((7 << 12) | (7 << 15))
-    bic     w2, w2, w3
-    ldr     w3, =((4 << 12) | (4 << 15))
-    orr     w2, w2, w3
-    str     w2, [x1]
-    // GPIO32/33 -> input: the firmware may route UART0 to the Bluetooth pins (ALT3); release them
-    // so the PL011 RX is only driven from GPIO15 (header pin 10). No effect under QEMU.
-    ldr     x1, =GPFSEL3
-    ldr     w2, [x1]
-    ldr     w3, =((7 << 6) | (7 << 9))
-    bic     w2, w2, w3
-    str     w2, [x1]
-    // disable pull-up/down on 14 and 15
-    ldr     x1, =GPPUD
-    str     wzr, [x1]
-    mov     x3, #150
-3:  subs    x3, x3, #1
-    b.ne    3b
-    ldr     x1, =GPPUDCLK0
-    mov     w2, #((1 << 14) | (1 << 15))
-    str     w2, [x1]
-    mov     x3, #150
-4:  subs    x3, x3, #1
-    b.ne    4b
-    str     wzr, [x1]
-    ldr     x1, =UART0_ICR
-    mov     w2, #0x7FF
-    str     w2, [x1]
-    ldr     x1, =UART0_IBRD
-    mov     w2, #26
-    str     w2, [x1]
-    ldr     x1, =UART0_FBRD
-    mov     w2, #3
-    str     w2, [x1]
-    ldr     x1, =UART0_LCRH
-    mov     w2, #0x70           // 8 bits, FIFO enabled
-    str     w2, [x1]
-    ldr     x1, =UART0_CR
-    ldr     w2, =0x301          // UARTEN, TXE, RXE
-    str     w2, [x1]
-    // Idle wait support for uart_getc: RX interrupts unmasked at the UART and at the
-    // BCM2835 interrupt controller (ENABLE_IRQS_2 bit 25 = GPU IRQ 57). PSTATE.I stays
-    // masked, so no handler runs; a pending masked interrupt still wakes wfi.
-    // RXIM alone is not enough on hardware: with the FIFO on, the real PL011 raises it only
-    // at the FIFO trigger level (half full, about 8 bytes), so a single keypress waited until
-    // something else woke the core (tens of seconds). RTIM (receive timeout, raised after 32
-    // idle bit periods with data in the FIFO) wakes wfi for every keystroke. QEMU raises RXIM
-    // per byte, which hid the bug.
-    ldr     x1, =UART0_IMSC
-#ifdef UART_MUTATE_RTIM
-    mov     w2, #(1 << 4)               // mutation check: RXIM only (the hardware bug)
-#else
-    mov     w2, #((1 << 4) | (1 << 6))  // RXIM | RTIM
-#endif
-    str     w2, [x1]
-    ldr     x1, =(PERI_BASE + 0xB214)
-    mov     w2, #(1 << 25)
-    str     w2, [x1]
-    ret
-#endif
 // x0 = NUL-terminated string
 uart_puts:
     ldr     x1, =UART0_FR
@@ -277,11 +195,7 @@ uart_getc:
     ldr     x2, =UART0_DR
 8:  ldr     w0, [x1]
     tbz     w0, #4, 9f
-#ifdef PLAT_PSCI
     yield                       // RXFE: poll (no interrupt controller set up)
-#else
-    wfi                         // RXFE: sleep until the RX interrupt line rises
-#endif
     b       8b
 9:  ldr     w0, [x2]
     and     w0, w0, #0xFF

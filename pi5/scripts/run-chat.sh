@@ -1,5 +1,5 @@
 #!/bin/sh
-# Interactive chat with a packed model on the emulated Pi (QEMU raspi3b, or QEMU virt with PLATFORM=virt). Type a line, press
+# Interactive chat with a packed model on the emulated Pi 5 (QEMU virt). Type a line, press
 # Enter, read the reply. The kernel runs its self-test first, then prints "ctx=0/2048" and "> ".
 #   scripts/run-chat.sh [MODEL.bin]       default: bitnet_b1_58-large on FastDisk
 # Continuation models (bitnet, TriLM; the default): replies stop after the first sentence or at a

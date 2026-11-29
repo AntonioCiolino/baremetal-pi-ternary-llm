@@ -27,9 +27,7 @@
 // Device-nGnRnE block at DEV_BASE (Pi 5 0x1040000000, virt 0). Everything else is unmapped.
 // All RAM is Normal, write-back cacheable, inner shareable. The page tables live in .bss
 // and are written with the MMU off.
-// RAM_END: top of ARM-visible RAM we map. The Zero 2 W has 512MB shared with the GPU,
-// and ARM gets 512MB - gpu_mem. GPU_MEM_MB must equal gpu_mem in boot/config.txt
-// (tests/run-faulttests.sh checks this). QEMU raspi3b has more RAM, only this much is mapped.
+// RAM_END: top of RAM we map (platform.inc: RAM_BASE + RAM_MB, 8128 MB by default on the Pi 5).
 #include "model.inc"
 // GPU_MEM_MB and RAM_END live in platform.inc (the engine sizes its heap from RAM_END).
 // L2_ORIGIN: address of the GB whose L2 table is l2_table (contiguous tables follow it).
@@ -52,11 +50,7 @@
 .equ MAIR_VAL,    0xFF00
 // TCR_EL1: T0SZ=25 (39-bit), IRGN0=ORGN0=WB WA, SH0=inner shareable, TG0=4KB,
 // EPD1=1 (TTBR1 walks disabled), IPS=0 (32-bit PA, enough for everything mapped).
-#ifdef PLAT_PSCI
 .equ TCR_VAL,     (25 | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 23) | (2 << 32))  // IPS=40-bit PA
-#else
-.equ TCR_VAL,     (25 | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 23))
-#endif
 // SCTLR_EL1: RES1 bits 0x30D00800 | M (bit 0) | C (bit 2) | I (bit 12) | WXN (bit 19).
 // A and SA stay 0.
 .equ SCTLR_VAL,   (0x30D00800 | (1 << 0) | (1 << 2) | (1 << 12) | (1 << 19))
@@ -83,7 +77,6 @@ mmu_init:
     ldr     x9, =l1_table
     ldr     x10, =l2_table
 
-#ifdef PLAT_PSCI
     // L1: one entry per GB of RAM, each -> its own 4KB L2 table (reserved in .bss, contiguous);
     // L1[DEV_BASE >> 30] = 1GB Device block.
     ldr     x4, =RAM_END
@@ -120,32 +113,6 @@ mmu_init:
     add     x7, x7, #8
     cmp     x7, #L2_TABLES, lsl #12 // L2_TABLES tables x 512 entries x 8 bytes
     b.ne    1b
-#else
-    // L1[0] -> L2 table, L1[1] = 1GB Device block at 0x40000000.
-    orr     x0, x10, #3
-    str     x0, [x9]
-    ldr     x1, =(D_DEVICE_BLK | LOCAL_START)
-    str     x1, [x9, #8]
-    // L2: 512 x 2MB blocks covering the first 1GB.
-    ldr     x2, =D_RW_BLK
-    ldr     x3, =D_DEVICE_BLK
-    ldr     x4, =RAM_END
-    ldr     x5, =PERI_START
-    mov     x6, #0                  // address of this 2MB block
-    mov     x7, #0                  // byte offset into L2
-1:  cmp     x6, x4
-    b.hs    2f
-    orr     x0, x6, x2
-    b       4f
-2:  cmp     x6, x5
-    b.lo    5f                      // gap between RAM_END and peripherals: leave invalid
-    orr     x0, x6, x3
-4:  str     x0, [x10, x7]
-5:  add     x6, x6, #0x200000
-    add     x7, x7, #8
-    cmp     x7, #4096
-    b.ne    1b
-#endif
     // First 2MB block: 4KB pages with per-section permissions. Pages outside the three
     // ranges stay invalid.
     ldr     x3, =l3_low
@@ -331,12 +298,10 @@ heap_start: .skip 8
 l1_table: .skip 4096
 .balign 4096
 l2_table: .skip 4096
-#ifdef PLAT_PSCI
 .skip (L2_TABLES - 1) * 4096        // L2 tables for the following GBs, contiguous
 .if (RAM_END - L2_ORIGIN) > (L2_TABLES << 30)
 .error "RAM_END is beyond the L2 tables reserved in mmu.S (raise L2_TABLES)"
 .endif
-#endif
 .balign 4096
 l3_guard: .skip 4096
 .balign 4096

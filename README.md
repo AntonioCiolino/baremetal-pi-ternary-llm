@@ -19,6 +19,5 @@ own board's kernel. Model files are not in git.
 
 To build or test, work inside one directory, for example `cd zero2w && ./build.sh test`.
 
-`pi5/` was split off the merged tree and still contains the Zero 2 W platform code it was built
-from (`PLATFORM=zero2w` in its Makefile). That copy is not used to make Zero 2 W cards; the
-Zero 2 W lives in `zero2w/`.
+`pi5/` builds only the Pi 5 kernel (`make`) and its emulator twin for tests (`make test` runs QEMU
+`virt` with a Cortex-A76); it has no Zero 2 W code.

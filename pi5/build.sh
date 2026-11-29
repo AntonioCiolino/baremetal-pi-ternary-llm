@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build build/kernel8.img on Linux or macOS. Extra args go to make (e.g. ./build.sh clean, ./build.sh test).
+# Build build-pi5/kernel8.img (the Pi 5 SD-card kernel) on Linux or macOS. Extra args go to make (e.g. ./build.sh clean, ./build.sh test).
 # On macOS install the tools with: brew install qemu llvm lld
 # llvm and lld are keg-only, so their bin dirs are added to PATH here.
 cd "$(dirname "$0")" || exit 1
@@ -26,5 +26,5 @@ fi
 command -v make >/dev/null 2>&1 || { echo "build.sh: make not found (macOS: xcode-select --install)" >&2; exit 1; }
 
 make "$@" || exit $?
-[ $# -eq 0 ] && echo "Built build/kernel8.img"
+[ $# -eq 0 ] && echo "Built build-pi5/kernel8.img"
 exit 0

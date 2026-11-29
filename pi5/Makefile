@@ -1,14 +1,10 @@
 # Bare-metal AArch64 build -> $(BUILD)/kernel8.img
 # Uses aarch64-none-elf-gcc if present, otherwise clang + ld.lld + llvm-objcopy.
-# PLATFORM=zero2w (default, Pi Zero 2 W, BUILD=build) | pi5 (Raspberry Pi 5, BUILD=build-pi5)
-#          | virt (the Pi 5 code on QEMU virt + cortex-a76, the test target, BUILD=build-virt)
-PLATFORM ?= zero2w
-ifeq ($(PLATFORM),zero2w)
-  CPU        := cortex-a53
-  PLAT_FLAGS :=
-  RAM_BASE   := 0
-  BUILD      ?= build
-else ifeq ($(PLATFORM),pi5)
+# PLATFORM=pi5 (default: the Raspberry Pi 5 SD-card kernel, BUILD=build-pi5)
+#          | virt (the same code on QEMU virt + cortex-a76, the test target, BUILD=build-virt)
+# The test targets always use virt. The Pi Zero 2 W lives in ../zero2w.
+PLATFORM ?= pi5
+ifeq ($(PLATFORM),pi5)
   CPU        := cortex-a76
   PLAT_FLAGS := -DPLAT_PI5
   RAM_BASE   := 0
@@ -19,9 +15,8 @@ else ifeq ($(PLATFORM),virt)
   RAM_BASE   := 0x40000000
   BUILD      ?= build-virt
 else
-  $(error PLATFORM must be zero2w, pi5 or virt)
+  $(error PLATFORM must be pi5 or virt)
 endif
-BUILD ?= build
 SRCS  := $(wildcard src/*.S)
 OBJS  := $(patsubst src/%.S,$(BUILD)/%.o,$(SRCS))
 LDS   := linker/link.ld
@@ -58,22 +53,18 @@ $(BUILD)/kernel8.img: $(BUILD)/kernel8.elf
 $(BUILD):
 	mkdir -p $@
 
-test: all
-	tests/run-selftest.sh
-test-faults:
-	tests/run-faulttests.sh
-test-model:
-	tests/run-modeltests.sh
-test-llm:
-	tests/run-llmtests.sh
-test-llm-real:
-	tests/run-llmtests.sh --slow
-# The four suites on the Pi 5 code under QEMU virt (cortex-a76).
-test-virt:
+# Tests: the four suites on QEMU virt (cortex-a76, 4 cores, 8 GB); QEMU has no raspi5 machine.
+test:
 	PLATFORM=virt tests/run-selftest.sh
+test-faults:
 	PLATFORM=virt tests/run-faulttests.sh
+test-model:
 	PLATFORM=virt tests/run-modeltests.sh
+test-llm:
 	PLATFORM=virt tests/run-llmtests.sh
+test-llm-real:
+	PLATFORM=virt tests/run-llmtests.sh --slow
+test-virt: test test-faults test-model test-llm
 # Platform addresses as shell assignments (from src/platform.inc via linker/consts.S).
 print-consts:
 	@mkdir -p $(BUILD)
@@ -89,4 +80,4 @@ debug: all
 clean:
 	rm -f $(BUILD)/*.o $(BUILD)/*.elf $(BUILD)/*.img $(BUILD)/*.map
 
-.PHONY: all print-consts test-virt run debug test test-faults test-model test-llm test-llm-real clean
+.PHONY: all print-consts test-virt run test test-faults test-model test-llm test-llm-real clean

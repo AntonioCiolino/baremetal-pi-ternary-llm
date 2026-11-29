@@ -28,18 +28,6 @@ main:
     movi    v0.16b, #0              // would trap if NEON were disabled
     adr     x0, neon_ok
     bl      uart_puts
-#ifndef PLAT_PSCI
-    // Reset reason: raw BCM2835 PM_RSTS (power manager reset status). Read before anything can
-    // reset the board; compare the value after a cold power-on with the one after /reboot
-    // (watchdog) to tell a brownout from a watchdog reset (docs/hardware-bringup.md).
-    adr     x0, rsts_s
-    bl      uart_puts
-    ldr     x0, =0x3F100020         // PM_BASE + PM_RSTS
-    ldr     w0, [x0]
-    bl      uart_put_hex32
-    adr     x0, nl
-    bl      uart_puts
-#endif
     bl      smp_settle              // SMP cores=N (falls back to core 0 alone)
     bl      model_report
 #ifdef LLM_JOB
@@ -194,19 +182,6 @@ main:
     add     x21, x21, x0
     bl      llm_tests               // matvec and float library (llmtests.S)
     add     x21, x21, x0
-#ifndef PLAT_PSCI
-    // uart_init must unmask RXIM and RTIM: on the real PL011, RXIM alone fires only at the FIFO
-    // trigger level, so keystrokes lagged tens of seconds. QEMU fires RXIM per byte, so this
-    // register check is the only QEMU-side guard (hardware: tools/hw_echo_test.py).
-    ldr     x0, =(UART_BASE + 0x38) // UART0_IMSC
-    ldr     w0, [x0]
-    mov     w1, #0x50               // RXIM (bit 4) | RTIM (bit 6)
-    and     w0, w0, w1
-    adr     x2, imsc_name
-    adr     x3, empty_s
-    bl      check
-    add     x21, x21, x0
-#endif
 verdict:
     cbnz    x21, 10f
     adr     x0, selftest_pass
@@ -560,11 +535,7 @@ gp0: .asciz "guard_act_"
 gp1: .asciz "guard_w_"
 gp2: .asciz "guard_act_unal_"
 gp3: .asciz "guard_w_unal_"
-#ifdef PLAT_PSCI
 banner:  .asciz "Hello from bare-metal Pi 5\r\n"
-#else
-banner:  .asciz "Hello from bare-metal Pi Zero 2 W\r\n"
-#endif
 neon_ok: .asciz "NEON OK\r\n"
 rsts_s:  .asciz "RESET rsts=0x"
 imsc_name: .asciz "uart_imsc_rxim_rtim"

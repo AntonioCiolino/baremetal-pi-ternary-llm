@@ -2,7 +2,7 @@
 // Model file contract, shared by model.S, modelblob.S and mmu.S.
 //
 // Delivery, chosen at build time:
-//   default          the firmware loads the model file at MODEL_BASE. boot/config.txt has
+//   default          the firmware loads the model file at MODEL_BASE. boot/config-pi5.txt has
 //                    "initramfs model.bin 0x00800000" (no "=" in that line).
 //   -DMODEL_LINKED   modelblob.S .incbin's MODEL_FILE into the .model section, which
 //                    link.ld puts on a 2MB boundary.

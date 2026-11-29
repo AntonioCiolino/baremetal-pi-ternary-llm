@@ -1,5 +1,5 @@
 #!/bin/sh
-# Engine tests under QEMU raspi3b (make test-llm). One kernel built with -DLLM_JOB runs
+# Engine tests under QEMU virt (make test-llm). One kernel built with -DLLM_JOB runs
 # every model: QEMU's loader device puts the model file at MODEL_BASE (like the firmware)
 # and a job file (tools/llm_test.py) at RAM_END - 64KB. The UART output (top-5 logits,
 # logit sum, greedy tokens) is compared with tools/ref_engine.py (numpy fp32, int8 KV).

@@ -12,7 +12,7 @@
   chat_test.py stop-matters MODEL.bin --turns ... --maxgen N   (host only, exit 0 if the
               sentence stop changes the reply, 2 if not)
               [--model-addr 0x00800000] [--expect-reset] [--greedy-ref REF.txt]
-Runs the kernel (built with -DCHAT_TRACE -DCHAT_MAXGEN=N) under QEMU raspi3b with the model at
+Runs the kernel (built with -DCHAT_TRACE -DCHAT_MAXGEN=N) under QEMU (virt, from TERN_QEMU_ARGS) with the model at
 the load address and the UART on pipes. Waits for the "> " prompt, types one line per turn,
 parses the "CHAT prompt/gen" trace lines and "ctx=P/N" status lines, and compares them with a
 host simulation (tools/ref_engine.py greedy over the same token stream, same reset rule: a
@@ -418,7 +418,7 @@ def main():
     cfg.write(b"CHATCFG1" + struct.pack("<II", maxgen, MAXGEN_I)); cfg.close()
     # Machine arguments and the config block address come from tests/platform.sh (env), the
     # defaults are the Zero 2 W values.
-    qemu_args = os.environ.get("TERN_QEMU_ARGS", "-M raspi3b").split()
+    qemu_args = os.environ.get("TERN_QEMU_ARGS", "-M virt,virtualization=on -cpu cortex-a76 -smp 4 -m 8G").split()
     cfg_addr = os.environ.get("TERN_CFG_ADDR", "0x1EFF0000")
     p = subprocess.Popen(["qemu-system-aarch64", *qemu_args, "-kernel", kernel, "-device",
                           f"loader,file={model},addr={addr},force-raw=on", "-device",

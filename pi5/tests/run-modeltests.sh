@@ -1,5 +1,5 @@
 #!/bin/sh
-# Checks model file detection in both delivery modes under QEMU raspi3b.
+# Checks model file detection in both delivery modes under QEMU virt.
 #   file mode:   QEMU's loader device puts the file at MODEL_BASE like the firmware does
 #   linked mode: the file is .incbin'd into the kernel
 # Cases: valid v2 files (four tiny variants from tools/gen_tiny_model.py, checking the
