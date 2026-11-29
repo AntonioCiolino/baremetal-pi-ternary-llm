@@ -242,3 +242,23 @@ All of these come from documents, device trees or QEMU. None was observed on a P
 The first 30 lines of serial output (with the firmware log if `uart_2ndstage` printed one), the
 `SMP cores=` line, `SELFTEST PASS` or the first failing line, the `MODEL ok` line, one `/time` line
 per model, the board's RAM size and the EEPROM version.
+
+## First hardware boot (header UART, ESP32-S3 bridge) - results
+Board: Pi 5 8 GB, 27 W supply, NVMe HAT unplugged (BOOT_ORDER 0xf146 tries NVMe first), XIAO ESP32-S3
+bridge on header pins 6/8/10 (D7 on pin 8, D6 on pin 10), 115200 8N1. Output on the bridge:
+`HDR: RP1 chip_id=0xffffffff looks wrong but the UART answers; header UART on`, then `Hello from
+bare-metal Pi 5`, `NEON OK`, `SMP cores=4`, `MODEL invalid` (no model on the card; RAM is not zeroed),
+248 PASS lines and `SELFTEST PASS`. Verified on hardware: boot at EL2 and the drop to EL1, MMU, PSCI
+CPU_ON for cores 1-3, NEON and the A76 dot-product kernels (self-test), the RP1 header UART at 115200.
+How it was found (no debug UART; LED stage blinks and ESP32 pulse timing, see the diagnostics above):
+- `pciex4_reset=0` keeps the PCIe link to RP1 up (PHYLINKUP and DL_ACTIVE set) but, on an SD-card boot,
+  RP1 does not answer at CPU 0x1f_0000_0000: writes vanish and reads return all ones (the UART flag
+  register then reads BUSY forever). tnishinaga's pi5_hack reports the same for an SD-card boot.
+- Fix: `src/rp1pcie.S` (`rp1_pcie_setup`, called by hdr_init after the link check) sets up what Circle
+  sets up itself: outbound window 0 (CPU 0x1f_0000_0000 -> PCIe bus address 0), the root complex as a
+  bridge (buses 1/1, command), and RP1's BAR0 (0) and BAR2 (0x400000) and command register.
+- Second fix on the way: wait for PL011 idle before disabling it, then flush the FIFOs.
+- Still odd: the RP1 chip id read (SYSINFO at RP1 0x40000000) returns 0xffffffff although the UART at
+  0x40030000 answers; harmless, the UART check decides.
+Diagnostic builds kept for later bring-up: `--led-diag` (ACT LED stage blinks, `U` probe),
+`--pin-test` (GPIO14/15 override toggle), `--hdr-diag` (software serial 9600 on GPIO14).
