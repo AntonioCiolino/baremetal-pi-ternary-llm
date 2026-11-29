@@ -28,6 +28,40 @@ LITERAL = [(0x1f000d0074, 0x0003f01f, 4), (0x1f000d007c, 0x0003f01f, 4),
 BAUD = [(50_000_000, 115200, 27, 8), (48_000_000, 115200, 26, 3), (100_000_000, 115200, 54, 16),
         (54_000_000, 115200, 29, 19), (50_000_000, 9600, 325, 33), (51_596_400, 115200, 28, 0)]
 
+# Constants in src/platform.inc and offsets in src/hdruart.S, against the documented map.
+CONSTS = {  # name: (value, source)
+    "RP1_BASE": (RP1_CPU, "rp1.dtsi ranges, tnishinaga: RP1 bus 0x40000000 = CPU 0x1f00000000"),
+    "HDR_UART0_BASE": (RP1_CPU + 0x00030000, "datasheet table 3: uart0 0x40030000"),
+    "HDR_IO_BANK0": (IO_BANK0, "datasheet table 3"),
+    "HDR_PADS_BANK0": (PADS_BANK0, "datasheet table 3"),
+    "HDR_CLK_MAIN": (RP1_CPU + 0x00018000, "datasheet table 3: clocks_main 0x40018000"),
+    "HDR_SYSINFO": (RP1_CPU, "datasheet table 3: sysinfo 0x40000000, CHIP_ID at +0"),
+    "PCIE_RC_BASE": (0x1000120000, "rpi-6.12.y bcm2712 pcie2 reg"),
+}
+def srccheck(bad):
+    import os
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
+    inc = open(os.path.join(src, "platform.inc")).read()
+    for name, (want, why) in CONSTS.items():
+        m = re.search(r"\.equ\s+%s,\s*(0x[0-9a-fA-F]+)" % name, inc)
+        if not m or int(m.group(1), 16) != want:
+            bad.append(f"{name} is {m and m.group(1)}, documented {want:#x} ({why})")
+    hs = open(os.path.join(src, "hdruart.S")).read()
+    if not re.search(r"PCIE_RC_BASE \+ 0x4068\)", hs):
+        bad.append("PCIe status register is not PCIE_RC_BASE + 0x4068 (PCIE_MISC_PCIE_STATUS, pcie-brcmstb.c)")
+    for off in ("0x54", "0x58"):
+        if not re.search(r"HDR_CLK_MAIN \+ %s\)" % off, hs):
+            bad.append(f"clk_uart register HDR_CLK_MAIN + {off} not used (CTRL 0x54, DIV_INT 0x58, clk-rp1.c)")
+    if "tbnz    w0, #11" not in hs or "tbz     w0, #11" not in hs:
+        bad.append("clk_uart ENABLE bit 11 test missing")
+    if not re.search(r"mov\s+w1, #0x840", hs):
+        bad.append("clk_uart enable value 0x840 (AUXSRC 2 << 5 | ENABLE bit 11) changed")
+    # L1 slots (1 GB blocks): RP1 window slot 124, root complex slot 64; mmu.S must map both from the constants.
+    if RP1_CPU >> 30 != 124 or 0x1000120000 >> 30 != 64:
+        bad.append("L1 slot arithmetic changed")
+    mm = open(os.path.join(src, "mmu.S")).read()
+    if "D_DEVICE_BLK | RP1_BASE" not in mm or "PCIE_RC_BASE & ~0x3FFFFFFF" not in mm:
+        bad.append("mmu.S does not map RP1_BASE and PCIE_RC_BASE as Device blocks")
 def baud(clk, b):
     d = 16 * b
     i, r = divmod(clk, d)
@@ -74,6 +108,7 @@ def main():
     for clk, b, i, f in BAUD:
         if baud(clk, b) != (i, f):
             bad.append(f"baud mirror {clk} {b}: {baud(clk, b)} != {(i, f)}")
+    srccheck(bad)
     if bad:
         print("FAIL:", "; ".join(bad))
         return 1

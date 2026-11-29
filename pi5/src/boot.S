@@ -173,8 +173,8 @@ uart_init:
     ret
 // Console fan-out: every output routine writes the debug UART (UART_BASE) as before and, when
 // hdr_base != 0, the header UART too (hdruart.S; hdr_base is the PL011 base, 0 = off). The
-// header wait is bounded (HDR_SPIN polls); on a timeout hdr_base is cleared and the byte dropped,
-// so the debug UART never depends on the header. Input comes from either (uart_getc).
+// header wait is bounded (HDR_SPIN polls); on a timeout hdr_base is cleared, the byte dropped and a
+// warning printed on the debug UART, so the debug UART never depends on the header. Input comes from either (uart_getc).
 // HDR_TX \c, \t1, \t2, \t3: send character \c (w) to the header UART; clobbers x\t1-\t3.
 .macro HDR_TX c, t1, t2, t3
 #ifdef HDR_ENABLED
@@ -187,8 +187,11 @@ uart_init:
     tbz     \t2, #5, 92f           // TXFF clear: room in the FIFO
     subs    \t3, \t3, #1
     b.ne    91b
-    ldr     \t2, =hdr_base         // timed out: header console off
+    ldr     \t2, =hdr_base         // timed out: header console off, say so on the debug UART
     str     xzr, [\t2]
+    stp     x30, x0, [sp, #-16]!
+    bl      hdr_tx_fail
+    ldp     x30, x0, [sp], #16
     b       93f
 92: str     \c, [\t1]
 93:
@@ -211,7 +214,24 @@ uart_puts:
 #endif
     b       5b
 7:  ret
-// x0 = NUL-terminated string, debug UART only (the old uart_puts).
+#ifdef HDR_ENABLED
+// Header TX timeout warning (debug UART only), called from HDR_TX, which saves x30 and x0.
+// Clobbers x0-x3; x4, x5 and x30 are preserved.
+hdr_tx_fail:
+    stp     x30, x5, [sp, #-32]!
+    str     x4, [sp, #16]
+#if !defined(HDR_MUTATE) || HDR_MUTATE != 6
+    adr     x0, hm_txfail
+    bl      uart_puts_dbg
+#endif
+    ldr     x4, [sp, #16]
+    ldp     x30, x5, [sp], #32
+    ret
+.pushsection .rodata
+hm_txfail: .asciz "\r\nHDR: header UART transmit timed out; header UART off\r\n"
+.popsection
+#endif
+// x0 = NUL-terminated string, debug UART only.
 uart_puts_dbg:
     ldr     x1, =UART0_FR
     ldr     x2, =UART0_DR

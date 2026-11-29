@@ -178,8 +178,10 @@ hdr_serr_stub:
     str     w17, [x16]
     eret
 1:  b       fault_handler
-// ---- stage C: program the header UART. Returns w0 = 0 ok, 1 failed; x1 = UART clock, w2 = assumed.
+// ---- stage C: program the header UART. Returns w0 = 0 ok, 1 failed; x1 = UART clock, w2 = assumed,
+// w3 = 1 if clk_uart was gated and enabled here.
 hdr_stage_c:
+    mov     w24, #0                 // 1 = the kernel had to enable clk_uart
     stp     x30, x19, [sp, #-48]!
     stp     x20, x21, [sp, #16]
     stp     x22, x23, [sp, #32]
@@ -198,6 +200,19 @@ hdr_stage_c:
     mov     w21, #0
 #else
     ldr     x0, =(HDR_CLK_MAIN + 0x54)
+    bl      hdr_rd32
+    cbnz    w1, 9f
+    tbnz    w0, #11, 6f             // clk_uart already enabled by the firmware
+    ldr     x0, =(HDR_CLK_MAIN + 0x58)      // gated: DIV_INT 1, AUXSRC 2 (xosc), ENABLE
+    mov     w1, #1
+    bl      hdr_wr32
+    cbnz    w0, 9f
+    ldr     x0, =(HDR_CLK_MAIN + 0x54)
+    mov     w1, #0x840
+    bl      hdr_wr32
+    cbnz    w0, 9f
+    mov     w24, #1                 // reported in the boot line
+6:  ldr     x0, =(HDR_CLK_MAIN + 0x54)
     bl      hdr_rd32
     cbnz    w1, 9f
     mov     w22, w0
@@ -262,13 +277,27 @@ hdr_stage_c:
     and     w0, w0, #0xFF
     cmp     w0, #0x11
     b.ne    9f
-    mov     w0, #0
+    mov     w1, #0x0D               // prove the transmitter runs: send CR, BUSY (FR bit 3) must clear
+    mov     x0, x19
+    bl      hdr_wr32
+    cbnz    w0, 9f
+    ldr     w23, =HDR_SPIN
+7:  add     x0, x19, #PL_FR
+    bl      hdr_rd32
+    cbnz    w1, 9f
+    tbz     w0, #3, 10f
+    subs    w23, w23, #1
+    b.ne    7b
+    b       9f                      // never drained: no clock or UART in reset
+10: mov     w0, #0
     mov     w2, w21
     mov     w1, w20
+    mov     w3, w24
     b       8f
 9:  mov     w0, #1
     mov     w1, #0
     mov     w2, #0
+    mov     w3, #0
 8:  ldp     x22, x23, [sp, #32]
     ldp     x20, x21, [sp, #16]
     ldp     x30, x19, [sp], #48
@@ -325,12 +354,20 @@ hdr_init:
     mov     w21, w0
     mov     w22, w1                 // clock
     mov     w23, w2                 // assumed
+    mov     w24, w3                 // clk_uart enabled by the kernel
     cbnz    w21, 6f
     ldr     x0, =hdr_base
     ldr     x1, =HDR_UART0_BASE
     dsb     sy
     str     x1, [x0]
     dsb     sy
+#ifdef HDR_TEST_STUCK
+    ldr     x1, =hdr_stuck          // test: a console whose TX FIFO never drains (FR = TXFF)
+    mov     w2, #0x20
+    str     w2, [x1, #0x18]
+    str     x1, [x0]
+    dsb     sy
+#endif
     cbnz    x26, 7f
     adr     x0, hm_ok
     bl      uart_puts
@@ -345,7 +382,15 @@ hdr_init:
     cbz     w23, 8f
     adr     x0, hm_assumed
     bl      uart_puts
-8:  adr     x0, hm_ok4
+8:
+#if defined(PLAT_PI5) && !defined(HDR_UART_CLK)
+    cbz     w24, 11f
+    adr     x0, hm_clkon
+    bl      uart_puts
+11: adr     x0, hm_unmeas
+    bl      uart_puts
+#endif
+    adr     x0, hm_ok4
     bl      uart_puts
     b       hdr_done
 7:  adr     x0, hm_odd              // id looked wrong but the UART answers: on, warn on both
@@ -368,6 +413,8 @@ hm_ok:      .asciz "HDR: RP1 chip_id=0x"
 hm_ok2:     .asciz " uart clk="
 hm_ok3:     .asciz "Hz"
 hm_assumed: .asciz " assumed"
+hm_clkon:   .asciz " clk_uart was off, enabled by kernel"
+hm_unmeas:  .asciz " (source rate from devicetree, not measured)"
 hm_ok4:     .asciz " 115200 8N1 ok\r\n"
 hm_odd:     .asciz "HDR: RP1 chip_id=0x"
 hm_odd2:    .asciz " looks wrong but the UART answers; header UART on\r\n"
@@ -407,4 +454,5 @@ hdr_base:          .skip 8
 hdr_fault:         .skip 8
 hdr_probe_active:  .skip 8
 hdr_zero_word:     .skip 8
+hdr_stuck:         .skip 64
 #endif

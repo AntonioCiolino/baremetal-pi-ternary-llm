@@ -10,7 +10,9 @@
 #       (tests/run-faulttests.sh runs the same case; here it is asserted with two serials)
 #   H6  tools/pi5_client.py chat over the second console (TCP), default port order usbmodem before usbserial
 #   H5  host check of the register sequence (tests/hdr_regcheck.py) against the pi5 build
-#   M1-M5 mutations (-DHDR_MUTATE=n) must each be detected
+#   H7  header TX that never drains (-DHDR_TEST_STUCK): the timeout warning appears on the debug UART,
+#       the kernel carries on to SELFTEST PASS
+#   M1-M6 mutations (-DHDR_MUTATE=n) must each be detected
 # Exits 0 only if every case behaves.
 cd "$(dirname "$0")/.." || exit 1
 . tests/platform.sh || exit 1
@@ -48,12 +50,13 @@ VERD='SELFTEST (PASS|FAIL)|EXCEPTION'
 for spec in h1:-DHDR_TEST h2bad:-DHDR_TEST_BAD h2zero:-DHDR_TEST_ZERO h2down:-DHDR_TEST_DOWN \
             h4:"-DHDR_TEST -DFAULT_TEST=6" h3:"-DNO_SELFTEST -DCHAT_TRACE -DHDR_TEST" \
             m1:-DHDR_MUTATE=1 m2:"-DHDR_TEST -DHDR_MUTATE=2" m3:"-DNO_SELFTEST -DCHAT_TRACE -DHDR_TEST -DHDR_MUTATE=3" \
-            m5:"-DHDR_TEST_BAD -DHDR_MUTATE=5"; do
+            m5:"-DHDR_TEST_BAD -DHDR_MUTATE=5" h7:"-DHDR_TEST -DHDR_TEST_STUCK" \
+            m6:"-DHDR_TEST -DHDR_TEST_STUCK -DHDR_MUTATE=6"; do
     # shellcheck disable=SC2046
     bld "${spec%%:*}" ${spec#*:} &
 done
 wait
-for n in h1 h2bad h2zero h2down h4 h3 m1 m2 m3 m5; do [ -f "$T/$n/kernel8.$KEXT" ] || { echo "missing build $n" >&2; exit 1; }; done
+for n in h1 h2bad h2zero h2down h4 h3 m1 m2 m3 m5 h7 m6; do [ -f "$T/$n/kernel8.$KEXT" ] || { echo "missing build $n" >&2; exit 1; }; done
 
 # H1: fan-out with a second serial.
 run_ser h1 2 "$VERD"
@@ -90,6 +93,14 @@ h2 h2down 2 '^HDR: RP1 link down \(pcie status=0x00000011\); header UART off. co
 # the chip id check reads 0, the UART PeriphID check fails and the header stays off. Either outcome is fine here
 # as long as the boot completes, so the pattern accepts the skip line or the ok line.
 h2 h1 1 '^HDR: RP1 (not usable|chip_id)' - "header test double without a second serial: boot completes (no hang, no EXCEPTION)"
+# H7: header TX that never drains: warning on the debug UART, boot completes.
+run_ser h7 2 "$VERD"
+a=$(upto "$T/h7.A")
+if echo "$a" | grep -q '^HDR: header UART transmit timed out; header UART off' && echo "$a" | grep -q '^SELFTEST PASS' && ! echo "$a" | grep -q EXCEPTION; then
+    echo "PASS H7 header TX timeout: warning on the debug UART, console off, boot completes"
+else
+    fail "H7 header TX timeout warning"; echo "$a" | head -8
+fi
 # H3: input from either console.
 mkdir -p "$T/model"
 "$PY" tools/gen_tiny_model.py --all "$T/model" >/dev/null 2>&1 || fail "gen_tiny_model.py"
@@ -130,4 +141,6 @@ make PLATFORM=pi5 BUILD="$T/pi5m4" EXTRA_CFLAGS="-DHDR_MUTATE=4" >"$T/build-pi5m
 if python3 tests/hdr_regcheck.py "$T/pi5m4/kernel8.elf" >/dev/null; then fail "M4 not detected"; else echo "PASS M4 HDR_MUTATE=4 (GPIO14 function 5) detected by the register check"; fi
 run_ser m5 1 "$VERD"
 if grep -aq '^EXCEPTION' "$T/m5.A"; then echo "PASS M5 HDR_MUTATE=5 (abort stub never matches) detected: H2 really exercises the recovery"; else fail "M5 not detected"; fi
+run_ser m6 2 "$VERD"
+if ! grep -aq 'transmit timed out' "$T/m6.A" && grep -aq 'SELFTEST PASS' "$T/m6.A"; then echo "PASS M6 HDR_MUTATE=6 (no timeout warning) detected by H7"; else fail "M6 not detected"; fi
 exit $rc

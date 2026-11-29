@@ -41,6 +41,23 @@ fault_handler:
     mrs     x19, esr_el1
     mrs     x20, far_el1
     mrs     x21, elr_el1
+#if defined(HDR_ENABLED) && defined(PLAT_PI5)
+    // A fault caused by the header UART itself (FAR in the RP1 window or the PCIe root complex
+    // block, or an SError) must not recurse through the fan-out while reporting: switch the header
+    // console off first. Any other fault is reported on both consoles.
+    lsr     x0, x19, #26
+    cmp     x0, #0x2f
+    b.eq    .Lhdr_off
+    lsr     x0, x20, #30
+    cmp     x0, #(RP1_BASE >> 30)
+    b.eq    .Lhdr_off
+    cmp     x0, #(PCIE_RC_BASE >> 30)
+    b.ne    .Lhdr_keep
+.Lhdr_off:
+    ldr     x0, =hdr_base
+    str     xzr, [x0]
+.Lhdr_keep:
+#endif
     // Several cores can fault at once: the first one prints, the others park. The lock is
     // an exclusive pair, which needs Normal memory, so it is skipped if the MMU is off.
     mrs     x0, sctlr_el1

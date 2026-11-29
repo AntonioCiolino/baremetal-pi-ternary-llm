@@ -1,0 +1,13 @@
+{
+  "verdict": "CHANGES_REQUESTED",
+  "findings": [
+    "Silent header shutdown (confirmed, blocking): HDR_TX clears hdr_base on a TX timeout with no message, and hdr_init prints '... ok' before any transmit is proven. Warn on the debug UART on timeout and verify the transmitter drains in stage C before claiming ok.",
+    "clk_uart never enabled, UART0 reset unchecked (likely): if CTRL.ENABLE is clear the code assumes 50 MHz but the UART has no clock, so TX dies silently. Enable clk_uart (AUXSRC 2, DIV_INT 1, ENABLE) or report 'clock off' and keep the header off; check the RESETS block.",
+    "Clock rate not measured (confirmed, non-blocking): source rates come from Linux rp1.dtsi assigned-clock-rates, datasheet says typically 48 MHz; a wrong rate gives garbage with an ok line. Read it with the frequency counter or flag the assumption in the boot line.",
+    "Unguarded steady-state header access (likely): HDR_TX and uart_getc read header FR directly; a link drop after init aborts into fault_handler, whose uart_puts hits the header again (recursive fault, hang). Clear hdr_base at the top of fault_handler or print on the debug UART first.",
+    "Dead uart_puts_dbg (confirmed, low): no caller. Remove it or use it for the timeout warning.",
+    "hdr_regcheck.py covers only the four table entries (confirmed, low): HDR_UART0_BASE, PCIE_RC_BASE+0x4068, HDR_SYSINFO, clock offsets 0x54/0x58 and the mmu.S L1 slots are unchecked. Add them.",
+    "Docs (confirmed, low): the pad offset 4+4n is now confirmed by the datasheet PADS_BANK0 table (GPIO14 0x3c, GPIO15 0x40), drop it from the unverified list. pciex4_reset=0 remains backed only by the quoted forum post; the plan's tnishinaga/pi5_hack config.txt path returned 404 for me."
+  ],
+  "reviewDoc": "/Users/antoniociolino/baremetal-pi-ternary-llm/.agents/tasks/pi5-header-uart/review.md"
+}
