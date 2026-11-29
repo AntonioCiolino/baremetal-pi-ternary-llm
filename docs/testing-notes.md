@@ -3,6 +3,30 @@
 Status: stage A done (test speed, task test-speed-4core FEAT-001); items 1 to 4 below are implemented, item 5
 (four cores) is stage B. Nothing here changes what is tested; it removes repeated work.
 
+## How to test a change (rules, read before running anything)
+The user has asked twice not to wait on slow tests. Pick the fastest check that answers the
+question, and never boot QEMU with a real model to answer a question QEMU is not needed for.
+
+| Question | Use | Time |
+|---|---|---|
+| Does the kernel code (prompt loop, commands, template, engine) do what the simulation says? | `make test-llm` (tiny models, QEMU, all groups in parallel); add a tiny-model case to `tests/run-llmtests.sh` for new behaviour | seconds |
+| What does the model answer, refuse or remember? (model behaviour, prompts, system prompts) | the host, not QEMU: the bf16 HF checkpoint with transformers, or `llama-completion` in the local BitNet build | seconds |
+| Does a real packed file still load and match? | `make test-llm-real` (slow tier), once, at the end of a change | minutes |
+| Does it feel right interactively? | the user runs `scripts/run-chat.sh MODEL.bin` themselves | user's call |
+
+Rules:
+- Do not drive `scripts/run-chat.sh`, `tools/chat_drive.py` or `--chat` on a real model to try
+  prompts. A real model under QEMU runs at about 2 tok/s plus a 453 MB load per boot, so every
+  trial costs a minute or more. The engine already matches the host reference, so model behaviour
+  is the same on the host, where a trial takes seconds.
+- For a kernel feature, test with tiny models (`tools/gen_tiny_model.py` variants, e.g.
+  `tiny-instruct`) and a mutation kernel that must fail. Real models only in the slow tier.
+- Repacking a model on the host (tools/pack_model.py) takes about 25 s; verify the packed file on
+  the host (tools/modelfile.py read_model: tensors, tokenizer, template), not by booting it.
+- Never wait with long fixed sleeps; poll the process. Stop and report instead of retrying a slow
+  run.
+- Interactive checks on real models are the user's sign-off; give them the command.
+
 ## Why the tests are slow (observed during the Falcon run)
 Every test case boots a fresh `qemu-system-aarch64 -M raspi3b`. Each boot:
 1. copies the whole model file into emulated RAM with QEMU's loader device (Falcon-E-1B-Instruct is

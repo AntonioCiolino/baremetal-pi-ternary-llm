@@ -58,6 +58,7 @@ The user supplied conceptual material, a NEON ternary dot-product snippet and a 
 - `README.md`: kernel, memory map and model embedding details
 
 ## Environments and workflow
+- Testing (user rule): use the fastest check that answers the question; see docs/testing-notes.md "How to test a change". Kernel features: tiny models with `make test-llm` (seconds). Model behaviour (answers, refusals, prompts): the host (HF bf16 or `llama-completion`), never QEMU with a real model. Real-model QEMU runs only in `make test-llm-real`, once per change. Interactive runs with real models are the user's sign-off, so give them the command instead of driving it.
 - Kiro cloud agent: `/projects/sandbox`. QEMU 9.2.2 and GDB 15.2 live in `.tools/` (not in git).
 - Local Kiro on the user's M2 MacBook: `brew install qemu llvm lld`, then `./build.sh`. `build.sh` adds the keg-only llvm and lld to PATH.
 - Toolchain: `aarch64-none-elf-gcc` if present, else clang + ld.lld + llvm-objcopy.
