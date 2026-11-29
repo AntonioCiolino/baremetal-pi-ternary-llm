@@ -78,6 +78,9 @@ Expected after the self-test: `MODEL ok size=...`, `ctx=0/2048`, then the `> ` p
   A truncated or stale-format file also gives `invalid`; repack with the current tools/pack_model.py.
 
 ### 3. Falcon-E-1B-Instruct (453 MB, instruct model)
+Verified on hardware 2026-11-28: the firmware loaded the 474,718,784-byte file with one
+`initramfs Falcon-E-1B-Instruct.bin 0x00800000` line (no split needed), `MODEL ok size=000000001c4ba240`,
+`ctx=0/2048`, and Falcon answered over the serial console (slowly).
 ```
 > /time
 > What is the capital of France?
@@ -104,3 +107,21 @@ say nothing about the Pi.
 Boot path (EL2 to EL1, MMU, caches, W^X), the secondary core start-up, `gpu_mem=16`, the firmware's
 size limit for `initramfs` files (221 to 453 MB), UART RX through `wfi` waits, the BCM2835 watchdog
 behind `/reboot`, and every speed figure.
+
+## Findings from the first hardware runs (2026-11-28)
+- Serial bridge: XIAO ESP32-S3 Sense with CircuitPython, files in `tools/esp32s3-bridge/`
+  (`boot.py` turns off the REPL port, HID and MIDI; the ESP32-S3 has too few USB endpoints for two
+  serial ports plus the drive). The first wiring was silent until TX and RX were swapped.
+- The kernel prints only at boot: start `screen` (or a capture) before powering the Pi, or
+  power-cycle after a wiring change. With a LiPo SHIM, power-cycle with its switch or battery.
+- Slow keyboard echo (fixed in `boot.S`): `uart_getc` sleeps in `wfi` until the UART interrupt.
+  Only RXIM was enabled; the real PL011 raises it only at the FIFO trigger level (half full, about
+  8 bytes), so single keystrokes waited tens of seconds (`/time` took about 45 s). RTIM (receive
+  timeout) is now enabled as well, so every keystroke wakes the core. QEMU raises RXIM per byte,
+  so the QEMU tests could not catch it.
+- Commands are matched exactly. Trailing spaces are now stripped from every line, so `/time ` works.
+  Arrow keys send escape sequences; the editor drops ESC but keeps `[` and the letter, so use
+  Backspace only.
+- `screen`: exit with Ctrl-A K Y. Ctrl-A X locks the session; if the port stays busy, `pkill screen`.
+- Card layout that worked: all packed models on the 32 GB card under their own names; switch with
+  the `initramfs` line in `config.txt` and reboot.

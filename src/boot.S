@@ -191,11 +191,16 @@ uart_init:
     ldr     x1, =UART0_CR
     ldr     w2, =0x301          // UARTEN, TXE, RXE
     str     w2, [x1]
-    // Idle wait support for uart_getc: RX interrupt unmasked at the UART and at the
+    // Idle wait support for uart_getc: RX interrupts unmasked at the UART and at the
     // BCM2835 interrupt controller (ENABLE_IRQS_2 bit 25 = GPU IRQ 57). PSTATE.I stays
     // masked, so no handler runs; a pending masked interrupt still wakes wfi.
+    // RXIM alone is not enough on hardware: with the FIFO on, the real PL011 raises it only
+    // at the FIFO trigger level (half full, about 8 bytes), so a single keypress waited until
+    // something else woke the core (tens of seconds). RTIM (receive timeout, raised after 32
+    // idle bit periods with data in the FIFO) wakes wfi for every keystroke. QEMU raises RXIM
+    // per byte, which hid the bug.
     ldr     x1, =UART0_IMSC
-    mov     w2, #(1 << 4)       // RXIM
+    mov     w2, #((1 << 4) | (1 << 6))  // RXIM | RTIM
     str     w2, [x1]
     ldr     x1, =(PERI_BASE + 0xB214)
     mov     w2, #(1 << 25)

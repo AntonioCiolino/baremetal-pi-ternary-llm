@@ -258,7 +258,15 @@ chat_main:
     b       11b
 14: adr     x0, m_nl
     bl      uart_puts
-    cbz     x22, 10b
+    // drop trailing spaces, so "/time " is still a command (and prompts carry no trailing blank)
+15: cbz     x22, 10b
+    sub     x2, x22, #1
+    ldrb    w3, [x23, x2]
+    cmp     w3, #' '
+    b.ne    16f
+    mov     x22, x2
+    b       15b
+16:
     mov     x0, x23                 // /help, /reboot (helper.S)
     mov     x1, x22
     bl      cli_dispatch
