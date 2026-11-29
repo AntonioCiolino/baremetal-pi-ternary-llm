@@ -29,6 +29,12 @@ main:
     adr     x0, neon_ok
     bl      uart_puts
     bl      smp_settle              // SMP cores=N (falls back to core 0 alone)
+#ifdef FDT_TEST
+    ldr     x0, =boot_dtb           // test: the DTB was put at FDT_TEST by QEMU's loader
+    ldr     x1, =FDT_TEST
+    str     x1, [x0]
+#endif
+    bl      fdt_report              // DTB address and the initramfs range from /chosen (fdt.S)
     bl      model_report
 #ifdef LLM_JOB
     bl      llm_job                 // engine test mode (llmjob.S), no self-test

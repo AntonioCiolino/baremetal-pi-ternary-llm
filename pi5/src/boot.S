@@ -65,6 +65,7 @@
 .macro smpen
 .endm
 _start:
+    mov     x27, x0             // firmware: x0 = device tree address (fdt.S)
     CORE_ID x0
     cbnz    x0, park
     drop_el1
@@ -78,6 +79,8 @@ _start:
     str     xzr, [x0], #8
     b       1b
 2:
+    ldr     x0, =boot_dtb
+    str     x27, [x0]
 #ifdef LED_DIAG
     mov     x0, #1
     bl      led_stage
