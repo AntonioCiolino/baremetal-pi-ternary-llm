@@ -150,3 +150,6 @@ behind `/reboot`, and every speed figure.
 - Fewer cores on battery (future, not built): only 4 cores or `-DSINGLE_CORE` exist today; a
   2-core mode would need a change in `smp.S`. Measure the current draw first: fewer cores also
   means a longer reply, so it may not save energy per answer.
+- bitnet_b1_58-large on hardware (4 cores, USB power): boot to prompt 14 s (Falcon 27 s).
+  `The capital of France is` -> ` Paris.`, `time: prompt 5 tok 2007 ms, reply 2 tok 805 ms, 2.4 tok/s`
+  (about 2x Falcon, in line with half the file size: every token reads all weights).
