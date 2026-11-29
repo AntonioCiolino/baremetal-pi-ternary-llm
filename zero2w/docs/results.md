@@ -53,6 +53,11 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     at a longer context). The ternary matvecs move about 1600 MB/s, about 88% of the read rate: the
     engine is now memory-bound. `/clock` after it: 61.2 C, 1000 MHz, flags 0. Short Falcon turns
     3.3 tok/s; after `/clear` a turn fed 16 of 61 prompt ids (system-turn cache) in 4.8 s.
+  - software prefetch (2026-11-29, `/bench` rows `DRAM pfN`): no prfm 1869 MB/s, prfm 256 / 512 /
+    1024 bytes ahead 1818 / 1795 / 1803 MB/s on 4 cores. The A53's hardware prefetcher already keeps
+    the stream at the memory read rate (1837 MB/s); explicit prfm only costs issue slots. The default
+    stays `PF_DIST` 0. The remaining lever for the ternary part is the memory clock (`core_freq`,
+    `sdram_freq`), not the kernel.
   - system-turn KV cache (instruct models): `/clear` keeps the KV rows of [BOS] + system turn,
     the next turn skips feeding them (about 48 of the 60 prompt tokens of a first Falcon turn).
     Replies equal a full re-feed (`make test-llm` group chat-system, mutation `-DSYSC_MUTATE`).
