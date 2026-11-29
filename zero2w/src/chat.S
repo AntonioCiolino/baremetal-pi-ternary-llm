@@ -790,6 +790,10 @@ chat_tmpl_setup:
 // "time: prompt <P> tok <A> ms, reply <G> tok <B> ms, <T.t> tok/s" (T = reply tokens per second).
 // The prompt count is saved by chat_t_start from x24. Clobbers x0-x12.
 chat_t_start:
+    ldr     x0, =eng_prof           // engine profile counters (engine.S)
+    stp     xzr, xzr, [x0]
+    stp     xzr, xzr, [x0, #16]
+    stp     xzr, xzr, [x0, #32]
     isb
     mrs     x0, cntvct_el0
     ldr     x1, =chat_tbuf
@@ -854,6 +858,49 @@ chat_t_report:
     mov     w0, w22
     bl      uart_put_dec
     adr     x0, m_tp5
+    bl      uart_puts
+    // "prof: forward F ms = ternary A + attention B + head C + rest D, outside forward E ms"
+    ldr     x19, =eng_prof
+    adr     x0, m_pf0
+    bl      uart_puts
+    ldr     x0, [x19]
+    bl      chat_t_ms
+    bl      uart_put_dec
+    adr     x0, m_pf1
+    bl      uart_puts
+    ldr     x0, [x19, #8]
+    bl      chat_t_ms
+    bl      uart_put_dec
+    adr     x0, m_pf2
+    bl      uart_puts
+    ldr     x0, [x19, #16]
+    bl      chat_t_ms
+    bl      uart_put_dec
+    adr     x0, m_pf3
+    bl      uart_puts
+    ldr     x0, [x19, #24]
+    bl      chat_t_ms
+    bl      uart_put_dec
+    adr     x0, m_pf4
+    bl      uart_puts
+    ldr     x0, [x19]
+    ldp     x1, x2, [x19, #8]
+    ldr     x3, [x19, #24]
+    sub     x0, x0, x1
+    sub     x0, x0, x2
+    sub     x0, x0, x3
+    bl      chat_t_ms
+    bl      uart_put_dec
+    adr     x0, m_pf5
+    bl      uart_puts
+    ldr     x1, =chat_tbuf
+    ldr     x0, [x1]
+    sub     x0, x20, x0             // whole turn
+    ldr     x1, [x19]
+    sub     x0, x0, x1              // minus forward time
+    bl      chat_t_ms
+    bl      uart_put_dec
+    adr     x0, m_pf6
     bl      uart_puts
     ldp     x21, x22, [sp, #32]
     ldp     x19, x20, [sp, #16]
@@ -1220,6 +1267,13 @@ m_tp2:      .asciz " tok "
 m_tp3:      .asciz " ms, reply "
 m_tp4:      .asciz " ms, "
 m_tp5:      .asciz " tok/s\r\n"
+m_pf0:      .asciz "prof: forward "
+m_pf1:      .asciz " ms = ternary "
+m_pf2:      .asciz " + attention "
+m_pf3:      .asciz " + head "
+m_pf4:      .asciz " + rest "
+m_pf5:      .asciz ", outside forward "
+m_pf6:      .asciz " ms\r\n"
 m_sys:      .asciz "system: "
 m_sysnone:  .asciz "(none)"
 m_sysns:    .asciz "system prompt not supported by this model\r\n"

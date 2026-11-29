@@ -9,12 +9,12 @@ matched exactly; trailing spaces are stripped.
 | `/help` | list the commands |
 | `/context` | print the whole current context as text (control tokens print as `<id>`) |
 | `/clear` | empty the context (KV cache, position, penalty history) |
-| `/time` | toggle a per-reply line `time: prompt P tok A ms, reply G tok B ms, T.t tok/s` |
+| `/time` | toggle a per-reply line `time: prompt P tok A ms, reply G tok B ms, T.t tok/s`, followed by `prof: forward F ms = ternary A + attention B + head C + rest D, outside forward E ms` (engine time per stage over the turn, all cores) |
 | `/system`, `/system <text>`, `/system off` | show, set or remove the system prompt (instruct models; setting it clears the context) |
 | `/temp X` | sampling temperature 0..2; 0 is greedy (default); `/temp` alone shows the settings |
 | `/topk N` | sample from the N most likely tokens (1..64, default 40) |
 | `/seed N` | restart the random sequence, so the same seed and context repeat a reply |
-| `/bench` | MB/s for reads and for `ternary_dot_packed2`, 1 and 4 cores (results in docs/results.md) |
+| `/bench` | MB/s for reads and for `ternary_dot_packed2` (v2) and `ternary_dot_packed2_v1`, 1 and 4 cores (results in docs/results.md) |
 | `/reboot [N]` | reset through the BCM2835 watchdog; N (0..62) is written to the PM_RSTS partition field first, and the Zero 2 W firmware then boots partition N of the card |
 | `/model [NAME]` | list the models of a multi-partition card; `/model bitnet` reboots into that model's partition (`scripts/prep-sd-multi.sh`) |
 New stateless commands go in `cli_table` in `helper.S`.

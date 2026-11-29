@@ -3,6 +3,8 @@
 //   read  1 core / 4 cores          plain NEON loads over the loaded model file (DRAM bandwidth)
 //   ternary L1 1 core / 4 cores     ternary_dot_packed2 on 16 KB of packed weights per core that
 //                                   stay in L1 (compute ceiling of the kernel)
+//   ternary v1 L1 1 core / 4 cores  the same with the first kernel (ternary_dot_packed2_v1), for
+//                                   comparison
 //   ternary DRAM 1 core / 4 cores   ternary_dot_packed2 streaming the model file as 2048-weight
 //                                   rows (what a matvec over the whole model can reach)
 // MB/s counts packed weight bytes (2 bits per weight) for the ternary lines. A token reads roughly
@@ -64,6 +66,21 @@ bench_run:
     mov     x1, #L1_REPS
     bl      smp_run
     adr     x0, m_t4
+    ldr     x1, =(4 * L1_REPS * L1_ROWS * BW_ROW)
+    bl      bench_rate
+    // 4b. first kernel (v1), L1, 1 and 4 cores
+    mrs     x21, cntvct_el0
+    mov     x0, #0
+    mov     x1, #L1_REPS
+    bl      bench_tl1_v1
+    adr     x0, m_v1
+    ldr     x1, =(L1_REPS * L1_ROWS * BW_ROW)
+    bl      bench_rate
+    mrs     x21, cntvct_el0
+    adr     x0, bench_tl1_v1
+    mov     x1, #L1_REPS
+    bl      smp_run
+    adr     x0, m_v4
     ldr     x1, =(4 * L1_REPS * L1_ROWS * BW_ROW)
     bl      bench_rate
     // 5. ternary, DRAM, 1 core
@@ -149,6 +166,24 @@ bench_tl1:
     b.ne    1b
     ldp     x29, x30, [sp], #16
     ret
+// bench_tl1_v1: bench_tl1 with ternary_dot_packed2_v1.
+bench_tl1_v1:
+    stp     x29, x30, [sp, #-16]!
+    ldr     x4, =bench_w
+    add     x4, x4, x0, lsl #14
+    mov     x5, x1
+1:  mov     x6, #0
+2:  ldr     x0, =bench_act
+    add     x1, x4, x6, lsl #9
+    mov     x2, #BW_NB
+    bl      ternary_dot_packed2_v1
+    add     x6, x6, #1
+    cmp     x6, #L1_ROWS
+    b.lo    2b
+    subs    x5, x5, #1
+    b.ne    1b
+    ldp     x29, x30, [sp], #16
+    ret
 // bench_tdram(x0 = share, x1 = base, x2 = chunk): ternary_dot_packed2 over 512-byte rows of the
 // model file in [base + share*chunk, + chunk); chunk is a multiple of 512.
 bench_tdram:
@@ -171,6 +206,8 @@ m_r1:      .asciz "read          1 core   "
 m_r4:      .asciz "read          4 cores  "
 m_t1:      .asciz "ternary L1    1 core   "
 m_t4:      .asciz "ternary L1    4 cores  "
+m_v1:      .asciz "ternary v1 L1 1 core   "
+m_v4:      .asciz "ternary v1 L1 4 cores  "
 m_d1:      .asciz "ternary DRAM  1 core   "
 m_d4:      .asciz "ternary DRAM  4 cores  "
 m_mbs:     .asciz " MB/s\r\n"

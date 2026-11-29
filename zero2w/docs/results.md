@@ -27,6 +27,13 @@ Four cores, `gpu_mem=16`, serial console at 115200.
   kernel's 4-core rate (the rest is attention, the INT4 head, activation quantisation and core
   sync). A faster ternary kernel would help every model; the memory ceiling (2.1 GB/s / model
   size) is about 4.5 tok/s for Falcon and 9.7 tok/s for bitnet before other work is counted.
+- Ternary kernel v2 (2026-11-29, `src/ternary.S`): masks with `cmtst` straight from the packed byte
+  and 16-bit `sadalp` sums widened every 16 groups, about 26 NEON operations per 64 weights instead
+  of about 40. Bit-identical results (self-test 211/211, four real models unchanged in the slow
+  tier). Expected about 1.4x on the kernel line of `/bench` if the kernel stays compute-bound;
+  **not yet measured on the board**. `/bench` now prints the old kernel (`ternary v1 L1`) next to
+  the new one, and `/time` adds a profile line (`prof: forward F ms = ternary A + attention B +
+  head C + rest D, outside forward E ms`) to show where the rest of the token time goes.
 - Hardware fixes found: `uart_getc` needs RTIM as well as RXIM; trailing spaces are stripped.
 
 ## Test suites (Mac, QEMU raspi3b)

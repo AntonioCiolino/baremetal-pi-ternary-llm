@@ -499,6 +499,8 @@ def main():
         if e.get("timing"):
             if not tl or int(tl.group(1)) != len(pr) or int(tl.group(2)) != len(ge):
                 bad(f"turn {i}: no or wrong timing line (want prompt {len(pr)} tok, reply {len(ge)} tok)")
+            if not re.search(rb"tok/s\r\nprof: forward \d+ ms = ternary \d+ \+ attention \d+ \+ head \d+ \+ rest \d+, outside forward \d+ ms", part):
+                bad(f"turn {i}: no profile line after the timing line")
         elif b"time: prompt" in part:
             bad(f"turn {i}: timing line printed while /time is off")
         if ok:

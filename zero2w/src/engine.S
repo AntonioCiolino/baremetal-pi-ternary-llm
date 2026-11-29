@@ -512,9 +512,37 @@ prep_act:
     str     s0, [x19, #E_ASC]
     ldp     x29, x30, [sp], #16
     ret
+// Profile (printed by /time in chat.S): eng_prof holds cntvct_el0 ticks summed since the last
+// engine_prof_reset: [0] whole engine_forward calls, [1] ternary matvecs (bitlin, all cores),
+// [2] attention (attn_job), [3] head (head_job), [4] forward calls, [6] scratch for bitlin.
+// Core 0 only; each probe is an isb + mrs, about 220 per token.
+.macro PROF_T reg
+    isb
+    mrs     \reg, cntvct_el0
+.endm
+.macro PROF_ADD start, slot          // eng_prof[slot] += now - start. Clobbers x9-x11.
+    isb
+    mrs     x9, cntvct_el0
+    sub     x9, x9, \start
+    ldr     x10, =eng_prof
+    ldr     x11, [x10, #(\slot * 8)]
+    add     x11, x11, x9
+    str     x11, [x10, #(\slot * 8)]
+.endm
+.global engine_prof_reset
+.global eng_prof
+engine_prof_reset:
+    ldr     x0, =eng_prof
+    stp     xzr, xzr, [x0]
+    stp     xzr, xzr, [x0, #16]
+    stp     xzr, xzr, [x0, #32]
+    ret
 // bitlin(x0 = ternary tensor entry, x1 = float out): out = W . act (from prep_act) * scale.
 bitlin:
     stp     x29, x30, [sp, #-16]!
+    PROF_T  x9
+    ldr     x10, =eng_prof
+    str     x9, [x10, #48]
     ldr     w4, [x0, #T_ROWS]
     ldr     w5, [x0, #T_COLS]
     lsr     x5, x5, #4
@@ -533,6 +561,9 @@ bitlin:
 1:  ldr     x2, [x19, #E_AIN]
     adr     x0, tmvf_job
 2:  bl      smp_run
+    ldr     x10, =eng_prof
+    ldr     x12, [x10, #48]
+    PROF_ADD x12, 1
     ldp     x29, x30, [sp], #16
     ret
 // zero_f32(x0 = ptr, x1 = n floats)
@@ -668,6 +699,7 @@ engine_forward:
     ldr     x1, [x19, #E_V]
     cmp     x21, x1
     b.hs    90f
+    PROF_T  x26                     // profile: whole forward
     // x = embedding row * row scale.
     ldr     x0, [x19, #E_X]
     ldr     x1, [x19, #E_H]
@@ -738,10 +770,12 @@ engine_forward:
     ldr     x1, [x19, #E_VQ]
     ldr     x2, [x19, #E_VS]
     bl      kv_store
+    PROF_T  x27
     adr     x0, attn_job
     mov     x1, x21
     mov     x2, x20
     bl      smp_run
+    PROF_ADD x27, 2
     ldr     x0, [x19, #E_FLAGS]
     tbz     x0, #1, 33f             // sub-LN before o
     ldr     x0, [x19, #E_ATT]
@@ -831,9 +865,15 @@ engine_forward:
     ldr     x2, [x19, #E_XB]
     ldr     x3, [x19, #E_H]
     bl      norm
+    PROF_T  x27
     adr     x0, head_job
     bl      smp_run
-
+    PROF_ADD x27, 3
+    PROF_ADD x26, 0
+    ldr     x10, =eng_prof
+    ldr     x11, [x10, #32]
+    add     x11, x11, #1
+    str     x11, [x10, #32]
     ldr     x0, =model_state
     add     x1, x20, #1
     str     x1, [x0, #S_POS]
@@ -1052,3 +1092,5 @@ m_nl:    .asciz "\r\n"
 .section .bss
 .balign 64
 engine_state: .skip E_SIZE
+.balign 8
+eng_prof:     .skip 56              // profile, see PROF_ADD
