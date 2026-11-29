@@ -98,6 +98,12 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     " Paris." ctx 8, 8.1 tok/s; TriLM 560M act8 " the most important city in the country." ctx 13,
     11.2 tok/s; TriLM 830M act8 " the largest city in the country, and it's also one of the most
     beautiful." ctx 22, 7.1 tok/s. Falcon 399-token reply at ctx 337-752: 3.8 tok/s, 53.1 C, flags 0.
+  - BitNet with an INT4 embedding/head (host check 2026-11-29, `tools/requant_emb4.py` requantises
+    the int8 table, `tools/head4_probe.py`): greedy 16 ids vs fp32 HF on the six prompts and
+    perplexity on a 115-token text: int8 5/6, ppl 14.157; int4 g64 3/6, ppl 14.714 (+3.9%); int4 g32
+    3/6, ppl 14.279 (+0.9%). The tied table feeds the input and the head, so the error counts twice.
+    Gain on the board would be about 5 ms of 122 per token (Falcon's int4 head reads 67M weights in
+    21 ms), about 4%. Not adopted; BitNet keeps the int8 table.
   - Final card check (2026-11-29, all four partitions, core 400, sampling temp 0.70 / top-k 40 by
     default): Falcon-E-1B 3.6 tok/s ("The capital of France is Paris."), BitNet 7.2 tok/s (" the city
     of Paris."), TriLM 560M (int8 activations) 10.1 tok/s, TriLM 830M (int8 activations) 6.3-6.4 tok/s.
