@@ -69,6 +69,15 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     stream now runs at 97% of the kernel's 1000 MHz rate: memory and compute are balanced again.
     Stable: France answer correct, a story, `/bench`, Esc stop worked. The earlier 2168-2274 MB/s
     read figures were most likely taken while the core clock was at 400 (initial_turbo).
+  - batched attention (`attn4`, 2026-11-29): Falcon's 16 heads share 2 kv heads, so each core's
+    4 heads read the same K/V rows. Board profile before: attention 55.5 ms per token at an average
+    position of about 630 (0.09 ms per position; about 180 ms at 2048), about 14x the time to read
+    the KV once. attn4 converts each K row once for the four heads (scores), and computes the
+    weighted sum with 16 output dims of all four heads in registers over all positions (V rows
+    converted once, no output load/store per position). Same operations per head in the same order:
+    logits byte-identical to the single-head path (tiny-gqa4, new 16:2 variant; mutation
+    `-DATTN_MUTATE` detected). Used when heads per kv head >= 4 and head_dim % 16 == 0 (Falcon);
+    other models keep the old path and memory layout. Board figure pending.
   - software prefetch (2026-11-29, `/bench` rows `DRAM pfN`): no prfm 1869 MB/s, prfm 256 / 512 /
     1024 bytes ahead 1818 / 1795 / 1803 MB/s on 4 cores. The A53's hardware prefetcher already keeps
     the stream at the memory read rate (1837 MB/s); explicit prfm only costs issue slots. The default
@@ -120,7 +129,7 @@ Four cores, `gpu_mem=16`, serial console at 115200.
 | `make test` | 211 PASS, `SELFTEST PASS` |
 | `make test-faults` | 11 PASS (10 forbidden accesses plus the `gpu_mem` check) |
 | `make test-model` | 51 PASS |
-| `make test-llm` | 59 PASS in about 5 s |
+| `make test-llm` | 62 PASS in about 5 s |
 | `make test-llm-real` | four real models, about 6 minutes |
 
 ## Model quality against the fp32 reference (QEMU, 6 greedy prompts)

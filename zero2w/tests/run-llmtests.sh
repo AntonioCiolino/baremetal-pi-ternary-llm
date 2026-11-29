@@ -211,7 +211,7 @@ fi
 build_all "build/llm|-DLLM_JOB" "build/llm-1c|-DLLM_JOB -DSINGLE_CORE" "build/llm-nowake|-DLLM_JOB -DSMP_NOWAKE" \
     "build/llm-smpmut|-DLLM_JOB -DSMP_MUTATE" "build/llm-tokmut|-DLLM_JOB -DTOK_MUTATE" \
     "build/llm-mut1|-DLLM_JOB -DENGINE_MUTATE=1" "build/llm-mut2|-DLLM_JOB -DENGINE_MUTATE=2" \
-    "build/llm-mut3|-DLLM_JOB -DENGINE_MUTATE=3" \
+    "build/llm-mut3|-DLLM_JOB -DENGINE_MUTATE=3" "build/llm-attnmut|-DLLM_JOB -DATTN_MUTATE" \
     "build/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "build/chat-t-nopen|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOPEN" \
     "build/chat-t-notmpl|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOTMPL" "build/chat-full|-DCHAT_TRACE" \
     "build/chat-t-capnostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_CAPNOSTOP" \
@@ -266,6 +266,17 @@ g_nowake() {
         echo "PASS smp start-up fallback (cores 1-3 missing -> core 0 alone, same output)"
     else
         fail "smp start-up fallback"
+    fi
+}
+# Batched attention (attn4, heads sharing a kv head): -DATTN_MUTATE gives head 1 head 2's weight
+# in part of the weighted sum; the tiny-gqa4 reference check must fail.
+g_attnmut() {
+    "$PY" tools/llm_test.py expect "$T/exp-attnmut.json" "$T/tiny-gqa4.bin" --tokens $TOK --n $NG
+    run_job build/llm-attnmut/kernel8.img "$T/seq.job" "$T/out-attnmut.txt" 20 "$T/tiny-gqa4.bin@0x00800000"
+    if "$PY" tools/llm_test.py check "$T/exp-attnmut.json" "$T/out-attnmut.txt" >/dev/null; then
+        fail "ATTN_MUTATE kernel passed the reference check (attn4 not tested)"
+    else
+        echo "PASS attention batch mutation detected"
     fi
 }
 # Partition mutation (-DSMP_MUTATE: smp_range drops the last row of every chunk): both the
@@ -515,7 +526,7 @@ g_nomodel() {
         fail "chat without a model"
     fi
 }
-GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-system chat-lineedit chat-loop chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
+GROUPS_ORDER="engine-base engine-gqa engine-gqa4 attnmut engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-system chat-lineedit chat-loop chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
 pids=""
 for g in $GROUPS_ORDER; do
     case $g in
@@ -535,6 +546,7 @@ for g in $GROUPS_ORDER; do
         chat-system) f=g_chat_system ;;
         chat-lineedit) f=g_chat_lineedit ;;
         chat-loop) f=g_chat_loop ;;
+        attnmut) f=g_attnmut ;;
         chat-instructsmall) f=g_chat_instructsmall ;;
         chat-notmpl) f=g_chat_notmpl ;;
         chat-cap) f=g_chat_cap ;;

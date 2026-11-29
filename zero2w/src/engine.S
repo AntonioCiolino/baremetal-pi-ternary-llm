@@ -91,7 +91,8 @@
 .equ E_TOKW,    408             // tokenizer work area (TOK_WORK bytes)
 .equ E_EMB4,    448             // 1 when the embedding is INT4 (else INT8)
 .equ E_HEAD4,   456             // 1 when the head is INT4
-.equ E_SIZE,    464
+.equ E_ATB,     464             // 1: attention runs 4 heads of one kv head together (attn4)
+.equ E_SIZE,    480
 .global engine_init
 .global engine_reset
 .global engine_forward
@@ -420,7 +421,21 @@ engine_init:
     lsl     x0, x0, #2
     add     x0, x0, #63
     and     x0, x0, #-64
-    lsl     x0, x0, #2              // attention scores: one ctx-float buffer per core
+    // attention scores: one ctx-float buffer per core; with E_ATB (heads per kv head >= 4 and
+    // head_dim % 16 == 0) eight per core: four heads' scores and their interleaved weights.
+    ldr     x1, [x20, #E_GRP]
+    ldr     x2, [x20, #E_HD]
+    mov     x3, #0
+    cmp     x1, #4
+    b.lo    11f
+    tst     x2, #15
+    b.ne    11f
+    mov     x3, #1
+11: str     x3, [x20, #E_ATB]
+    lsl     x0, x0, #2
+    lsl     x0, x0, x3
+    lsl     x0, x0, x3
+    lsl     x0, x0, x3
     ALLOC   E_SC
     ldr     x0, [x20, #E_V]
     lsl     x0, x0, #2
@@ -921,10 +936,36 @@ attn_job:
     add     x2, x2, #63
     and     x2, x2, #-64
     ldr     x3, [x19, #E_SC]
-    madd    x22, x24, x2, x3        // this core's score buffer
+    ldr     x4, [x19, #E_ATB]
+    lsl     x5, x2, x4
+    lsl     x5, x5, x4
+    lsl     x5, x5, x4              // per-core stride: 1 or 8 buffers
+    madd    x22, x24, x5, x3        // this core's score buffer
     cmp     x23, x1
     b.hs    34f
-30: ldr     x0, [x19, #E_GRP]
+30: ldr     x0, [x19, #E_ATB]       // four heads of one kv head left: attn4
+    cbz     x0, 35f
+    ldr     x0, [sp, #96]
+    sub     x1, x0, x23
+    cmp     x1, #4
+    b.lo    35f
+    ldr     x2, [x19, #E_GRP]
+    udiv    x3, x23, x2
+    add     x4, x23, #3
+    udiv    x4, x4, x2
+    cmp     x3, x4
+    b.ne    35f
+    mov     x0, x23
+    mov     x1, x21
+    mov     x2, x20
+    mov     x3, x22
+    bl      attn4
+    add     x23, x23, #4
+    ldr     x0, [sp, #96]
+    cmp     x23, x0
+    b.lo    30b
+    b       34f
+35: ldr     x0, [x19, #E_GRP]
     udiv    x24, x23, x0            // kv head
     ldr     x0, [x19, #E_CTX]
     mul     x1, x21, x0             // layer * ctx
@@ -1006,6 +1047,240 @@ attn_job:
     ldp     x25, x26, [sp, #64]
     ldp     x27, x28, [sp, #80]
     ldp     x29, x30, [sp], #112
+    ret
+// attn4(x0 = first head h, x1 = layer, x2 = pos, x3 = this core's score area): attention for
+// heads h..h+3, which share one kv head (E_ATB set: head_dim % 16 == 0). Same arithmetic per head
+// as the single-head path (dot_f32_i8, the two fdivs, softmax, p / v_scale, axpy_i8), so the
+// output is bit-identical; the K and V rows are converted once for the four heads, and the
+// weighted sum keeps 16 output dims of all four heads in registers over all positions.
+// Score area (stride S = ctx floats rounded to 64 B): head b's scores at b * S, the weights
+// c[t][b] = p_b[t] / v_scale[t] interleaved at 4 * S. Keeps x19-x28; clobbers v0-v7, v16-v31.
+attn4:
+    stp     x29, x30, [sp, #-96]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    stp     x27, x28, [sp, #80]
+    ldr     x19, =engine_state
+    mov     x23, x3                 // score area
+    add     x20, x2, #1             // n = pos + 1 positions
+    ldr     x4, [x19, #E_GRP]
+    udiv    x24, x0, x4             // kv head
+    ldr     x25, [x19, #E_HD]
+    ldr     x4, [x19, #E_Q]
+    lsl     x5, x25, #2             // head bytes (f32)
+    madd    x28, x0, x5, x4         // q of head h
+    ldr     x4, [x19, #E_ATT]
+    madd    x22, x0, x5, x4         // output of head h
+    ldr     x4, [x19, #E_CTX]
+    mul     x21, x1, x4             // layer * ctx
+    ldr     x6, [x19, #E_HCTX]
+    lsl     x6, x6, #2
+    add     x6, x6, #63
+    and     x6, x6, #-64            // S
+    stp     x6, x21, [sp, #-16]!    // [sp] = S, [sp, #8] = layer * ctx
+    // 1. scores: s_b[t] = dot(q_b, k_t) / k_scale[t] / sqrt(head_dim)
+    ldr     x2, [x19, #E_KVD]
+    ldr     x3, [x19, #E_KQ]
+    madd    x26, x21, x2, x3
+    madd    x26, x24, x25, x26      // K row 0 of this kv head
+    ldr     x2, [x19, #E_NKV]
+    lsl     x2, x2, #2
+    ldr     x3, [x19, #E_KS]
+    madd    x27, x21, x2, x3
+    add     x27, x27, x24, lsl #2   // k_scale[0] of this kv head
+    ldr     s0, [x19, #E_SQRTHD]
+    dup     v26.4s, v0.s[0]
+    mov     x7, #0                  // t
+1:  movi    v16.4s, #0
+    movi    v17.4s, #0
+    movi    v18.4s, #0
+    movi    v19.4s, #0
+    movi    v20.4s, #0
+    movi    v21.4s, #0
+    movi    v22.4s, #0
+    movi    v23.4s, #0
+    ldr     x2, [x19, #E_KVD]
+    madd    x8, x7, x2, x26         // k_t
+    mov     x12, x28                // q_0..q_3
+    add     x13, x12, x25, lsl #2
+    add     x14, x13, x25, lsl #2
+    add     x15, x14, x25, lsl #2
+    lsr     x9, x25, #3             // 8-element blocks
+2:  ldr     d1, [x8], #8
+    sxtl    v1.8h, v1.8b
+    sxtl    v2.4s, v1.4h
+    sxtl2   v3.4s, v1.8h
+    scvtf   v2.4s, v2.4s
+    scvtf   v3.4s, v3.4s
+    ldp     q4, q5, [x12], #32
+    fmla    v16.4s, v4.4s, v2.4s
+    fmla    v17.4s, v5.4s, v3.4s
+    ldp     q4, q5, [x13], #32
+    fmla    v18.4s, v4.4s, v2.4s
+    fmla    v19.4s, v5.4s, v3.4s
+    ldp     q4, q5, [x14], #32
+    fmla    v20.4s, v4.4s, v2.4s
+    fmla    v21.4s, v5.4s, v3.4s
+    ldp     q4, q5, [x15], #32
+    fmla    v22.4s, v4.4s, v2.4s
+    fmla    v23.4s, v5.4s, v3.4s
+    subs    x9, x9, #1
+    b.ne    2b
+    fadd    v16.4s, v16.4s, v17.4s
+    faddp   v16.4s, v16.4s, v16.4s
+    faddp   s16, v16.2s
+    fadd    v18.4s, v18.4s, v19.4s
+    faddp   v18.4s, v18.4s, v18.4s
+    faddp   s18, v18.2s
+    fadd    v20.4s, v20.4s, v21.4s
+    faddp   v20.4s, v20.4s, v20.4s
+    faddp   s20, v20.2s
+    fadd    v22.4s, v22.4s, v23.4s
+    faddp   v22.4s, v22.4s, v22.4s
+    faddp   s22, v22.2s
+    mov     v24.s[0], v16.s[0]
+    mov     v24.s[1], v18.s[0]
+    mov     v24.s[2], v20.s[0]
+    mov     v24.s[3], v22.s[0]
+    ldr     x2, [x19, #E_NKV]
+    mul     x2, x7, x2
+    add     x2, x27, x2, lsl #2
+    ld1r    {v25.4s}, [x2]          // k_scale[t]
+    fdiv    v24.4s, v24.4s, v25.4s
+    fdiv    v24.4s, v24.4s, v26.4s
+    ldr     x6, [sp]
+    add     x2, x23, x7, lsl #2
+    st1     {v24.s}[0], [x2]
+    add     x2, x2, x6
+    st1     {v24.s}[1], [x2]
+    add     x2, x2, x6
+    st1     {v24.s}[2], [x2]
+    add     x2, x2, x6
+    st1     {v24.s}[3], [x2]
+    add     x7, x7, #1
+    cmp     x7, x20
+    b.lo    1b
+    // 2. softmax of each head's scores
+    mov     x21, #0
+3:  ldr     x6, [sp]
+    madd    x0, x21, x6, x23
+    mov     x1, x20
+    bl      softmax
+    add     x21, x21, #1
+    cmp     x21, #4
+    b.lo    3b
+    // 3. weights c[t][b] = p_b[t] / v_scale[t], interleaved (16 bytes per t) at 4 * S
+    ldr     x21, [sp, #8]           // layer * ctx
+    ldr     x2, [x19, #E_NKV]
+    lsl     x2, x2, #2
+    ldr     x3, [x19, #E_VS]
+    madd    x27, x21, x2, x3
+    add     x27, x27, x24, lsl #2   // v_scale[0] of this kv head
+    ldr     x6, [sp]
+    add     x26, x23, x6, lsl #2    // c area
+    mov     x7, #0
+4:  add     x2, x23, x7, lsl #2
+    ld1     {v24.s}[0], [x2]
+    add     x2, x2, x6
+    ld1     {v24.s}[1], [x2]
+    add     x2, x2, x6
+    ld1     {v24.s}[2], [x2]
+    add     x2, x2, x6
+    ld1     {v24.s}[3], [x2]
+    ldr     x2, [x19, #E_NKV]
+    mul     x2, x7, x2
+    add     x2, x27, x2, lsl #2
+    ld1r    {v25.4s}, [x2]          // v_scale[t]
+    fdiv    v24.4s, v24.4s, v25.4s
+    str     q24, [x26, x7, lsl #4]
+    add     x7, x7, #1
+    cmp     x7, x20
+    b.lo    4b
+    // 4. out_b[d..d+15] = sum_t c[t][b] * v_t[d..d+15], positions in order (as axpy_i8)
+    ldr     x2, [x19, #E_KVD]
+    ldr     x3, [x19, #E_VQ]
+    madd    x27, x21, x2, x3
+    madd    x27, x24, x25, x27      // V row 0 of this kv head
+    mov     x10, #0                 // d (bytes of int8 = elements)
+5:  movi    v16.4s, #0
+    movi    v17.4s, #0
+    movi    v18.4s, #0
+    movi    v19.4s, #0
+    movi    v20.4s, #0
+    movi    v21.4s, #0
+    movi    v22.4s, #0
+    movi    v23.4s, #0
+    movi    v24.4s, #0
+    movi    v25.4s, #0
+    movi    v26.4s, #0
+    movi    v27.4s, #0
+    movi    v28.4s, #0
+    movi    v29.4s, #0
+    movi    v30.4s, #0
+    movi    v31.4s, #0
+    add     x8, x27, x10            // v_0[d]
+    mov     x9, x26                 // c[0]
+    mov     x7, x20
+6:  ldr     q1, [x8]
+    add     x8, x8, x2
+    ldr     q0, [x9], #16
+    sxtl    v2.8h, v1.8b
+    sxtl2   v3.8h, v1.16b
+    sxtl    v4.4s, v2.4h
+    sxtl2   v5.4s, v2.8h
+    sxtl    v6.4s, v3.4h
+    sxtl2   v7.4s, v3.8h
+    scvtf   v4.4s, v4.4s
+    scvtf   v5.4s, v5.4s
+    scvtf   v6.4s, v6.4s
+    scvtf   v7.4s, v7.4s
+    fmla    v16.4s, v4.4s, v0.s[0]
+    fmla    v17.4s, v5.4s, v0.s[0]
+    fmla    v18.4s, v6.4s, v0.s[0]
+    fmla    v19.4s, v7.4s, v0.s[0]
+#ifdef ATTN_MUTATE
+    fmla    v20.4s, v4.4s, v0.s[2]      // mutation: head 1 gets head 2's weight for dims 0-3
+#else
+    fmla    v20.4s, v4.4s, v0.s[1]
+#endif
+    fmla    v21.4s, v5.4s, v0.s[1]
+    fmla    v22.4s, v6.4s, v0.s[1]
+    fmla    v23.4s, v7.4s, v0.s[1]
+    fmla    v24.4s, v4.4s, v0.s[2]
+    fmla    v25.4s, v5.4s, v0.s[2]
+    fmla    v26.4s, v6.4s, v0.s[2]
+    fmla    v27.4s, v7.4s, v0.s[2]
+    fmla    v28.4s, v4.4s, v0.s[3]
+    fmla    v29.4s, v5.4s, v0.s[3]
+    fmla    v30.4s, v6.4s, v0.s[3]
+    fmla    v31.4s, v7.4s, v0.s[3]
+    subs    x7, x7, #1
+    b.ne    6b
+    lsl     x3, x25, #2             // head bytes (f32)
+    add     x4, x22, x10, lsl #2    // out_0 + d
+    stp     q16, q17, [x4]
+    stp     q18, q19, [x4, #32]
+    add     x4, x4, x3
+    stp     q20, q21, [x4]
+    stp     q22, q23, [x4, #32]
+    add     x4, x4, x3
+    stp     q24, q25, [x4]
+    stp     q26, q27, [x4, #32]
+    add     x4, x4, x3
+    stp     q28, q29, [x4]
+    stp     q30, q31, [x4, #32]
+    add     x10, x10, #16
+    cmp     x10, x25
+    b.lo    5b
+    add     sp, sp, #16
+    ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x25, x26, [sp, #64]
+    ldp     x27, x28, [sp, #80]
+    ldp     x29, x30, [sp], #96
     ret
 // silu_job(x0 = core, x1 = src, x2 = dst, x3 = up or 0, x4 = n): dst[i] = silu(src[i]), times
 // up[i] when x3 != 0, for this core's range smp_range(n, core). Same scalar silu and the same

@@ -4,7 +4,8 @@ into build/).
   gen_tiny_model.py OUT.bin [--variant base|gqa|untied|nosubln] [--seed N]
   gen_tiny_model.py --all DIR      writes tiny-<variant>.bin for every variant
 base: 2 layers, hidden 64, ffn 128, 4 heads (MHA), head_dim 16, vocab 300, ctx 128, tied,
-sub-LN, gated, int8 activations. gqa: n_kv_heads 2. untied: separate int8 head.
+sub-LN, gated, int8 activations. gqa: n_kv_heads 2. gqa4: hidden 128, 16 heads of head_dim 16 on
+2 kv heads (each core's 4 heads share one kv head, as in Falcon-E). untied: separate int8 head.
 nosubln: no sub-LN norms, float activations (act_bits 0, like TriLM).
 odd: other dimensions for the engine tests: 3 layers, hidden 80 (5 blocks of 16, not a
 multiple of 64), ffn 176 (11 blocks), 3 heads of head_dim 48 sharing 1 kv head (GQA 3:1),
@@ -23,7 +24,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modelfile as mf
 
-VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf", "smallctx", "bigctx", "int4", "int4odd", "falcon", "instruct", "instructsmall")
+VARIANTS = ("base", "gqa", "gqa4", "untied", "nosubln", "odd", "oddf", "smallctx", "bigctx", "int4", "int4odd", "falcon", "instruct", "instructsmall")
 
 
 SP_PIECES = ["\u2581", "\u2581t", "\u2581th", "\u2581the", "th", "the", "he", "\u2581a", "a", "t", "h",
@@ -77,6 +78,8 @@ def make(variant="base", seed=1):
         L, H, F, NH, NKV, HD, V, CTX = 3, 80, 176, 3, 1, 48, 300, 64
     elif variant == "int4":      # untied GQA, INT4 embedding and head, group 16 (4 groups)
         L, H, F, NH, NKV, HD, V, CTX = 2, 64, 128, 4, 2, 16, 300, 128
+    elif variant == "gqa4":      # Falcon-like attention: 16 heads on 2 kv heads (8:1), so each of
+        L, H, F, NH, NKV, HD, V, CTX = 2, 128, 128, 16, 2, 16, 300, 128   # 4 cores gets 4 heads of one kv head
     elif variant == "int4odd":   # tied INT4 embedding/head, hidden 96 group 32 (3 groups), HD 24
         L, H, F, NH, NKV, HD, V, CTX = 2, 96, 144, 4, 2, 24, 300, 128
     else:
