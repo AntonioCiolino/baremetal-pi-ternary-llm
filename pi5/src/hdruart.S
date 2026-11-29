@@ -232,21 +232,28 @@ hdr_stage_c:
     ldr     w20, =50000000          // QEMU PL011 ignores the divisor
     mov     w21, #0
 #endif
-    mov     x15, #3                 // CR = 0
     ldr     x19, =HDR_UART0_BASE
+    // Let anything the firmware left in the TX FIFO drain BEFORE disabling the UART: BUSY (FR bit 3)
+    // stays set while the FIFO holds data, and a disabled PL011 never sends it, so waiting after
+    // CR = 0 can never finish (Pi 5 board result: step 4). Linux pl011 waits the same way. A timeout
+    // here is not fatal: the FIFO is flushed below by clearing LCRH.FEN.
+    mov     x15, #4                 // FR read while waiting for idle
+    ldr     w23, =HDR_SPIN
+3:  add     x0, x19, #PL_FR
+    bl      hdr_rd32
+    cbnz    w1, 9f
+    tbz     w0, #3, 30f
+    subs    w23, w23, #1
+    b.ne    3b
+30: mov     x15, #3                 // CR = 0, LCRH = 0 (FIFOs off: flushed)
     add     x0, x19, #PL_CR
     mov     w1, #0
     bl      hdr_wr32
     cbnz    w0, 9f
-    mov     x15, #4                 // wait for idle before reprogramming
-    ldr     w23, =HDR_SPIN          // wait for the transmitter to go idle (BUSY = FR bit 3)
-3:  add     x0, x19, #PL_FR
-    bl      hdr_rd32
-    cbnz    w1, 9f
-    tbz     w0, #3, 4f
-    subs    w23, w23, #1
-    b.ne    3b
-    b       9f
+    add     x0, x19, #PL_LCRH
+    mov     w1, #0
+    bl      hdr_wr32
+    cbnz    w0, 9f
 4:  mov     x15, #5                 // ICR, IMSC, IBRD, FBRD, LCRH, CR writes
     add     x0, x19, #PL_ICR
     mov     w1, #0x7FF
@@ -434,6 +441,16 @@ hdr_init:
     bl      uart_puts
     mov     w0, w20
     bl      uart_put_hex32
+    adr     x0, hm_step             // which stage C step failed (hdr_fail_code) and PeriphID0
+    bl      uart_puts
+    ldr     x0, =hdr_fail_code
+    ldr     w0, [x0]
+    bl      uart_put_dec
+    adr     x0, hm_pid
+    bl      uart_puts
+    ldr     x0, =hdr_pid0
+    ldr     w0, [x0]
+    bl      uart_put_hex32
     adr     x0, hm_bad2
     bl      uart_puts
 hdr_done:
@@ -449,7 +466,9 @@ hm_ok4:     .asciz " 115200 8N1 ok\r\n"
 hm_odd:     .asciz "HDR: RP1 chip_id=0x"
 hm_odd2:    .asciz " looks wrong but the UART answers; header UART on\r\n"
 hm_bad:     .asciz "HDR: RP1 not usable (chip_id=0x"
-hm_bad2:    .asciz " or access aborted); header UART off\r\n"
+hm_bad2:    .asciz "); header UART off\r\n"
+hm_step:    .asciz " or access aborted; step="
+hm_pid:     .asciz " pid0=0x"
 hm_down:    .asciz "HDR: RP1 link down (pcie status=0x"
 hm_down2:   .asciz "); header UART off. config.txt needs pciex4_reset=0\r\n"
 // Stage C register sequence: {u64 address, u32 clear mask, u32 set mask}, new = (old & ~clear) | set,

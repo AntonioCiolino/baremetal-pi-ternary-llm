@@ -6,8 +6,8 @@
 //   5 RP1 chip id read returned                6 header UART programmed
 //   8 after hdr_init: header console still on, then 8 s of 'U' (0x55) on the header UART TX for
 //     measuring the real baud rate (every pulse is one bit); 9 after hdr_init: header console off,
-//     then the stage C step that failed (hdr_fail_code, see hdruart.S: 1 pin table, 2 clock, 3 CR=0,
-//     4 idle wait, 5 UART register writes, 6 PeriphID0 read, 7 PeriphID0 != 0x11, 8 test char write,
+//     then the stage C step that failed (hdr_fail_code, see hdruart.S: 1 pin table, 2 clock, 3 CR=0/LCRH=0,
+//     4 FR read during the idle wait, 5 UART register writes, 6 PeriphID0 read, 7 PeriphID0 != 0x11, 8 test char write,
 //     9 test char never drained)
 //   7 main returned (self-test done), then a fast continuous blink forever
 // A link-down or unusable RP1 skips to 7 (sequence 1 2 3 7 or 1 2 3 4 5 7); a hang shows the last

@@ -85,7 +85,7 @@ h2() { # name serials expected-A-regex B-regex(or "-" for none) label
     fi
     if [ $ok = 1 ]; then echo "PASS H2 $5"; else fail "H2 $5"; echo "$a" | head -6; fi
 }
-h2 h2bad 1 '^HDR: RP1 not usable \(chip_id=0x00000000 or access aborted\); header UART off' - "RP1 read aborts (caught translation fault), one serial: warning, kernel carries on"
+h2 h2bad 1 '^HDR: RP1 not usable \(chip_id=0x00000000 or access aborted; step=[0-9]+ pid0=0x[0-9a-f]{8}\); header UART off' - "RP1 read aborts (caught translation fault), one serial: warning, kernel carries on"
 h2 h2bad 2 '^HDR: RP1 not usable' - "RP1 read aborts, two serials: warning on the debug UART only, header console stays silent"
 h2 h2zero 2 '^HDR: RP1 chip_id=0x00000000 looks wrong but the UART answers; header UART on' same "chip id 0 but the UART answers: header console on, warning on both"
 h2 h2down 2 '^HDR: RP1 link down \(pcie status=0x00000011\); header UART off. config.txt needs pciex4_reset=0' - "PCIe link down: RP1 untouched, warning on the debug UART only"
