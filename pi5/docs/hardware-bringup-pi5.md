@@ -31,7 +31,7 @@ Sources read when this was written (fetched as data, none of it run):
 - micro SD card with one FAT32 partition (MBR). `scripts/prep-sd-pi5.sh` never formats or partitions.
 - A 3.3 V USB-to-UART adapter, the Raspberry Pi Debug Probe, or the ESP32 bridge in `hardware/` and
   `tools/esp32s3-bridge/`. Do not use 5 V levels.
-- A cable for the 3-pin JST debug header (the Debug Probe ships one; whether it fits is unverified).
+- A cable for the 3-pin debug header. The connector is JST-SH (1.0 mm pitch), not JST-PH (2.0 mm, does not fit). Easiest: the Raspberry Pi Debug Probe, which plugs in with its own cable and shows up on the Mac as USB serial, so no ESP32 bridge is needed. USB serial straight from the board is GitHub issue #1.
 - Current EEPROM firmware (update with Raspberry Pi Imager, Misc utility images, Bootloader), since
   `uart_2ndstage`, `kernel=` and the 2712 kernel lookup are firmware features.
 
