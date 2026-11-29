@@ -10,7 +10,8 @@ VERSION = 2
 HDR_SIZE = 256
 ENT = 64
 FLAG_TIED, FLAG_SUBLN, FLAG_GATED = 1, 2, 4
-FLAG_HEADF = 8                          # act_bits 8 model that keeps the float head (TriLM)
+FLAG_HEADF = 64                         # act_bits 8 model that keeps the float head (TriLM); bit 6:
+                                        # bits 3-5 are pi5's FLAG_QKVBIAS / FLAG_QKNORM / FLAG_QACT
 TT_TERN2, TT_INT8, TT_F32, TT_F16, TT_INT4 = 0, 1, 2, 3, 4
 (R_EMBD, R_OUTPUT, R_FNORM, R_ANORM, R_Q, R_K, R_V, R_O, R_FFNNORM, R_GATE, R_UP, R_DOWN,
  R_ASUBNORM, R_FSUBNORM) = range(14)

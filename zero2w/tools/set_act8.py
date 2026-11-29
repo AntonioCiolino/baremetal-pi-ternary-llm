@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Switch a packed float-activation model (act_bits 0, e.g. TriLM) to int8 activations with the
-float head: header act_bits (offset 68) = 8 and flags (offset 64) |= FLAG_HEADF (8). The weights
+float head: header act_bits (offset 68) = 8 and flags (offset 64) |= FLAG_HEADF (64, bit 6). The weights
 are unchanged, so no repacking is needed. Host check that this keeps TriLM's quality:
 tools/trilm_act8_probe.py (greedy 5/6 like act_bits 0 on both TriLM sizes) and perplexity 18.81 ->
 18.76 (560M), 15.78 -> 15.79 (830M) on a 115-token text.

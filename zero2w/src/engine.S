@@ -235,7 +235,7 @@ engine_init:
     cbnz    w0, 91f
     b       1f
 2:  ldr     w1, [x19, #S_FLAGS]
-    tbnz    w1, #3, 1f              // FLAG_HEADF: int8 activations, float head
+    tbnz    w1, #6, 1f              // FLAG_HEADF (64): int8 activations, float head
     mov     x1, #1
     str     x1, [x20, #E_IHEAD]
 1:  ldr     w0, [x19, #S_EPS]

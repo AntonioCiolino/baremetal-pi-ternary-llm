@@ -28,7 +28,7 @@ each port is checked under QEMU virt only; speed effects need a board.
 | What | Commits | Pi 5 notes |
 |---|---|---|
 | Batched attention `attn4` (4 heads of one kv head: K/V rows converted once, 16 output dims of 4 heads in registers over all positions; bit-identical; tiny `gqa4` variant, `-DATTN_MUTATE`) | 83c7731 | TinyLlama 32:4, Qwen2.5-Coder-7B 28:4 (7 per kv head: a 4-batch plus 3 singles, or a batch of up to 8). A76 is out of order with full-width NEON, so the gain may be smaller than the A53's 2.0x |
-| `FLAG_HEADF` (int8 activations with the float head), `tools/set_act8.py`, `tools/trilm_act8_probe.py` | de60a99 | only if TriLM runs on the Pi 5; header bit 3 must not clash with pi5 flags (pi5 has FLAG_QKVBIAS / FLAG_QKNORM / FLAG_QACT: check their bits) |
+| `FLAG_HEADF` (int8 activations with the float head), `tools/set_act8.py`, `tools/trilm_act8_probe.py` | de60a99 | only if TriLM runs on the Pi 5; FLAG_HEADF is bit 6 (64), free in pi5 (FLAG_QKVBIAS 8, FLAG_QKNORM 16, FLAG_QACT 32); moved from bit 3 on 2026-11-29 |
 | Float-activation ternary kernel with shl/shll (2w floats, fmla, scale 1/2; byte-identical) | 12ae0dd | only for act_bits 0 models; pi5 may prefer an sdot path |
 | Four-core SiLU (`silu_job`) | 1211f28 | check pi5 profile first |
 

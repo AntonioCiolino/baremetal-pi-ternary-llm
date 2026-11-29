@@ -75,7 +75,8 @@
 .equ FLAG_TIED,   1
 .equ FLAG_SUBLN,  2
 .equ FLAG_GATED,  4
-.equ FLAG_HEADF,  8                 // act_bits 8 model that keeps the float head (TriLM)
+.equ FLAG_HEADF,  64                // act_bits 8 model that keeps the float head (TriLM); bit 6, so
+                                    // it does not clash with pi5's FLAG_QKVBIAS/QKNORM/QACT (8/16/32)
 // Tensor table entry.
 .equ T_SIZE_ENT,  64
 .equ T_ID,        0

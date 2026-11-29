@@ -104,7 +104,7 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     vs fp32 HF on the six prompts, act_bits 0 / int8 + integer head / int8 + float head: 560M 5/6,
     3/6, 5/6; 830M 5/6, 4/6, 5/6. Perplexity on a 115-token text, act_bits 0 vs int8 + float head:
     560M 18.81 vs 18.76, 830M 15.78 vs 15.79. So TriLM runs int8 activations (the v4 kernel) with the
-    float head: header flag FLAG_HEADF (bit 3), `tools/set_act8.py` patches act_bits and the flag
+    float head: header flag FLAG_HEADF (bit 6 = 64; first bit 3, moved to avoid pi5 flags), `tools/set_act8.py` patches act_bits and the flag
     in an existing file (`TriLM_560M-act8.bin`, `TriLM_830M-act8.bin` on FastDisk). Tiny variant
     nosubln8 tests the combination (mutation: ignoring the flag fails). Board: TriLM 830M act8
     6.3 tok/s (`prompt 9 tok 1392 ms, reply 12 tok 1877 ms`), per token ternary 104 + head 42.5 +
