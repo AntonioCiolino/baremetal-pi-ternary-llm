@@ -80,6 +80,12 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     (was 14351, 1.33x; 4.9 tok/s), head 1282 ms for 62 heads = 21 ms (was 28 ms, the int4 head
     kernel), reply 3.6-3.7 tok/s with sampling on. The batch saves the weight decode and memory
     reads but every token still needs its own smlal, so the A53's compute bounds the gain.
+  - 1100 MHz + SDRAM 500 (`--overclock 1100 --core-freq 400 --sdram-freq 500`, no over_voltage,
+    firmware voltage 1250 mV, 2026-11-29): `/bench` ternary L1 4 cores 2541 MB/s (+11%), ternary DRAM
+    4 cores 2396 (+8%, SDRAM-bound before), matvec up 2003 (+7%), read 2263. Greedy France answer
+    unchanged ("The capital of France is Paris."), reply 3.9 tok/s, prompt about 193 ms per token.
+    Story (greedy, ctx 109-283): 3.8 tok/s, ended by the loop guard after 174 tokens; `/clock` after
+    it 51.5 C, flags 0. Kept as the card setting; the performance work on this board ends here.
   - Final card check (2026-11-29, all four partitions, core 400, sampling temp 0.70 / top-k 40 by
     default): Falcon-E-1B 3.6 tok/s ("The capital of France is Paris."), BitNet 7.2 tok/s (" the city
     of Paris."), TriLM 560M (int8 activations) 10.1 tok/s, TriLM 830M (int8 activations) 6.3-6.4 tok/s.
