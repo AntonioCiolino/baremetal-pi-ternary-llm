@@ -51,4 +51,30 @@ run_case 7 unmapped_gap    $GAP $(hex16 $RAM_END)
 run_case 8 write_model     9600004e $(hex16 $MODEL_BASE)
 run_case 9 core1_stack_overflow 96000047 $STK 1
 run_case 10 core3_null_read 96000007 $(hex16 $RAM_BASE) 3
+# The header UART's abort stubs (src/vectors.S, hdruart.S) must forward every other fault unchanged: the same
+# null read, built with the header test double and two serials, is reported identically on both consoles.
+dir=$BD/ft-hdr
+if make BUILD=$dir EXTRA_CFLAGS="-DFAULT_TEST=6 -DHDR_TEST" >/dev/null 2>&1; then
+    oa=$(mktemp); ob=$(mktemp)
+    qemu-system-aarch64 $QEMU_MACHINE -kernel $dir/kernel8.$KEXT -serial "file:$oa" -serial "file:$ob" \
+        -display none -monitor none >/dev/null 2>&1 &
+    pid=$!
+    i=0
+    while [ "$i" -lt 100 ]; do
+        grep -aq 'SELFTEST \(PASS\|FAIL\)' "$oa" && break
+        sleep 0.1
+        i=$((i + 1))
+    done
+    sleep 0.3
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    la=$(grep -a 'EXCEPTION' "$oa" | tr -d '\r'); lb=$(grep -a 'EXCEPTION' "$ob" | tr -d '\r')
+    rm -f "$oa" "$ob"
+    case "$la" in
+        "EXCEPTION esr=96000007 far=$(hex16 $RAM_BASE)"*" core=0")
+            if [ "$la" = "$lb" ]; then echo "PASS null_read_hdr: $la (same on the header console)"; else fail "null_read_hdr: consoles differ: '$la' / '$lb'"; fi ;;
+        *) fail "null_read_hdr: got '${la:-no exception}'" ;;
+    esac
+else
+    fail "null_read_hdr: build"
+fi
 exit $rc

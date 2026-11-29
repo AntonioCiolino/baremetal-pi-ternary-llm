@@ -649,6 +649,16 @@ g_prep() {
     else
         cat "$out" "$d/one.txt" "$d/split.txt" 2>/dev/null; fail "prep-sd-pi5 several models"
     fi
+    # Header UART: the default config.txt carries pciex4_reset=0 and the kernel has the header console;
+    # --no-hdr-uart drops the line (and its comment) and builds with -DHDR_OFF.
+    if grep -q "^  pciex4_reset=0" "$d/one.txt" && grep -q "^  # \[hdr\]" "$d/one.txt" \
+        && pr --no-model --no-hdr-uart >"$d/nohdr.txt" 2>&1 && ! grep -q "pciex4_reset" "$d/nohdr.txt" \
+        && ! grep -q "\[hdr\]" "$d/nohdr.txt" && grep -q "uart_2ndstage=1" "$d/nohdr.txt" \
+        && [ "$(llvm-nm "$d/b/hdruart.o" | grep -c hdr_init)" = 0 ]; then
+        echo "PASS prep-sd-pi5 header UART: pciex4_reset=0 by default, absent and -DHDR_OFF with --no-hdr-uart"
+    else
+        cat "$d/one.txt" "$d/nohdr.txt" 2>/dev/null; fail "prep-sd-pi5 header UART option"
+    fi
 }
 # Host-only check of the near-tie replay used for real models (chat_test.py --tie-margin).
 g_tie() {
