@@ -14,6 +14,9 @@
 //              the experiment this command exists for (docs/hardware-bringup.md).
 //   /bench     memory and ternary-kernel throughput (bench.S)
 // To add a command: add a name string, a handler (ends with ret) and one table entry.
+//   Pi 5 / QEMU virt (PLAT_PSCI): /reboot is PSCI SYSTEM_RESET (0x84000009); the partition number N
+//   is checked and printed but has no effect (no PM_RSTS there). Hardware behaviour is unverified.
+#include "platform.inc"
 .equ PM_BASE,     0x3F100000
 .equ PM_RSTC,     0x1C
 .equ PM_WDOG,     0x24
@@ -94,6 +97,12 @@ cli_reboot:
     bl      uart_put_dec
     adr     x0, m_reboot2
     bl      uart_puts
+#ifdef PLAT_PSCI
+    ldr     x0, =0x84000009         // PSCI SYSTEM_RESET
+    PSCI_CALL
+1:  wfi
+    b       1b
+#else
     // spread the 6 partition bits over PM_RSTS bits 0, 2, 4, 6, 8, 10 (Linux bcm2835_wdt)
     mov     w3, #0
     mov     w4, #0                  // bit index
@@ -121,6 +130,7 @@ cli_reboot:
     dsb     sy
 1:  wfi
     b       1b
+#endif
 7:  adr     x0, m_rebootuse
     bl      uart_puts
     ldp     x29, x30, [sp], #16

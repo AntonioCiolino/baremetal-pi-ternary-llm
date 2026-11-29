@@ -4,6 +4,7 @@
 // the syndrome and fault address. If the access does not fault, fault_test returns and
 // main runs the normal self-test, so the script sees no EXCEPTION line and fails.
 #ifdef FAULT_TEST
+#include "model.inc"
 .global fault_test
 .section .rodata
 .balign 8
@@ -23,7 +24,7 @@ fault_test:
     ldr     x0, =data_code
     blr     x0
 #elif FAULT_TEST == 4               // execute from the RAM block past the guard arena
-    ldr     x0, =0x1E000000         // heap, above MODEL_BASE + MODEL_MAX
+    ldr     x0, =(RAM_END - 0x1000000)  // heap, above MODEL_BASE + MODEL_MAX
     ldr     w1, =0xD65F03C0         // ret
     str     w1, [x0]
     blr     x0
@@ -31,13 +32,13 @@ fault_test:
 1:  str     xzr, [sp, #-16]!
     b       1b
 #elif FAULT_TEST == 6               // null pointer read
-    mov     x0, #0
+    ldr     x0, =RAM_BASE           // page 0 of RAM is unmapped
     ldr     x1, [x0]
 #elif FAULT_TEST == 7               // read from the unmapped gap below the peripherals
-    ldr     x0, =0x1F000000         // RAM_END
+    ldr     x0, =RAM_END
     ldr     x1, [x0]
 #elif FAULT_TEST == 8               // write to the model region: permission fault
-    ldr     x0, =0x00800000         // MODEL_BASE
+    ldr     x0, =MODEL_BASE
     str     xzr, [x0]
 #elif FAULT_TEST == 9 || FAULT_TEST == 10
     // Secondary-core cases (see fault_test_secondary). Core 0 releases the faulting core
@@ -73,7 +74,7 @@ fault_test_secondary:
 #else
     cmp     x0, #3
     b.ne    4f
-    mov     x0, #0
+    ldr     x0, =RAM_BASE
     ldr     x1, [x0]
 #endif
 4:  ret

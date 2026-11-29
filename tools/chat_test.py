@@ -385,7 +385,7 @@ def main():
     MAXGEN_I = opt("--maxgen-i", MAXGEN_I, int)
     margin = opt("--tie-margin", 0.0, float)   # > 0: replay the kernel's tokens, accept near ties (real models)
     timeout = opt("--timeout", 120, float)
-    addr = opt("--model-addr", "0x00800000", str)
+    addr = opt("--model-addr", os.environ.get("TERN_MODEL_BASE", "0x00800000"), str)
     flags = {}
     same = opt("--expect-same", "", str)      # "i,j": generation turns i and j must be identical
     varied = opt("--expect-varied", "", str)  # "i,j,...": not all identical (sampling varies)
@@ -412,9 +412,13 @@ def main():
     import struct, tempfile                     # CHATCFG1 block: caps read by CHAT_TRACE kernels (src/chat.S)
     cfg = tempfile.NamedTemporaryFile(prefix="chatcfg", suffix=".bin", delete=False)
     cfg.write(b"CHATCFG1" + struct.pack("<II", maxgen, MAXGEN_I)); cfg.close()
-    p = subprocess.Popen(["qemu-system-aarch64", "-M", "raspi3b", "-kernel", kernel, "-device",
+    # Machine arguments and the config block address come from tests/platform.sh (env), the
+    # defaults are the Zero 2 W values.
+    qemu_args = os.environ.get("TERN_QEMU_ARGS", "-M raspi3b").split()
+    cfg_addr = os.environ.get("TERN_CFG_ADDR", "0x1EFF0000")
+    p = subprocess.Popen(["qemu-system-aarch64", *qemu_args, "-kernel", kernel, "-device",
                           f"loader,file={model},addr={addr},force-raw=on", "-device",
-                          f"loader,file={cfg.name},addr=0x1EFF0000,force-raw=on", "-serial", "stdio",
+                          f"loader,file={cfg.name},addr={cfg_addr},force-raw=on", "-serial", "stdio",
                           "-display", "none", "-monitor", "none"],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     q = queue.Queue()

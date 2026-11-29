@@ -3,7 +3,8 @@
 //
 // Layout (4KB granule, 39-bit VA, translation starts at level 1). Nothing is both
 // writable and executable (SCTLR_EL1.WXN is also set).
-//   0x00000000 .. 0x00080000        unmapped (firmware stub area, catches null pointers)
+//   RAM_BASE .. RAM_BASE + 0x80000  unmapped (firmware stub area, catches null pointers; the
+//                                   Zero 2 W and the Pi 5 have RAM_BASE 0, QEMU virt 0x40000000)
 //   .text                           4KB pages, read-only, executable
 //   .rodata                         4KB pages, read-only, no execute
 //   .data                           4KB pages, read-write, no execute
@@ -19,13 +20,31 @@
 //   RAM_END    .. 0x3F000000        unmapped (faults)
 //   0x3F000000 .. 0x40000000        Device-nGnRnE (BCM2710 peripherals, UART)
 //   0x40000000 .. 0x80000000        Device-nGnRnE (ARM local peripherals)
+// Zero 2 W as listed above (one L2 table for the first GB). Pi 5 and QEMU virt (PLAT_PSCI, see
+// platform.inc): RAM_BASE .. RAM_END can span several GB, so L1 gets one entry per GB, each
+// pointing at its own L2 table (four reserved, contiguous, indexed from the GB that holds
+// RAM_BASE), 40-bit physical addresses (TCR_EL1.IPS), and the peripherals (UART) are one 1GB
+// Device-nGnRnE block at DEV_BASE (Pi 5 0x1040000000, virt 0). Everything else is unmapped.
 // All RAM is Normal, write-back cacheable, inner shareable. The page tables live in .bss
 // and are written with the MMU off.
 // RAM_END: top of ARM-visible RAM we map. The Zero 2 W has 512MB shared with the GPU,
 // and ARM gets 512MB - gpu_mem. GPU_MEM_MB must equal gpu_mem in boot/config.txt
 // (tests/run-faulttests.sh checks this). QEMU raspi3b has more RAM, only this much is mapped.
 #include "model.inc"
-// GPU_MEM_MB and RAM_END live in model.inc (the engine sizes its heap from RAM_END).
+// GPU_MEM_MB and RAM_END live in platform.inc (the engine sizes its heap from RAM_END).
+// L2_ORIGIN: address of the GB whose L2 table is l2_table (contiguous tables follow it).
+.equ L2_ORIGIN,   ((RAM_BASE >> 30) << 30)
+// l2idx \dst, \addr: byte offset of the L2 descriptor for \addr in l2_table.
+.macro l2idx dst, addr
+.if L2_ORIGIN != 0
+    ldr     \dst, =L2_ORIGIN
+    sub     \dst, \addr, \dst
+    lsr     \dst, \dst, #21
+.else
+    lsr     \dst, \addr, #21
+.endif
+    lsl     \dst, \dst, #3
+.endm
 .equ PERI_START,  0x3F000000
 .equ LOCAL_START, 0x40000000
 
@@ -33,7 +52,11 @@
 .equ MAIR_VAL,    0xFF00
 // TCR_EL1: T0SZ=25 (39-bit), IRGN0=ORGN0=WB WA, SH0=inner shareable, TG0=4KB,
 // EPD1=1 (TTBR1 walks disabled), IPS=0 (32-bit PA, enough for everything mapped).
+#ifdef PLAT_PSCI
+.equ TCR_VAL,     (25 | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 23) | (2 << 32))  // IPS=40-bit PA
+#else
 .equ TCR_VAL,     (25 | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 23))
+#endif
 // SCTLR_EL1: RES1 bits 0x30D00800 | M (bit 0) | C (bit 2) | I (bit 12) | WXN (bit 19).
 // A and SA stay 0.
 .equ SCTLR_VAL,   (0x30D00800 | (1 << 0) | (1 << 2) | (1 << 12) | (1 << 19))
@@ -60,12 +83,49 @@ mmu_init:
     ldr     x9, =l1_table
     ldr     x10, =l2_table
 
+#ifdef PLAT_PSCI
+    // L1: one entry per GB of RAM, each -> its own 4KB L2 table (reserved in .bss, contiguous);
+    // L1[DEV_BASE >> 30] = 1GB Device block.
+    ldr     x4, =RAM_END
+    ldr     x6, =L2_ORIGIN
+    mov     x7, x10                 // L2 table for the GB at x6
+    mov     x8, #0
+    mov     x5, #0x40000000         // 1GB
+20: cmp     x6, x4
+    b.hs    21f
+    lsr     x0, x6, #30
+    orr     x1, x7, #3
+    str     x1, [x9, x0, lsl #3]
+    add     x6, x6, x5
+    add     x7, x7, #4096
+    add     x8, x8, #1
+    cmp     x8, #4
+    b.lo    20b
+21: ldr     x1, =(D_DEVICE_BLK | DEV_BASE)
+    ldr     x0, =DEV_BASE
+    lsr     x0, x0, #30
+    str     x1, [x9, x0, lsl #3]
+    // L2: 2MB RW blocks for [RAM_BASE, RAM_END), everything else invalid.
+    ldr     x2, =D_RW_BLK
+    ldr     x3, =RAM_BASE
+    ldr     x6, =L2_ORIGIN          // address of this 2MB block
+    mov     x7, #0                  // byte offset into the L2 tables
+1:  cmp     x6, x3
+    b.lo    5f
+    cmp     x6, x4
+    b.hs    5f
+    orr     x0, x6, x2
+    str     x0, [x10, x7]
+5:  add     x6, x6, #0x200000
+    add     x7, x7, #8
+    cmp     x7, #4, lsl #12         // 4 tables x 512 entries x 8 bytes
+    b.ne    1b
+#else
     // L1[0] -> L2 table, L1[1] = 1GB Device block at 0x40000000.
     orr     x0, x10, #3
     str     x0, [x9]
     ldr     x1, =(D_DEVICE_BLK | LOCAL_START)
     str     x1, [x9, #8]
-
     // L2: 512 x 2MB blocks covering the first 1GB.
     ldr     x2, =D_RW_BLK
     ldr     x3, =D_DEVICE_BLK
@@ -85,7 +145,7 @@ mmu_init:
     add     x7, x7, #8
     cmp     x7, #4096
     b.ne    1b
-
+#endif
     // First 2MB block: 4KB pages with per-section permissions. Pages outside the three
     // ranges stay invalid.
     ldr     x3, =l3_low
@@ -141,8 +201,7 @@ mmu_init:
     ldr     x2, =D_RO_BLK
 13: cmp     x0, x1
     b.hs    14f
-    lsr     x4, x0, #21
-    lsl     x4, x4, #3
+    l2idx   x4, x0
     orr     x5, x0, x2
     str     x5, [x10, x4]
     add     x0, x0, #0x200000
@@ -150,8 +209,7 @@ mmu_init:
     // .bss, page tables and stack: 4KB pages, the page at __stack_guard stays invalid.
 14: ldr     x3, =l3_high
     ldr     x4, =__bss_start
-    lsr     x0, x4, #21
-    lsl     x0, x0, #3
+    l2idx   x0, x4
     orr     x1, x3, #3
     str     x1, [x10, x0]
     ldr     x0, =__bss_start
@@ -172,8 +230,7 @@ mmu_init:
     // Guard arena: replace its 2MB L2 entry with a table of 4KB pages, last one invalid.
     ldr     x11, =l3_guard
     ldr     x4, =__guard_start
-    lsr     x0, x4, #21
-    lsl     x0, x0, #3
+    l2idx   x0, x4
     orr     x1, x11, #3
     str     x1, [x10, x0]
     ldr     x2, =D_PAGE_RW
@@ -274,6 +331,9 @@ heap_start: .skip 8
 l1_table: .skip 4096
 .balign 4096
 l2_table: .skip 4096
+#ifdef PLAT_PSCI
+.skip 3 * 4096                      // L2 tables for the next three GB, contiguous
+#endif
 .balign 4096
 l3_guard: .skip 4096
 .balign 4096

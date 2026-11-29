@@ -1,5 +1,5 @@
 #!/bin/sh
-# Interactive chat with a packed model on the emulated Pi (QEMU raspi3b). Type a line, press
+# Interactive chat with a packed model on the emulated Pi (QEMU raspi3b, or QEMU virt with PLATFORM=virt). Type a line, press
 # Enter, read the reply. The kernel runs its self-test first, then prints "ctx=0/2048" and "> ".
 #   scripts/run-chat.sh [MODEL.bin]       default: bitnet_b1_58-large on FastDisk
 # Continuation models (bitnet, TriLM; the default): replies stop after the first sentence or at a
@@ -11,7 +11,9 @@ cd "$(dirname "$0")/.." || exit 1
 export PATH="/opt/homebrew/bin:$(brew --prefix llvm 2>/dev/null)/bin:$PATH"
 MODEL=${1:-/Volumes/FastDisk/ai/bitnet-baremetal/bitnet_b1_58-large.bin}
 [ -f "$MODEL" ] || { echo "model not found: $MODEL" >&2; exit 1; }
-rm -rf build/run-chat && make BUILD=build/run-chat >/dev/null || exit 1
-exec qemu-system-aarch64 -M raspi3b -kernel build/run-chat/kernel8.img \
-    -device "loader,file=$MODEL,addr=0x00800000,force-raw=on" \
+. tests/platform.sh || exit 1          # PLATFORM=virt runs the Pi 5 code on QEMU virt
+rm -rf $BD/run-chat && make BUILD=$BD/run-chat >/dev/null || exit 1
+# shellcheck disable=SC2086
+exec qemu-system-aarch64 $QEMU_MACHINE -kernel $BD/run-chat/kernel8.$KEXT \
+    -device "loader,file=$MODEL,addr=$MODEL_BASE,force-raw=on" \
     -serial mon:stdio -display none -monitor none

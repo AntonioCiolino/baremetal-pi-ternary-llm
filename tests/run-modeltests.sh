@@ -18,7 +18,8 @@ export PATH="/opt/homebrew/bin:$(brew --prefix llvm 2>/dev/null)/bin:$PATH"
 # gen_tiny_model.py needs numpy; use the FastDisk venv if it exists.
 PY=${TERN_PYTHON:-/Volumes/FastDisk/ai/bitnet-baremetal/venv/bin/python}
 [ -x "$PY" ] || PY=python3
-T=build/modeltest
+. tests/platform.sh || exit 1
+T=$BD/modeltest
 mkdir -p "$T"
 "$PY" tools/gen_tiny_model.py --all "$T" || fail "gen_tiny_model.py"
 python3 - "$T" <<'PY'
@@ -76,7 +77,7 @@ PY
 run_qemu() { # kernel [extra qemu args...] -> prints the MODEL line
     k=$1; shift
     out=$(mktemp)
-    qemu-system-aarch64 -M raspi3b -kernel "$k" "$@" -serial "file:$out" \
+    qemu-system-aarch64 $QEMU_MACHINE -kernel "$k" "$@" -serial "file:$out" \
         -display none -monitor none >/dev/null 2>&1 &
     pid=$!
     i=0
@@ -99,8 +100,8 @@ expect_invalid() { # name got
     case "$2" in *"MODEL ok"*) fail "$1: accepted an invalid file: $2" ;; *) expect "$1" "MODEL invalid" "$2" ;; esac
 }
 make BUILD=$T/file >/dev/null 2>&1 || fail "file-mode build"
-K=$T/file/kernel8.img
-loader() { echo "-device loader,file=$T/$1,addr=0x00800000,force-raw=on"; }
+K=$T/file/kernel8.$KEXT
+loader() { echo "-device loader,file=$T/$1,addr=$MODEL_BASE,force-raw=on"; }
 size_of() { printf 'MODEL ok size=%016x' "$(wc -c < "$T/$1" | tr -d ' ')"; }
 expect file_none "MODEL none" "$(run_qemu $K)"
 CFG='MODEL cfg L=2 H=64 F=128 NH=4 NKV=4 HD=16 V=300 CTX=128 THETA=0x461c4000 EPS=0x3727c5ac'
@@ -129,7 +130,7 @@ for f in int4ok chatok chatstopneg; do
 done
 FALCON=${FALCON:-/Volumes/FastDisk/ai/bitnet-baremetal/Falcon-E-1B-Instruct.bin}
 if [ -f "$FALCON" ]; then
-    out=$(TMAX=600 run_qemu $K -device loader,file="$FALCON",addr=0x00800000,force-raw=on)
+    out=$(TMAX=600 run_qemu $K -device loader,file="$FALCON",addr=$MODEL_BASE,force-raw=on)
     expect falcon_ok "MODEL ok size=$(printf '%016x' "$(wc -c < "$FALCON" | tr -d ' ')")" "$out"
     expect falcon_cfg "MODEL cfg L=24 H=2048 F=9216 NH=16 NKV=2 HD=128 V=32768 CTX=2048 THETA=0x49742400 EPS=0x3727c5ac FL=4 AB=8 ACT=0 TOK=2 NT=219 BOS=-1 EOS=11" "$out"
     expect falcon_unload "MODEL unload ok" "$out"
@@ -141,9 +142,9 @@ for f in tiny-base badmagic badtensoroff; do
     make BUILD=$T/linked-$f EXTRA_CFLAGS="-DMODEL_LINKED -DMODEL_FILE=\\\"$T/$f.bin\\\"" >/dev/null 2>&1 \
         || fail "linked-$f build"
 done
-out=$(run_qemu $T/linked-tiny-base/kernel8.img)
+out=$(run_qemu $T/linked-tiny-base/kernel8.$KEXT)
 expect linked_good "$(size_of tiny-base.bin)" "$out"
 expect linked_cfg "$CFG FL=7 AB=8 ACT=0 TOK=0 NT=24 BOS=1 EOS=2" "$out"
-expect_invalid linked_badmagic "$(run_qemu $T/linked-badmagic/kernel8.img)"
-expect_invalid linked_badtensoroff "$(run_qemu $T/linked-badtensoroff/kernel8.img)"
+expect_invalid linked_badmagic "$(run_qemu $T/linked-badmagic/kernel8.$KEXT)"
+expect_invalid linked_badtensoroff "$(run_qemu $T/linked-badtensoroff/kernel8.$KEXT)"
 exit $rc

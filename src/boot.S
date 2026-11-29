@@ -4,19 +4,24 @@
 // inits the PL011 (UART0) and calls main.
 // Peripheral base on BCM2710 is 0x3F000000.
 
+// Pi 5 / QEMU virt (platform.inc, PLAT_PSCI): other cores are woken with PSCI CPU_ON, the UART
+// is the firmware-configured PL011 (no GPIO, no divisor, no interrupt controller), uart_getc polls.
+#include "platform.inc"
+#ifndef PLAT_PSCI
 .equ PERI_BASE, 0x3F000000
 .equ GPFSEL1,   PERI_BASE + 0x200004
 .equ GPFSEL3,   PERI_BASE + 0x20000C
 .equ GPPUD,     PERI_BASE + 0x200094
 .equ GPPUDCLK0, PERI_BASE + 0x200098
-.equ UART0_DR,   PERI_BASE + 0x201000
-.equ UART0_FR,   PERI_BASE + 0x201018
-.equ UART0_IBRD, PERI_BASE + 0x201024
-.equ UART0_FBRD, PERI_BASE + 0x201028
-.equ UART0_LCRH, PERI_BASE + 0x20102C
-.equ UART0_CR,   PERI_BASE + 0x201030
-.equ UART0_IMSC, PERI_BASE + 0x201038
-.equ UART0_ICR,  PERI_BASE + 0x201044
+#endif
+.equ UART0_DR,   UART_BASE + 0x000
+.equ UART0_FR,   UART_BASE + 0x018
+.equ UART0_IBRD, UART_BASE + 0x024
+.equ UART0_FBRD, UART_BASE + 0x028
+.equ UART0_LCRH, UART_BASE + 0x02C
+.equ UART0_CR,   UART_BASE + 0x030
+.equ UART0_IMSC, UART_BASE + 0x038
+.equ UART0_ICR,  UART_BASE + 0x044
 
 .section .text.boot
 .global _start
@@ -62,15 +67,17 @@
 .endm
 // CPUECTLR_EL1.SMPEN (bit 6): the core takes part in cache coherency. Must be set before
 // the D-cache is enabled. The firmware stub (armstub8.S) already sets it, this repeats it.
+// Cortex-A76 has no such register (access would be UNDEFINED): coherency is the DSU's job.
 .macro smpen
+#ifndef PLAT_PSCI
     mrs     x0, S3_1_C15_C2_1
     orr     x0, x0, #(1 << 6)
     msr     S3_1_C15_C2_1, x0
     isb
+#endif
 .endm
 _start:
-    mrs     x0, mpidr_el1
-    and     x0, x0, #3
+    CORE_ID x0
     cbnz    x0, park
     drop_el1
     el1_setup
@@ -83,7 +90,21 @@ _start:
     str     xzr, [x0], #8
     b       1b
 2:
-#if !defined(SINGLE_CORE) && !defined(SMP_NOWAKE)
+#if !defined(SINGLE_CORE) && !defined(SMP_NOWAKE) && defined(PLAT_PSCI)
+    // Wake cores 1-3 with PSCI CPU_ON (0xC4000003): x1 = target MPIDR, x2 = entry address
+    // (physical, the MMU is off), x3 = context. Return codes are ignored: a core that does not
+    // start is caught by smp_settle. x19-x20 survive the call (SMC calling convention).
+    ldr     x19, =secondary_entry
+    mov     x20, #1
+7:  ldr     x0, =0xC4000003
+    lsl     x1, x20, #PSCI_AFF_SHIFT
+    mov     x2, x19
+    mov     x3, #0
+    PSCI_CALL
+    add     x20, x20, #1
+    cmp     x20, #4
+    b.lo    7b
+#elif !defined(SINGLE_CORE) && !defined(SMP_NOWAKE)
     // Wake cores 1-3: the firmware stub (and QEMU's raspi3b boot stub) spins on one
     // 8-byte slot per core at 0xe0, 0xe8, 0xf0 and branches to the address stored there.
     // The MMU is still off, so the stores reach RAM directly.
@@ -121,8 +142,7 @@ secondary_entry:
     ldr     x0, =vector_table
     msr     vbar_el1, x0
     isb
-    mrs     x19, mpidr_el1
-    and     x19, x19, #3
+    CORE_ID x19
     ldr     x0, =__stack_top
     ldr     x1, =__stack_stride
     madd    x0, x19, x1, x0
@@ -144,6 +164,24 @@ park:
     wfe
     b       park
 
+#ifdef PLAT_PSCI
+// Init PL011: FIFOs on, 8 data bits, UART/TX/RX enabled. No baud divisor and no pin setup: the
+// firmware (Pi 5: config.txt uart_2ndstage=1) or QEMU has configured the port, and the clock is
+// not known here. No interrupts: uart_getc polls.
+uart_init:
+    ldr     x1, =UART0_CR
+    str     wzr, [x1]
+    ldr     x1, =UART0_ICR
+    mov     w2, #0x7FF
+    str     w2, [x1]
+    ldr     x1, =UART0_LCRH
+    mov     w2, #0x70           // 8 bits, FIFO enabled
+    str     w2, [x1]
+    ldr     x1, =UART0_CR
+    ldr     w2, =0x301          // UARTEN, TXE, RXE
+    str     w2, [x1]
+    ret
+#else
 // Init PL011 at 115200 8N1, assuming a 48 MHz UART clock.
 uart_init:
     ldr     x1, =UART0_CR
@@ -210,7 +248,7 @@ uart_init:
     mov     w2, #(1 << 25)
     str     w2, [x1]
     ret
-
+#endif
 // x0 = NUL-terminated string
 uart_puts:
     ldr     x1, =UART0_FR
@@ -239,7 +277,11 @@ uart_getc:
     ldr     x2, =UART0_DR
 8:  ldr     w0, [x1]
     tbz     w0, #4, 9f
+#ifdef PLAT_PSCI
+    yield                       // RXFE: poll (no interrupt controller set up)
+#else
     wfi                         // RXFE: sleep until the RX interrupt line rises
+#endif
     b       8b
 9:  ldr     w0, [x2]
     and     w0, w0, #0xFF
