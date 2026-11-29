@@ -92,6 +92,10 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     Rewritten: two tbl lookups turn each 2-bit code into the float weight (+1.0, -1.0, 0) and fmla
     adds act * weight, same lanes and order as the mask version; about 18 instead of 31 NEON
     operations per 16 weights. Logits byte-identical on the float tiny variants (nosubln, oddf).
+    Board: 2.1 tok/s, ternary 421 ms per token, `matvec up` 403 MB/s (tbl is slow on the A53).
+  - TriLM kernel, second version: shl/and puts each code in bits 7:6 of a byte, shll by 8 and by 16
+    turn it into the float 2 * w (0x40000000 = +2.0, 0xC0000000 = -2.0, 0), fmla adds act * 2w and
+    the row scale takes the 1/2 (exact). About 12 operations per 16 weights; byte-identical again.
     Board figure pending.
   - software prefetch (2026-11-29, `/bench` rows `DRAM pfN`): no prfm 1869 MB/s, prfm 256 / 512 /
     1024 bytes ahead 1818 / 1795 / 1803 MB/s on 4 cores. The A53's hardware prefetcher already keeps
