@@ -1,0 +1,282 @@
+// Identity-mapped MMU and cache setup for core 0 at EL1. Called once from boot.S after
+// .bss is cleared and before any other code touches peripherals.
+//
+// Layout (4KB granule, 39-bit VA, translation starts at level 1). Nothing is both
+// writable and executable (SCTLR_EL1.WXN is also set).
+//   0x00000000 .. 0x00080000        unmapped (firmware stub area, catches null pointers)
+//   .text                           4KB pages, read-only, executable
+//   .rodata                         4KB pages, read-only, no execute
+//   .data                           4KB pages, read-write, no execute
+//   rest of the first 2MB           unmapped
+//   model (file at MODEL_BASE, or    2MB blocks, read-only, no execute. File mode: up to
+//     linked .model, 2MB aligned)    the header total size rounded up to 2MB (the whole
+//                                   MODEL_MAX window if no valid header)
+//   other RAM up to RAM_END         2MB blocks, read-write, no execute (heap, KV cache;
+//                                   heap_start = first 2MB block after the model)
+//   .bss + page tables + stack      4KB pages, read-write, no execute; the page below the
+//                                   stack (__stack_guard) is invalid, so overflow faults
+//   guard arena (from link.ld)      4KB pages, read-write, last page invalid
+//   RAM_END    .. 0x3F000000        unmapped (faults)
+//   0x3F000000 .. 0x40000000        Device-nGnRnE (BCM2710 peripherals, UART)
+//   0x40000000 .. 0x80000000        Device-nGnRnE (ARM local peripherals)
+// All RAM is Normal, write-back cacheable, inner shareable. The page tables live in .bss
+// and are written with the MMU off.
+// RAM_END: top of ARM-visible RAM we map. The Zero 2 W has 512MB shared with the GPU,
+// and ARM gets 512MB - gpu_mem. GPU_MEM_MB must equal gpu_mem in boot/config.txt
+// (tests/run-faulttests.sh checks this). QEMU raspi3b has more RAM, only this much is mapped.
+#include "model.inc"
+// GPU_MEM_MB and RAM_END live in model.inc (the engine sizes its heap from RAM_END).
+.equ PERI_START,  0x3F000000
+.equ LOCAL_START, 0x40000000
+
+// MAIR_EL1: index 0 = Device-nGnRnE (0x00), index 1 = Normal WB RW-allocate (0xFF).
+.equ MAIR_VAL,    0xFF00
+// TCR_EL1: T0SZ=25 (39-bit), IRGN0=ORGN0=WB WA, SH0=inner shareable, TG0=4KB,
+// EPD1=1 (TTBR1 walks disabled), IPS=0 (32-bit PA, enough for everything mapped).
+.equ TCR_VAL,     (25 | (1 << 8) | (1 << 10) | (3 << 12) | (1 << 23))
+// SCTLR_EL1: RES1 bits 0x30D00800 | M (bit 0) | C (bit 2) | I (bit 12) | WXN (bit 19).
+// A and SA stay 0.
+.equ SCTLR_VAL,   (0x30D00800 | (1 << 0) | (1 << 2) | (1 << 12) | (1 << 19))
+
+// Descriptor bits. AF=1 (bit 10), SH (bits 9:8), AttrIndx (bits 4:2), bit 0 = valid.
+// Access permissions: AP[2] (bit 7) = read-only. PXN (bit 53) and UXN (bit 54) = no execute.
+// Nothing runs at EL0, so UXN is always set.
+.equ D_NORMAL_BASE, ((1 << 10) | (3 << 8) | (1 << 2))         // AF, inner shareable, Normal
+.equ D_RW_BLK,     (D_NORMAL_BASE | 1 | (3 << 53))            // 2MB block, RW, no execute
+.equ D_RO_BLK,     (D_RW_BLK | (1 << 7))                      // 2MB block, RO, no execute
+.equ D_PAGE_RW,    (D_NORMAL_BASE | 3 | (3 << 53))            // 4KB page, RW, no execute
+.equ D_PAGE_RO,    (D_PAGE_RW | (1 << 7))                     // 4KB page, RO, no execute
+.equ D_PAGE_RX,    (D_NORMAL_BASE | 3 | (1 << 7) | (1 << 54)) // 4KB page, RO, executable
+// Device blocks: outer shareable, never executable (PXN bit 53, UXN bit 54).
+.equ D_DEVICE_BLK, ((1 << 10) | (2 << 8) | (0 << 2) | 1 | (3 << 53))
+
+.global mmu_init
+.global mmu_enable
+.global heap_start
+
+.section .text
+mmu_init:
+    mov     x14, x30
+    ldr     x9, =l1_table
+    ldr     x10, =l2_table
+
+    // L1[0] -> L2 table, L1[1] = 1GB Device block at 0x40000000.
+    orr     x0, x10, #3
+    str     x0, [x9]
+    ldr     x1, =(D_DEVICE_BLK | LOCAL_START)
+    str     x1, [x9, #8]
+
+    // L2: 512 x 2MB blocks covering the first 1GB.
+    ldr     x2, =D_RW_BLK
+    ldr     x3, =D_DEVICE_BLK
+    ldr     x4, =RAM_END
+    ldr     x5, =PERI_START
+    mov     x6, #0                  // address of this 2MB block
+    mov     x7, #0                  // byte offset into L2
+1:  cmp     x6, x4
+    b.hs    2f
+    orr     x0, x6, x2
+    b       4f
+2:  cmp     x6, x5
+    b.lo    5f                      // gap between RAM_END and peripherals: leave invalid
+    orr     x0, x6, x3
+4:  str     x0, [x10, x7]
+5:  add     x6, x6, #0x200000
+    add     x7, x7, #8
+    cmp     x7, #4096
+    b.ne    1b
+
+    // First 2MB block: 4KB pages with per-section permissions. Pages outside the three
+    // ranges stay invalid.
+    ldr     x3, =l3_low
+    orr     x0, x3, #3
+    str     x0, [x10]
+    ldr     x0, =__text_start
+    ldr     x1, =__text_end
+    ldr     x2, =D_PAGE_RX
+    bl      map_pages
+    ldr     x0, =__text_end
+    ldr     x1, =__rodata_end
+    ldr     x2, =D_PAGE_RO
+    bl      map_pages
+    ldr     x0, =__rodata_end
+    ldr     x1, =__data_end
+    ldr     x2, =D_PAGE_RW
+    bl      map_pages
+    // Model weights: read-only 2MB blocks. Linked build: from __model_start up to
+    // __model_end rounded up. Default build: the MODEL_MAX bytes at MODEL_BASE where the
+    // firmware loads the model file (see model.inc).
+#ifdef MODEL_LINKED
+    ldr     x0, =__model_start
+    ldr     x1, =__model_end
+#else
+    // Read-only only up to the real end of the file: the header (read here with the MMU
+    // and caches off) gives the total size. If there is no plausible header (bad magic,
+    // size below 256 or above MODEL_MAX) the whole MODEL_MAX window stays read-only.
+    ldr     x0, =MODEL_BASE
+    ldr     x1, =(MODEL_BASE + MODEL_MAX)
+    ldr     x4, [x0]
+    ldr     x5, =MODEL_MAGIC
+    cmp     x4, x5
+    b.ne    15f
+    ldr     x4, [x0, #H_TOTAL]
+    cmp     x4, #MODEL_HDR_SIZE
+    b.lo    15f
+    ldr     x5, =MODEL_MAX
+    cmp     x4, x5
+    b.hi    15f
+    add     x1, x0, x4
+15:
+#endif
+    ldr     x4, =0x1FFFFF
+    add     x1, x1, x4
+    bic     x1, x1, x4
+    ldr     x4, =heap_start
+#ifdef MODEL_LINKED
+    ldr     x5, =__guard_end        // everything above the guard arena is free RAM
+    str     x5, [x4]
+#else
+    str     x1, [x4]                // heap starts at the first 2MB block after the model
+#endif
+    ldr     x2, =D_RO_BLK
+13: cmp     x0, x1
+    b.hs    14f
+    lsr     x4, x0, #21
+    lsl     x4, x4, #3
+    orr     x5, x0, x2
+    str     x5, [x10, x4]
+    add     x0, x0, #0x200000
+    b       13b
+    // .bss, page tables and stack: 4KB pages, the page at __stack_guard stays invalid.
+14: ldr     x3, =l3_high
+    ldr     x4, =__bss_start
+    lsr     x0, x4, #21
+    lsl     x0, x0, #3
+    orr     x1, x3, #3
+    str     x1, [x10, x0]
+    ldr     x0, =__bss_start
+    ldr     x1, =__bss_end
+    ldr     x2, =D_PAGE_RW
+    bl      map_pages
+    // Four stacks (one per core), each [guard page (invalid)][64KB], stride __stack_stride.
+    mov     x13, #4
+    ldr     x16, =__stack_base
+    ldr     x17, =__stack_stride
+16: mov     x0, x16
+    add     x1, x16, #0x10000
+    ldr     x2, =D_PAGE_RW
+    bl      map_pages
+    add     x16, x16, x17
+    subs    x13, x13, #1
+    b.ne    16b
+    // Guard arena: replace its 2MB L2 entry with a table of 4KB pages, last one invalid.
+    ldr     x11, =l3_guard
+    ldr     x4, =__guard_start
+    lsr     x0, x4, #21
+    lsl     x0, x0, #3
+    orr     x1, x11, #3
+    str     x1, [x10, x0]
+    ldr     x2, =D_PAGE_RW
+    mov     x7, #0                  // page index
+6:  lsl     x0, x7, #12
+    add     x0, x0, x4
+    orr     x0, x0, x2
+    str     x0, [x11, x7, lsl #3]
+    add     x7, x7, #1
+    cmp     x7, #511                // pages 0..510 valid, page 511 stays invalid
+    b.ne    6b
+
+    mov     x0, #1
+    bl      mmu_enable
+    ret     x14
+// Translation registers, caches and MMU on, with the tables mmu_init built. x0 != 0: first
+// clean and invalidate the D cache by set/way (core 0, which may inherit firmware state).
+// x0 == 0: secondary cores, whose caches start invalid, only invalidate I cache and TLBs.
+mmu_enable:
+    mov     x15, x30
+    mov     x13, x0
+    ldr     x9, =l1_table
+    ldr     x0, =MAIR_VAL
+    msr     mair_el1, x0
+    ldr     x0, =TCR_VAL
+    msr     tcr_el1, x0
+    msr     ttbr0_el1, x9
+    dsb     sy
+    isb
+
+    // Drop anything firmware left in the caches or TLBs: clean+invalidate D cache by
+    // set/way (this also pushes out the table stores above), invalidate I cache and TLBs.
+    cbz     x13, 12f
+    mrs     x0, clidr_el1
+    and     x3, x0, #0x7000000
+    lsr     x3, x3, #23             // 2 x Level of Coherence
+    cbz     x3, 12f
+    mov     x10, #0                 // 2 x current cache level
+7:  add     x2, x10, x10, lsr #1
+    lsr     x1, x0, x2
+    and     x1, x1, #7
+    cmp     x1, #2
+    b.lt    11f                     // no data cache at this level
+    msr     csselr_el1, x10
+    isb
+    mrs     x1, ccsidr_el1
+    and     x2, x1, #7
+    add     x2, x2, #4              // log2(line bytes)
+    mov     x4, #0x3FF
+    and     x4, x4, x1, lsr #3      // max way
+    clz     w5, w4                  // way field shift
+    mov     x7, #0x7FFF
+    and     x7, x7, x1, lsr #13     // max set
+8:  mov     x9, x4
+9:  lsl     x6, x9, x5
+    lsl     x12, x7, x2
+    orr     x6, x6, x12
+    orr     x6, x6, x10
+    dc      cisw, x6
+    subs    x9, x9, #1
+    b.ge    9b
+    subs    x7, x7, #1
+    b.ge    8b
+11: add     x10, x10, #2
+    cmp     x3, x10
+    b.gt    7b
+12: dsb     sy
+    ic      iallu
+    tlbi    vmalle1
+    dsb     sy
+    isb
+
+    // Turn the MMU and both caches on.
+    ldr     x0, =SCTLR_VAL
+    msr     sctlr_el1, x0
+    isb
+    ret     x15
+
+// map_pages(x0 = start, x1 = end, x2 = page attributes, x3 = level 3 table): writes one
+// 4KB page descriptor for each page in [start, end). Both addresses are page aligned and
+// inside the 2MB block that x3 describes. Clobbers x0, x4, x5.
+map_pages:
+1:  cmp     x0, x1
+    b.hs    2f
+    lsr     x4, x0, #12
+    and     x4, x4, #511
+    orr     x5, x0, x2
+    str     x5, [x3, x4, lsl #3]
+    add     x0, x0, #4096
+    b       1b
+2:  ret
+.section .bss
+// First free RAM address above the model (2MB aligned), set by mmu_init. The engine
+// carves its KV cache and scratch from heap_start up to RAM_END.
+.balign 8
+heap_start: .skip 8
+.balign 4096
+l1_table: .skip 4096
+.balign 4096
+l2_table: .skip 4096
+.balign 4096
+l3_guard: .skip 4096
+.balign 4096
+l3_low: .skip 4096
+.balign 4096
+l3_high: .skip 4096

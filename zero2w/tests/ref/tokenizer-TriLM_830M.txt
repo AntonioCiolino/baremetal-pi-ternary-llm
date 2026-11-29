@@ -1,0 +1,39 @@
+{"text": "", "ids": []}
+{"text": "a", "ids": [66]}
+{"text": " ", "ids": [209]}
+{"text": "  ", "ids": [50276]}
+{"text": "   ", "ids": [50275]}
+{"text": "Hello, world!", "ids": [12092, 13, 1533, 2]}
+{"text": "The capital of France is", "ids": [510, 5347, 273, 6181, 310]}
+{"text": "Once upon a time", "ids": [10758, 2220, 247, 673]}
+{"text": "1 + 1 =", "ids": [18, 559, 337, 426]}
+{"text": "def fib(n):\n    return n", "ids": [1545, 5713, 9, 79, 2262, 187, 50274, 2309, 295]}
+{"text": "hello  world", "ids": [25521, 50276, 10186]}
+{"text": "      x", "ids": [50272, 89]}
+{"text": "x   y", "ids": [89, 50275, 90]}
+{"text": "a                              b", "ids": [66, 50254, 50272, 67]}
+{"text": "  leading and trailing  ", "ids": [50276, 16378, 285, 28417, 50276]}
+{"text": "naïve café 日本語 😀", "ids": [2072, 30180, 36241, 209, 49868, 19119, 241, 49042, 211]}
+{"text": "12345 6789 0.5", "ids": [42594, 9963, 2511, 470, 15, 22]}
+{"text": "line1\nline2\n\n", "ids": [1282, 18, 187, 1282, 19, 535]}
+{"text": "\n", "ids": [187]}
+{"text": "\n\nx", "ids": [187, 187, 89]}
+{"text": " \n y", "ids": [2490, 340]}
+{"text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "ids": [34576, 34576, 34576, 34576, 34576, 34576, 5260]}
+{"text": "supercalifragilisticexpialidocious", "ids": [12185, 1179, 338, 22194, 300, 382, 547, 37755, 451, 301, 49514]}
+{"text": "Don't stop, I'm here; we'll go. They've said it's 'fine'.", "ids": [5498, 626, 3523, 13, 309, 1353, 1060, 28, 359, 1833, 564, 15, 1583, 1849, 753, 352, 434, 686, 32829, 5983]}
+{"text": "Tab\tseparated\tvalues", "ids": [10297, 186, 49741, 186, 8858]}
+{"text": "a</s>b", "ids": [66, 870, 84, 31, 67]}
+{"text": "<s>hi", "ids": [29, 84, 31, 5801]}
+{"text": "<|endoftext|>x", "ids": [0, 89]}
+{"text": "price: $5.00 (50% off)!", "ids": [19209, 27, 370, 22, 15, 361, 313, 1235, 6, 745, 25246]}
+{"text": "αβγ Привет", "ids": [2141, 5346, 7072, 21146, 1697, 16423, 7508]}
+{"text": "mixed UTF-8: ñ é ü 中文字", "ids": [37340, 34773, 14, 25, 27, 1325, 111, 3974, 15028, 209, 13609, 20855, 30886]}
+{"text": "the the world", "ids": [783, 253, 1533]}
+{"text": "in the world of o", "ids": [249, 253, 1533, 273, 258]}
+{"text": "the thing and  of", "ids": [783, 2181, 285, 50276, 1171]}
+{"text": "Q", "ids": [50]}
+{"text": "ß日", "ids": [10278, 17951]}
+{"text": "thinking of the world in the order", "ids": [37341, 273, 253, 1533, 275, 253, 1340]}
+{"text": "an and  world  order", "ids": [266, 285, 50276, 10186, 50276, 2621]}
+{"text": "end.", "ids": [423, 15]}

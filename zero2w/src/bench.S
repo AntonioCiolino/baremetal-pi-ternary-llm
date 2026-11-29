@@ -1,0 +1,182 @@
+// /bench (helper.S): is token generation limited by memory bandwidth or by the ternary kernel?
+// Prints MB/s for
+//   read  1 core / 4 cores          plain NEON loads over the loaded model file (DRAM bandwidth)
+//   ternary L1 1 core / 4 cores     ternary_dot_packed2 on 16 KB of packed weights per core that
+//                                   stay in L1 (compute ceiling of the kernel)
+//   ternary DRAM 1 core / 4 cores   ternary_dot_packed2 streaming the model file as 2048-weight
+//                                   rows (what a matvec over the whole model can reach)
+// MB/s counts packed weight bytes (2 bits per weight) for the ternary lines. A token reads roughly
+// the whole model once, so tok/s is at most (ternary DRAM 4 cores MB/s) / (model MB). Timing uses
+// cntvct_el0 / cntfrq_el0. Needs a valid model (the prompt loop only runs with one). Results are
+// not checked; the numbers are for comparison on the real board (QEMU numbers mean nothing).
+// The weights in the L1 buffers are zero; the kernel has no data-dependent branches.
+.global bench_run
+.equ BW_ROW,   512                  // packed bytes of one 2048-weight row
+.equ BW_NB,    128                  // 16-weight blocks per row
+.equ L1_ROWS,  32                   // 32 rows = 16 KB per core
+.equ L1_REPS,  2048                 // 2048 * 16 KB = 32 MB of packed weights per core
+.section .text
+bench_run:
+    stp     x29, x30, [sp, #-64]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    bl      model_locate            // w0 status, x1 base, x2 size
+    cbnz    w0, 90f
+    mov     x19, x1
+    and     x20, x2, #-4096         // whole 2048-weight rows in each quarter
+    adr     x0, m_b0
+    bl      uart_puts
+    mov     w0, w20
+    bl      uart_put_dec
+    adr     x0, m_b1
+    bl      uart_puts
+    lsr     x23, x20, #2            // quarter (multiple of 1024)
+    // 1. read, 1 core
+    mrs     x21, cntvct_el0
+    mov     x0, #0
+    mov     x1, x19
+    mov     x2, x20
+    bl      bench_read
+    adr     x0, m_r1
+    mov     x1, x20
+    bl      bench_rate
+    // 2. read, 4 cores
+    mrs     x21, cntvct_el0
+    adr     x0, bench_read
+    mov     x1, x19
+    mov     x2, x23
+    bl      smp_run
+    adr     x0, m_r4
+    lsl     x1, x23, #2
+    bl      bench_rate
+    // 3. ternary, L1, 1 core
+    mrs     x21, cntvct_el0
+    mov     x0, #0
+    mov     x1, #L1_REPS
+    bl      bench_tl1
+    adr     x0, m_t1
+    ldr     x1, =(L1_REPS * L1_ROWS * BW_ROW)
+    bl      bench_rate
+    // 4. ternary, L1, 4 cores
+    mrs     x21, cntvct_el0
+    adr     x0, bench_tl1
+    mov     x1, #L1_REPS
+    bl      smp_run
+    adr     x0, m_t4
+    ldr     x1, =(4 * L1_REPS * L1_ROWS * BW_ROW)
+    bl      bench_rate
+    // 5. ternary, DRAM, 1 core
+    mrs     x21, cntvct_el0
+    mov     x0, #0
+    mov     x1, x19
+    mov     x2, x20
+    bl      bench_tdram
+    adr     x0, m_d1
+    mov     x1, x20
+    bl      bench_rate
+    // 6. ternary, DRAM, 4 cores
+    mrs     x21, cntvct_el0
+    adr     x0, bench_tdram
+    mov     x1, x19
+    mov     x2, x23
+    bl      smp_run
+    adr     x0, m_d4
+    lsl     x1, x23, #2
+    bl      bench_rate
+    adr     x0, m_done
+    bl      uart_puts
+    b       99f
+90: adr     x0, m_nomodel
+    bl      uart_puts
+99: ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x29, x30, [sp], #64
+    ret
+// bench_rate(x0 = label, x1 = bytes; x21 = start tick) prints "<label><MB/s> MB/s".
+// Uses x22, x24 (saved by bench_run).
+bench_rate:
+    mrs     x22, cntvct_el0
+    sub     x22, x22, x21
+    cmp     x22, #1
+    csinc   x22, x22, xzr, hs       // at least 1 tick
+    mov     x24, x1
+    stp     x29, x30, [sp, #-16]!
+    bl      uart_puts
+    mov     x1, #1000
+    udiv    x0, x24, x1             // kB
+    mrs     x2, cntfrq_el0
+    mul     x0, x0, x2
+    udiv    x0, x0, x22             // kB/s
+    udiv    x0, x0, x1              // MB/s (10^6 bytes)
+    bl      uart_put_dec
+    adr     x0, m_mbs
+    bl      uart_puts
+    ldp     x29, x30, [sp], #16
+    ret
+// bench_read(x0 = share, x1 = base, x2 = chunk): NEON loads over [base + share*chunk, + chunk).
+// chunk is a multiple of 64. smp_run job contract: clobbers x0-x4, v0-v3, v16.
+bench_read:
+    madd    x3, x0, x2, x1
+    add     x4, x3, x2
+    movi    v16.16b, #0
+1:  ldp     q0, q1, [x3], #32
+    ldp     q2, q3, [x3], #32
+    eor     v16.16b, v16.16b, v0.16b
+    eor     v16.16b, v16.16b, v1.16b
+    eor     v16.16b, v16.16b, v2.16b
+    eor     v16.16b, v16.16b, v3.16b
+    cmp     x3, x4
+    b.lo    1b
+    ret
+// bench_tl1(x0 = share, x1 = reps): reps passes of ternary_dot_packed2 over this share's 16 KB
+// weight buffer (L1-resident) with one 2048-byte activation vector.
+bench_tl1:
+    stp     x29, x30, [sp, #-16]!
+    ldr     x4, =bench_w
+    add     x4, x4, x0, lsl #14
+    mov     x5, x1
+1:  mov     x6, #0
+2:  ldr     x0, =bench_act
+    add     x1, x4, x6, lsl #9
+    mov     x2, #BW_NB
+    bl      ternary_dot_packed2     // clobbers x0-x3, v0-v7, v16-v31
+    add     x6, x6, #1
+    cmp     x6, #L1_ROWS
+    b.lo    2b
+    subs    x5, x5, #1
+    b.ne    1b
+    ldp     x29, x30, [sp], #16
+    ret
+// bench_tdram(x0 = share, x1 = base, x2 = chunk): ternary_dot_packed2 over 512-byte rows of the
+// model file in [base + share*chunk, + chunk); chunk is a multiple of 512.
+bench_tdram:
+    stp     x29, x30, [sp, #-16]!
+    madd    x4, x0, x2, x1
+    add     x5, x4, x2
+1:  ldr     x0, =bench_act
+    mov     x1, x4
+    mov     x2, #BW_NB
+    bl      ternary_dot_packed2
+    add     x4, x4, #BW_ROW
+    cmp     x4, x5
+    b.lo    1b
+    ldp     x29, x30, [sp], #16
+    ret
+.section .rodata
+m_b0:      .asciz "bench: model "
+m_b1:      .asciz " bytes\r\n"
+m_r1:      .asciz "read          1 core   "
+m_r4:      .asciz "read          4 cores  "
+m_t1:      .asciz "ternary L1    1 core   "
+m_t4:      .asciz "ternary L1    4 cores  "
+m_d1:      .asciz "ternary DRAM  1 core   "
+m_d4:      .asciz "ternary DRAM  4 cores  "
+m_mbs:     .asciz " MB/s\r\n"
+m_done:    .asciz "bench: done\r\n"
+m_nomodel: .asciz "bench: no model loaded\r\n"
+.section .bss
+.balign 64
+bench_w:   .skip (4 * L1_ROWS * BW_ROW)   // 16 KB of zero packed weights per core
+bench_act: .skip 2048

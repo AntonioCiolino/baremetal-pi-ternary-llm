@@ -1,5 +1,5 @@
-build/*
-!build/.gitkeep
+*/build/*
+!*/build/.gitkeep
 *.o
 *.elf
 *.img
@@ -15,9 +15,9 @@ build/*
 !.agents/
 
 # large model weights
-models/*
-!models/.gitkeep
-!models/*.md
+*/models/*
+!*/models/.gitkeep
+!*/models/*.md
 __pycache__/
 *.pyc
 
