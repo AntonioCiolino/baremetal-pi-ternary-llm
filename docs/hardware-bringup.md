@@ -1,7 +1,8 @@
 # Hardware bring-up: Pi Zero 2 W
 
-Nothing in this project has run on real hardware yet. Everything below is tested under QEMU
-`raspi3b` only. This is the plan for the first boots, in the order that isolates problems.
+Stage 1 (banner and self-test), bitnet_b1_58-large and Falcon-E-1B-Instruct have run on a real Pi
+Zero 2 W (2026-11-28). This document gives the steps in the order that isolates problems, then the
+findings. Still pending: the `/bench` numbers and the `/reboot 2` partition test (last section).
 
 ## What you need
 - Raspberry Pi Zero 2 W with the 40-pin header soldered (a WH works as is).
@@ -104,10 +105,10 @@ comparison. Record:
 QEMU numbers (5.1 tok/s BitNet, about 2 tok/s Falcon on 4 cores) are emulation speed on the Mac and
 say nothing about the Pi.
 
-## Unverified on hardware
-Boot path (EL2 to EL1, MMU, caches, W^X), the secondary core start-up, `gpu_mem=16`, the firmware's
-size limit for `initramfs` files (221 to 453 MB), UART RX through `wfi` waits, the BCM2835 watchdog
-behind `/reboot`, and every speed figure.
+## Verified and pending
+Verified on hardware: boot path (EL2 to EL1, MMU, caches, W^X), cores 1-3, `gpu_mem=16`, a 453 MiB
+`initramfs` file, UART TX and RX, the watchdog reset behind `/reboot` (plain), timing for two models.
+Pending: `/bench` results, `/reboot N` with `[partition=N]`, TriLM models, sampling with `/temp`.
 
 ## Findings from the first hardware runs (2026-11-28)
 - Serial bridge: XIAO ESP32-S3 Sense with CircuitPython, files in `tools/esp32s3-bridge/`
@@ -164,7 +165,7 @@ behind `/reboot`, and every speed figure.
   pick the model at power-on. A `/reboot`-to-model command would need the `[partition=N]` filter,
   which the docs show for config.txt only on Pi 5 onwards; untested on the Zero 2 W.
 
-## /bench and /reboot N (added 2026-11-28, hardware results pending)
+## Pending experiments: /bench and /reboot N (hardware results pending)
 - `/bench` prints MB/s for plain reads of the model file (1 and 4 cores), `ternary_dot_packed2` on
   L1-resident weights (kernel compute ceiling, 1 and 4 cores) and `ternary_dot_packed2` streaming
   the model file (1 and 4 cores). A token reads roughly the whole model once, so

@@ -79,9 +79,12 @@ The user supplied conceptual material, a NEON ternary dot-product snippet and a 
 Running on old Apple Watch S3/S4 hardware was judged impractical (secure boot, undocumented hardware).
 
 ## Final measured results (Mac, QEMU only)
-- Current counts: `make test` 211 PASS + SELFTEST PASS; `make test-faults` 10 negative tests + gpu_mem; `make test-model` 51 PASS; `make test-llm` 53 PASS lines in about 5 s (tiny models only; real models are in the slow tier `make test-llm-real`, about 6 min for four on 4 cores, up to 3 QEMUs at once) (incl. tiny-instruct, tiny-instructsmall reset, CHAT_NOTMPL mutation). `build/kernel8.img` is now 36,956 bytes (text 34,784); the 26,981-byte figures below predate INT4 and the instruct loop.
+- Current counts: `make test` 211 PASS + SELFTEST PASS; `make test-faults` 10 negative tests + gpu_mem; `make test-model` 51 PASS; `make test-llm` 53 PASS lines in about 5 s (tiny models only; real models are in the slow tier `make test-llm-real`, about 6 min for four on 4 cores, up to 3 QEMUs at once) (incl. tiny-instruct, tiny-instructsmall reset, CHAT_NOTMPL mutation). `build/kernel8.img` is now 38,548 bytes (text 38,424, 2026-11 seal); the 26,981-byte figures below predate INT4 and the instruct loop.
 - `build/kernel8.img` 26,981 bytes (llvm-size text 26,857: .text 20,356, .rodata 6,501, data 0, bss 82,368 plus 2 MB guard arena); the default build already has no model inside. `make test` gives SELFTEST PASS with 175 PASS lines.
 - Packed models: bitnet_b1_58-large 221,424,960 bytes, TriLM 560M 242,288,832 bytes. Budget at ctx 2048: KV 157,286,400 / 133,693,440 bytes, scratch 229,440 / 283,136 bytes, both fit below RAM_END. Details in `docs/size-report.md`.
 - Greedy match vs fp32 HF reference: bitnet 6/6, TriLM 5/6 (near tie from int8 embedding/head); tokenizer 39/39.
 - Versus llm.asm (x86-64, ~24 KB): different ISA and design, design reference only.
 - Verified on hardware (2026-11-28): boot, 4 cores, `gpu_mem=16` / RAM_END 496 MB, 210/211 PASS, a 453 MiB `initramfs` file, UART TX and RX. Real speed, Falcon-E-1B-Instruct on 4 cores: 1.1 tok/s reply, about 1.2 tok/s prompt, boot to prompt 27 s. bitnet_b1_58-large: 2.4 tok/s, boot to prompt 14 s.
+
+## Seal (Zero 2 W goal done)
+README is now Part 1 (general reader) and Part 2 (technical index). Docs: `docs/commands.md` (prompt loop, commands, sampling) and `docs/results.md` (measured results) were added; architecture.md points to them. Pending and left documented in docs/hardware-bringup.md: `/bench` numbers and the `/reboot 2` + `[partition=2]` test. Next: Pi 5 branch.

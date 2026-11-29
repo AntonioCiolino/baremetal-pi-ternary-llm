@@ -1,4 +1,5 @@
-# Testing notes: why the QEMU tests are slow, and the plan to fix it
+# Testing
+Which check to run for which change, then why the QEMU tests were slow and what was done about it.
 
 Status: stage A done (test speed, task test-speed-4core FEAT-001); items 1 to 4 below are implemented, item 5
 (four cores) is stage B. Nothing here changes what is tested; it removes repeated work.

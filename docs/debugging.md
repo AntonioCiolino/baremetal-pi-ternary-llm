@@ -40,4 +40,4 @@ The original kernel snippet had bugs that were not copied:
 - `saddw`/`ssubw` operand shapes did not match (`saddw v.8h, v.8h, v.8b` is the valid form).
 - `arm_control=0x200` is not used with `arm_64bit=1`.
 
-The MMU and caches are enabled by `mmu_init` (identity map, Normal cacheable RAM, Device peripherals). QEMU does not model cache timing, so it cannot show the speedup. First check on real hardware: print `SCTLR_EL1` over the UART early in `main` and confirm bits M (0), C (2) and I (12) are 1 and A (1) is 0 (expect `0x30d01805`). MMU and cache setup on real hardware is untested. An exception prints `EXCEPTION esr= far= elr=` over the UART from `vectors.S`.
+The MMU and caches are enabled by `mmu_init` (identity map, Normal cacheable RAM, Device peripherals). QEMU does not model cache timing, so it cannot show the speedup. Optional check on real hardware: print `SCTLR_EL1` over the UART early in `main` and confirm bits M (0), C (2) and I (12) are 1 and A (1) is 0 (expect `0x30d01805`). MMU and cache setup is verified on a real Zero 2 W (2026-11-28). An exception prints `EXCEPTION esr= far= elr=` over the UART from `vectors.S`.

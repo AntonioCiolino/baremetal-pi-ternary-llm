@@ -55,7 +55,7 @@ bitnet_b1_58-large 6/6, TriLM 560M 5/6 (one near tie moved by int8 embedding/hea
 github.com/alesha-pro/llm.asm is a different ISA (x86-64) and a different design (Qwen3-0.6B Q8, no ternary); it is a design reference only, nothing is ported. Its ~24 KB is a figure from that project and was not re-measured here. Our kernel is 26,981 bytes (about 2.9 KB more, 12%) and additionally holds the MMU with W^X, exception vectors, a self-test (a part of the size, removable for production), two tokenizers and a UART prompt loop. Model weights are outside both figures.
 
 ## Unverified
-Nothing here has run on real hardware. Unverified: boot on a Zero 2 W, the firmware `initramfs` size limit for a 221 to 242 MB file, `gpu_mem=16` with `RAM_END` = 496 MB, UART RX at 115200, real tok/s.
+Since this report was written, boot, `gpu_mem=16` with `RAM_END` = 496 MB, UART RX, a 453 MiB `initramfs` file and real tok/s for bitnet_b1_58-large and Falcon have been verified on a Zero 2 W (see results.md). Still unverified on hardware: the TriLM models.
 
 ## TriLM 830M (measured under QEMU, int8 embedding and head, ctx 2048, no clamp) [V under QEMU only]
 | item | value |
@@ -70,7 +70,7 @@ Nothing here has run on real hardware. Unverified: boot on a Zero 2 W, the firmw
 | int8 clamp limit | the heap would hold 2323 tokens at most: (182,452,224 - 450,304) / 78,336 |
 - Greedy vs the fp32 HF reference: 5/6 identical (`tests/run-llmtests.sh --real $FD/TriLM_830M.bin tests/ref/TriLM_830M-greedy.txt`). The miss ("The capital of France is", first diff at token 5) is a near tie: HF has 1533 where the engine takes 5112; `tools/ref_engine.py` on the packed file gives the same 5112, so the difference comes from int8 embedding/head quantisation, as for the 560M. Speed under QEMU 0.19 tok/s (not Pi speed). Tokenizer 39/39. Prompt loop (`run-llmtests.sh --chat`): three turns incl. `/clear` match the `tools/chat_test.py` simulation (greedy with the 1.1 repetition penalty and first-sentence stop); the `-DCHAT_NOSTOP` mutation check is skipped on 830M because its first sentence runs past 16 tokens.
 - Int4 embedding/head (note only, not implemented, not needed): saves about 77 MB (155 MB int8 -> 77 MB), would leave about 99 MB more heap. Not needed since 2048 tokens fit.
-- Margin: the 21.5 MB spare is only about 270 tokens of KV. Real hardware with `gpu_mem=16` untested; if the firmware or GPU takes more, the engine clamps ctx (tested by `ctx_clamp` in `make test-llm`) instead of failing. A 1.1B model is out of scope.
+- Margin: the 21.5 MB spare is only about 270 tokens of KV. `gpu_mem=16` works on hardware; if the firmware or GPU takes more, the engine clamps ctx (tested by `ctx_clamp` in `make test-llm`) instead of failing. A 1.1B model is out of scope.
 ## Falcon-E-1B-Instruct (measured under QEMU, INT4 embedding and head group 64, ctx 2048, no clamp) [V under QEMU only]
 | item | value |
 |---|---|
@@ -85,4 +85,4 @@ Nothing here has run on real hardware. Unverified: boot on a Zero 2 W, the firmw
 | high-water (heap end) | 0x1E72C900; 9,254,656 bytes (8.8 MiB) left below RAM_END |
 | why INT4 | int8 embedding and head would add about 76 MB (file about 530 MB), which does not fit in 496 MB |
 - Greedy vs the fp32 HF reference: 3/6 identical (France, def fib, quick brown fox); the misses are near ties (margins 0.06 to 0.35 logits) and the engine equals `tools/ref_engine.py` on the packed file for 6/6 prompts. Speed under QEMU 0.94 to 0.95 tok/s (not Pi speed). Tokenizer 74/74. INT4 study (group 64): wikitext perplexity 11.2186 to 11.2764 (+0.058; int8 +0.035).
-- Unverified: real hardware, firmware `initramfs` limit for a 453 MiB file (likely above it; fallback linked mode, which puts the model into `kernel8.img`, or a smaller model), real speed, `gpu_mem=16` at this memory use (only 8.8 MiB of heap margin).
+- Verified on hardware (2026-11-28): the firmware loaded the 453 MiB file, `gpu_mem=16` at this memory use works, speed 1.1 to 1.3 tok/s.
