@@ -163,3 +163,22 @@ behind `/reboot`, and every speed figure.
   (`[gpio17=1]` ... `initramfs X.bin 0x00800000` ... `[all]`), so a switch on a spare GPIO could
   pick the model at power-on. A `/reboot`-to-model command would need the `[partition=N]` filter,
   which the docs show for config.txt only on Pi 5 onwards; untested on the Zero 2 W.
+
+## /bench and /reboot N (added 2026-11-28, hardware results pending)
+- `/bench` prints MB/s for plain reads of the model file (1 and 4 cores), `ternary_dot_packed2` on
+  L1-resident weights (kernel compute ceiling, 1 and 4 cores) and `ternary_dot_packed2` streaming
+  the model file (1 and 4 cores). A token reads roughly the whole model once, so
+  tok/s <= (ternary DRAM 4 cores MB/s) / (model MB). If ternary DRAM is far below read 4 cores,
+  the kernel is the limit and a faster kernel helps every model; if they are close, memory is.
+  Falcon today: 474.7 MB per token at 1.1 tok/s, about 520 MB/s. QEMU numbers mean nothing.
+- `/reboot N` (N = 0..62) writes N into the PM_RSTS partition field (bits 0, 2, 4, 6, 8, 10, as
+  Linux `reboot N`) before the watchdog reset. Experiment: add to config.txt after the default line
+      initramfs Falcon-E-1B-Instruct.bin 0x00800000
+      [partition=2]
+      initramfs bitnet_b1_58-large.bin 0x00800000
+      [all]
+  then `/reboot 2`. Read the `RESET rsts=` line and the `MODEL cfg` line of the new boot:
+  bitnet's cfg (H=1536) means the filter works and `/model` can be built on one config.txt. Falcon
+  again means the filter is ignored; then rsts tells whether the bits even survived (bit 2 set).
+  If the board does not boot at all, the firmware tried to boot partition 2: power-cycle (power-on
+  clears PM_RSTS), and the fallback is one FAT partition per model.

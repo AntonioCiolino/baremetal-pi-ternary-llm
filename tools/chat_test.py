@@ -55,7 +55,12 @@ def penalize(logits, seq):
 def is_cmd(t):
     """Console lines the kernel handles itself (no model reply, no CHAT trace)."""
     return (t in ("/clear", "/time", "/system") or t.startswith("/system ")
-            or any(t == c or t.startswith(c + " ") for c in ("/temp", "/topk", "/seed")))
+            or any(t == c or t.startswith(c + " ") for c in ("/temp", "/topk", "/seed"))
+            or is_cli(t))
+def is_cli(t):
+    """Commands handled by helper.S: no ctx= line after them. Only /bench and a /reboot with a bad
+    argument are usable in tests (a valid /reboot resets the machine)."""
+    return t == "/bench" or t.startswith("/reboot ")
 SAMP_USE = b"usage: /temp [0..2.00] (0 = greedy), /topk [1..64], /seed N"
 def parse_num(a):
     """src/chat.S chat_parse_num: -> (value * 100, had a dot) or None"""
@@ -78,6 +83,10 @@ class SysState:
                 + (b" (greedy)" if self.temp == 0 else b""))
     def command(self, t):
         """-> (empties the context, bytes the kernel prints)"""
+        if t == "/bench":
+            return False, b"bench: done"
+        if t.startswith("/reboot "):
+            return False, b"usage: /reboot [0..62]"
         for c in ("/temp", "/topk", "/seed"):
             if t == c or t.startswith(c + " "):
                 if t == c:
@@ -462,7 +471,7 @@ def main():
     prev = 0
     for i, (e, part) in enumerate(zip(exp, parts)):
         if e.get("cmd"):
-            want = e["expect"] + b"\r\nctx=%d/%d" % (e["pos"], e["ctx"])
+            want = e["expect"] + (b"" if is_cli(turns[i]) else b"\r\nctx=%d/%d" % (e["pos"], e["ctx"]))
             if want not in part:
                 bad(f"turn {i}: {turns[i]!r} printed {part[-160:]!r}, want {want!r}")
             elif ok:
