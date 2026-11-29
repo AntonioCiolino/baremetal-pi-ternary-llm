@@ -60,7 +60,7 @@ def is_cmd(t):
 def is_cli(t):
     """Commands handled by helper.S: no ctx= line after them. Only /bench and a /reboot with a bad
     argument are usable in tests (a valid /reboot resets the machine)."""
-    return t == "/bench" or t.startswith("/reboot ")
+    return t in ("/bench", "/model") or t.startswith("/reboot ") or t.startswith("/model ")
 SAMP_USE = b"usage: /temp [0..2.00] (0 = greedy), /topk [1..64], /seed N"
 def parse_num(a):
     """src/chat.S chat_parse_num: -> (value * 100, had a dot) or None"""
@@ -87,6 +87,10 @@ class SysState:
             return False, b"bench: done"
         if t.startswith("/reboot "):
             return False, b"usage: /reboot [0..62]"
+        if t == "/model":
+            return False, b"models: falcon (partition 1, default), bitnet (2), trilm560 (3), trilm830 (4); /model NAME reboots into it"
+        if t.startswith("/model "):
+            return False, b"unknown model; /model lists them"
         for c in ("/temp", "/topk", "/seed"):
             if t == c or t.startswith(c + " "):
                 if t == c:

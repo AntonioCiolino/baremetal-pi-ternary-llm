@@ -14,8 +14,19 @@ Four cores, `gpu_mem=16`, serial console at 115200.
 - Prompt tokens cost about as much as reply tokens (fed one at a time).
 - Draw: about 0.5 A while the prompt is fed, 0.3 A while generating, 0.1 A idle. A low LiPo battery
   caused resets during long replies; a 5 V USB supply did not.
-- Falcon reads 474.7 MB per token at 1.1 tok/s, about 520 MB/s. `/bench` will show whether memory or
-  the kernel is the limit (pending).
+- Falcon reads 474.7 MB per token at 1.1 tok/s, about 520 MB/s. `/bench` on the board (2026-11-28):
+
+| Measurement (`/bench`, Falcon loaded, 4 cores build) | 1 core | 4 cores |
+|---|---|---|
+| plain NEON reads of the model file | 2274 MB/s | 2141 MB/s |
+| `ternary_dot_packed2`, weights in L1 | 239 MB/s | 956 MB/s |
+| `ternary_dot_packed2`, streaming the model | 236 MB/s | 947 MB/s |
+
+  The kernel is the limit, not memory: it runs at the same speed from L1 and from DRAM, and one
+  core already saturates the memory bus at about 2.2 GB/s. The engine reaches about 55% of the
+  kernel's 4-core rate (the rest is attention, the INT4 head, activation quantisation and core
+  sync). A faster ternary kernel would help every model; the memory ceiling (2.1 GB/s / model
+  size) is about 4.5 tok/s for Falcon and 9.7 tok/s for bitnet before other work is counted.
 - Hardware fixes found: `uart_getc` needs RTIM as well as RXIM; trailing spaces are stripped.
 
 ## Test suites (Mac, QEMU raspi3b)
