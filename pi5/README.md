@@ -148,14 +148,15 @@ is documented in `../zero2w`.
 ```
 brew install qemu llvm lld
 make                 # build-pi5/kernel8.img (48,316 bytes), the SD-card kernel
-make test            # QEMU virt self-test: 236 PASS lines + SELFTEST PASS
-make test-faults     # 10 PASS: forbidden accesses must fault
+make test            # QEMU virt self-test: 248 PASS lines + SELFTEST PASS
+make test-faults     # 11 PASS: forbidden accesses must fault (incl. one with the header-UART stubs)
+make test-hdr        # 16 PASS: header UART console (second PL011 as test double), RP1-absent paths, mutations
 make test-model      # 66 PASS: model file validation
-make test-llm        # 82 PASS: engine, tokenizer, prompt loop on tiny models
+make test-llm        # 111 PASS: engine, tokenizer, prompt loop on tiny models
 make test-llm-real   # slow tier: the real packed models that are present (hours with the Qwen files)
 tests/run-llmtests.sh --multi-real   # 7B coder + 4B chat resident together, greedy vs ref_engine, /model
 tests/run-llmtests.sh --fim-real     # one FIM completion through tools/pi5_client.py on the 7B coder
-make test-virt       # all four suites
+make test-virt       # all five suites
 ```
 
 ## Credits

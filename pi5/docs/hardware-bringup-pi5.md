@@ -43,12 +43,67 @@ Console: the dedicated debug UART, not the GPIO header.
 | bridge RX | Pi TX |
 | bridge TX | Pi RX |
 Pin order on the 3-pin header: not read here; take it from the datasheet RP-008189-DS or the labels
-on the board. Crossing TX and RX is the usual first mistake (it was on the Zero 2 W). The GPIO header
-UART (GPIO14/15) is behind the RP1 chip on PCIe and is **not supported** by this build.
+on the board. Crossing TX and RX is the usual first mistake (it was on the Zero 2 W). The 40-pin header
+UART (GPIO14/15, behind the RP1 chip on PCIe) is a second console of this build, equal to the debug
+UART; see "Header UART with the ESP32-S3 bridge" below.
 Terminal on the Mac: `screen /dev/cu.usbmodem* 115200` (Debug Probe, ESP32-C6) or
 `screen /dev/cu.usbserial* 115200`. 115200 8N1, no flow control. Quit `screen` with Ctrl-A K Y.
 The kernel does not set the baud rate on the Pi 5 (it does not know the UART clock); it relies on the
 firmware's setup with `uart_2ndstage=1` (unverified).
+
+## Header UART with the ESP32-S3 bridge
+QEMU only so far: the kernel (`src/hdruart.S`, console fan-out in `src/boot.S`) also drives UART0 inside the RP1 I/O chip on the 40-pin header, so the ESP32-S3 USB-serial bridge works as on the Zero 2 W. Both consoles are equal: everything is printed on both, input is accepted from either (do not type on both at once). The kernel never depends on it: with RP1 unreachable the header console stays off and the debug UART works as before.
+
+Wiring (3.3 V, no level shifter; the same as `tools/esp32s3-bridge/bridge.py`):
+| XIAO ESP32-S3 | Pi 5 40-pin header |
+|---|---|
+| GND | pin 6 (GND) |
+| D6 / TX (GPIO43) | pin 10 (GPIO15, Pi RX) |
+| D7 / RX (GPIO44) | pin 8 (GPIO14, Pi TX) |
+If the terminal stays silent, swap the two data wires (pins 8 and 10 on the bridge side) and power-cycle the Pi.
+
+Card and terminal:
+```
+cd /Users/antoniociolino/baremetal-pi-ternary-llm/pi5
+scripts/prep-sd-pi5.sh /Volumes/BOOT --no-model     # header UART on, config.txt gets pciex4_reset=0
+ls /dev/cu.*                                         # the bridge is /dev/cu.usbmodem* (CircuitPython data port)
+screen /dev/cu.usbmodemXXXX 115200                   # Ctrl-A K Y quits
+```
+Flash the bridge first if needed (`tools/esp32s3-bridge/`, CircuitPython `boot.py` + `bridge.py`). `scripts/prep-sd-pi5.sh ... --no-hdr-uart` builds without the header console (`-DHDR_OFF`, same as `make HDR=off`) and leaves `pciex4_reset=0` out of `config.txt`. The host client works over the bridge: `$FD/venv/bin/python tools/pi5_client.py --port /dev/cu.usbmodemXXXX chat 'hello'` (default port: `$PI5_PORT`, else the first `/dev/cu.usbmodem*`, else `/dev/cu.usbserial-*`).
+
+Expected output on the bridge (the firmware's own log is on the debug UART only):
+```
+HDR: RP1 chip_id=0x........ uart clk=50000000Hz 115200 8N1 ok
+Hello from bare-metal Pi 5
+NEON OK
+SMP cores=4
+...
+SELFTEST PASS
+```
+The `HDR:` line is printed first, on both consoles. The clock may differ; `assumed` follows it when the rate could not be read back from the RP1 clock block. Warnings (debug UART always; header UART only where stated):
+| Line | Meaning | On the header UART? |
+|---|---|---|
+| `HDR: RP1 link down (pcie status=0x........); header UART off. config.txt needs pciex4_reset=0` | PCIe link status (root complex register 0x10_0012_4068) lacks PHYLINKUP|DL_ACTIVE (0x30). The RP1 window is not touched at all. | No: nothing can be written to RP1 safely. |
+| `HDR: RP1 not usable (chip_id=0x........ or access aborted); header UART off` | The RP1 chip id read aborted, returned 0 or 0xFFFFFFFF, or the UART setup failed. If the read aborted nothing else is written to RP1. | No. |
+| `HDR: RP1 chip_id=0x........ looks wrong but the UART answers; header UART on` | Chip id 0 or 0xFFFFFFFF without an abort, but the UART was programmed and answers as a PL011: header console on. | Yes. |
+If the debug UART is not connected, the first two cases give no visible warning anywhere.
+
+No output at all on pins 8/10 after power-on, with TX and RX tried both ways: most likely RP1 was not reachable, so the header console stayed off. Check that the card's `config.txt` contains `pciex4_reset=0` (a card made with `--no-hdr-uart` does not), update the EEPROM (Raspberry Pi Imager, Misc utility images, Bootloader) and try again. Then connect the 3-pin debug UART once (see Serial wiring) and read the `HDR:` line: it names the case. Also check that the bridge is not at another baud rate (115200 8N1) and GND is on pin 6.
+
+What the kernel does (facts used; confidence in brackets, none was observed on a Pi 5):
+1. `pciex4_reset=0` in config.txt makes the firmware skip resetting the PCIe link, so RP1 stays set up. [medium: a Raspberry Pi staff forum post quoted at tnishinaga.hatenablog.com/entry/2024/06/04/012033 and used in tnishinaga/pi5_hack `baremetal/XX_easy_rp1_uart/config.txt`; the official config.txt page was not reachable; the author's own SD-card boot with this option printed nothing, cause unknown]
+2. RP1 bus address 0x4000_0000 is CPU address 0x1f_0000_0000 [high: `rp1.dtsi`/`bcm2712-rpi-5-b.dts` ranges, Circle `bcm2712.h`]. `mmu.S` maps that 1 GiB (L1 slot 124) and the PCIe root complex block 0x10_0000_0000 (slot 64) as Device-nGnRnE.
+3. UART0 (PL011) at RP1 0x4003_0000 (CPU 0x1f_0003_0000), IO_BANK0 0x400d_0000 (GPIOn CTRL at 8n+4), PADS_BANK0 0x400f_0000 (pad n at 4+4n) [high: RP1 peripherals datasheet table 3, `pinctrl-rp1.c`, Circle].
+4. GPIO14/15 function a4 (FUNCSEL 4) = UART0 TX/RX [high: datasheet table 4, `pinctrl-rp1.c`, `rp1.dtsi` `rp1_uart0_14_15`, Circle]; pads: TX no pulls, RX pull-up, input enable and Schmitt on.
+5. UART clock `clk_uart` (datasheet: "typically 48 MHz"; Circle uses 50 MHz): the kernel reads the clock block (CPU 0x1f_0001_8000, CTRL +0x54, DIV_INT +0x58, `clk-rp1.c`), computes the rate from the source (100 MHz PLL or 50 MHz xosc per `rp1.dtsi`) and falls back to 50 MHz ("assumed"); it prints the rate used. IBRD/FBRD follow from it (50 MHz: 27/8, 48 MHz: 26/3, 100 MHz: 54/16). [unverified which rate the firmware leaves]
+6. Link status: `pcie2` registers at 0x10_0012_0000, `PCIE_MISC_PCIE_STATUS` +0x4068, bits 4 (PHYLINKUP) and 5 (DL_ACTIVE) [high: `bcm2712.dtsi`, `pcie-brcmstb.c`].
+The register sequence is the table `hdr_init_seq` in `src/hdruart.S`; `tests/hdr_regcheck.py` compares it with the documented values.
+
+How RP1 failures are survived: every access to RP1 or the root complex goes through `hdr_rd32`/`hdr_wr32`. They unmask SError only around the access, the window is Device-nGnRnE (a load is not posted), and `vectors.S` sends an abort at those instructions (synchronous), or any SError while the access is active, to a stub that records it and continues. All other exceptions go to the fault handler unchanged. Every poll is bounded (`HDR_SPIN` = 100000 reads), a timeout while printing switches the header console off. Honest limits: if the firmware routes SError to EL3 (`SCR_EL3.EA`) the kernel never sees it (the link-down check before any RP1 access exists for that reason); the caught-abort path is tested only on QEMU; with the header console on, a pulled bridge wire only drops header output after a timeout.
+
+Not verified (to report back): whether the firmware leaves RP1 reachable at 0x1f_0000_0000 with `pciex4_reset=0`, the UART clock, SError routing, the pad register fields (pad offset 4+4n is from one source), the RP1 chip id value (not compared), and the pin levels and TX/RX orientation of the bridge. Follow-up if RP1 is not reachable: a PCIe root complex driver in the kernel (as Circle's `bcmpciehostbridge.cpp`), out of scope here.
+
+Tests (QEMU virt, `make test-hdr`, `tests/run-hdrtests.sh`): header console = QEMU's second PL011 (`-DHDR_TEST`): identical output on both, input from either, a null-read fault reported on both, RP1-absent paths (`-DHDR_TEST_BAD` real translation fault the stub recovers from, `-DHDR_TEST_ZERO`, `-DHDR_TEST_DOWN`; with `-DHDR_TEST` and no second serial QEMU returns 0 for the unassigned address, no abort), `tools/pi5_client.py` over the second console, the register table check and mutations `-DHDR_MUTATE=1..5`.
 
 ## Preparing the card
 ```
@@ -146,6 +201,7 @@ on the real A76 (same integers as under QEMU, speed unknown); UART paste pacing 
 ## Troubleshooting
 | Symptom | Likely cause and next step |
 |---|---|
+| No output at all on the header pins 8/10 | Swap TX and RX once; then see "Header UART with the ESP32-S3 bridge": most likely RP1 was not reachable (`pciex4_reset=0` in config.txt, EEPROM); read the `HDR:` line on the debug UART. |
 | No output at all | Swap TX and RX; check GND; terminal at 115200. Look for the firmware's own log (`uart_2ndstage=1`): no log either points at the wires or the debug header, not our kernel. Update the EEPROM with Raspberry Pi Imager if the firmware ignores `uart_2ndstage` or `kernel=`. |
 | Firmware log, no banner | The kernel did not start or the UART base is wrong. Copy the last firmware lines. |
 | Garbage characters | Baud or UART clock differs from the firmware setup. Report the exact bytes. |
@@ -171,6 +227,7 @@ All of these come from documents, device trees or QEMU. None was observed on a P
 12. `sdot` (Armv8.2 dot product) runs on the real A76 as under QEMU; only QEMU has produced the integers so far.
 13. The UART keeps up with a pasted `/fim` block at 115200 with the client's pacing.
 
+14. The header UART (section "Header UART with the ESP32-S3 bridge"): `pciex4_reset=0` leaves RP1 reachable at 0x1f_0000_0000, the UART clock, SError routing, pad fields, pin levels. Nothing about it was observed on a Pi 5.
 ## What to report back
 The first 30 lines of serial output (with the firmware log if `uart_2ndstage` printed one), the
 `SMP cores=` line, `SELFTEST PASS` or the first failing line, the `MODEL ok` line, one `/time` line
