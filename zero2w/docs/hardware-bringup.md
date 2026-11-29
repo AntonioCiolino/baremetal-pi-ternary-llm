@@ -216,3 +216,33 @@ and a known greedy answer ("What is the capital of France?"):
 If the board does not boot, put the card in the Mac and run
 `scripts/prep-sd-multi.sh --kernel-only --stock-clocks` (or `--no-throttle` for the previous setup).
 Every config change keeps a dated backup in `build/card-config-backup/`.
+
+## Stress test and stability (2026-11-29, research log)
+Where this was done: Pi Zero 2 W on USB power, no heatsink or fan, open air, ESP32-S3 bridge, Falcon-E-1B,
+`/temp 1.0`, clocks 1100 MHz CPU / 450 core, force_turbo, no over_voltage.
+- Test 1, `sdram_freq=550`: an unprompted long generation (about 650 tokens, then more turns) ran at
+  57.9 C with `throttled 0x00000000`, then FAULTED mid-reply:
+  `EXCEPTION esr=02000000 far=a000024023f81c16 elr=0000000000087280 core=0`.
+  `elr` is a `ushr v22.16b, v20.16b, #4` inside `ternary_dot_packed2_pf512` (`llvm-objdump` on
+  `build/kernel8.elf`): a plain NEON shift that cannot fault. ESR EC=0 (unknown/undefined) with a valid
+  instruction, junk FAR, no throttle flags. Diagnosis: marginal overclock (memory/fetch corruption), not a
+  kernel bug and not thermal. Same class as the earlier 1200 MHz fault. The `/clock` flags only cover
+  under-voltage, frequency cap, throttling and the soft temp limit, so they cannot show a RAM-timing fault.
+- Change: `sdram_freq` and `sdram_freq_min` 550 -> 500 in `config.txt` on all four partitions of the card.
+- Test 2, `sdram_freq=500`, `tools/hw_stress.py` (long prompts back to back, `/clock` after each turn,
+  CSV + raw log, stops on EXCEPTION / SELFTEST FAIL / reset banner / stalled reply). Stopped by the user
+  after 2 turns, about 8 minutes, NO fault:
+  | elapsed | turn | temp | ARM | throttled | ctx |
+  |---|---|---|---|---|---|
+  | 170 s | 1 | 77.9 C | 1100 | 0x00000000 | 1012/2048 |
+  | 463 s | 2 | 81.6 C | 1100 | 0x00020002 | 1911/2048 |
+  After the pause: 65.5 C, 1100 MHz, `0x00020000`.
+- Findings: without a heatsink the board reaches the 80 C soft limit within 2 turns (about 8 minutes of
+  continuous generation) and the firmware caps the clock; it keeps running. Output stayed fluent and
+  on topic (facts wrong, normal for a 1B model at temp 1.0), no sign of corruption.
+- NOT proven: that 500 MHz fixed the fault. 8 minutes is short against the first run, and the clock cap
+  lowers the load. Next: a run of at least 30 minutes, then a `/temp 0` comparison of a fixed prompt with
+  the host reference to catch silent corruption. If it faults again: `sdram_freq=400` (stock) or
+  `over_voltage=1`.
+- Tool gotchas: `/time` is a toggle (the script flips it, so tok/s columns can be empty); the `/time` and
+  `prof:` lines print after `ctx=`, so the end-of-reply pattern is `ctx=P/N ... falcon> `.

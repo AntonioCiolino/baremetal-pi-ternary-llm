@@ -135,6 +135,7 @@ Details: [docs/commands.md](docs/commands.md).
 | Memory budgets and kernel size | [docs/size-report.md](docs/size-report.md) |
 | Tests | [docs/testing-notes.md](docs/testing-notes.md) |
 | Hardware bring-up and findings | [docs/hardware-bringup.md](docs/hardware-bringup.md) |
+| Stress test, thermal and stability research (2026-11-29) | [docs/hardware-bringup.md](docs/hardware-bringup.md) section "Stress test and stability" |
 | Measured results | [docs/results.md](docs/results.md) |
 | QEMU and GDB | [docs/debugging.md](docs/debugging.md) |
 
