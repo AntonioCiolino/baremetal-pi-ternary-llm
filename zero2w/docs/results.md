@@ -105,7 +105,11 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     560M 18.81 vs 18.76, 830M 15.78 vs 15.79. So TriLM runs int8 activations (the v4 kernel) with the
     float head: header flag FLAG_HEADF (bit 3), `tools/set_act8.py` patches act_bits and the flag
     in an existing file (`TriLM_560M-act8.bin`, `TriLM_830M-act8.bin` on FastDisk). Tiny variant
-    nosubln8 tests the combination (mutation: ignoring the flag fails). Board figure pending.
+    nosubln8 tests the combination (mutation: ignoring the flag fails). Board: TriLM 830M act8
+    6.3 tok/s (`prompt 9 tok 1392 ms, reply 12 tok 1877 ms`), per token ternary 104 + head 42.5 +
+    rest 7 + attention 1.3 ms (float activations: ternary 278 ms, 3.0 tok/s; at the start of the
+    day 529 ms, 1.7 tok/s). The reply to "once upon a time there was a woman who" changed from
+    "...for many years." to "...for twenty-five years." (int8 activations move near ties).
   - software prefetch (2026-11-29, `/bench` rows `DRAM pfN`): no prfm 1869 MB/s, prfm 256 / 512 /
     1024 bytes ahead 1818 / 1795 / 1803 MB/s on 4 cores. The A53's hardware prefetcher already keeps
     the stream at the memory read rate (1837 MB/s); explicit prfm only costs issue slots. The default
