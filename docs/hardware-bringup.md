@@ -129,3 +129,8 @@ behind `/reboot`, and every speed figure.
   27 s (mostly the firmware reading 453 MiB from SD). `What is the capital of France?` ->
   `The capital of France is Paris.`, `time: prompt 53 tok 45135 ms, reply 8 tok 6852 ms, 1.1 tok/s`
   (QEMU: 0.94 tok/s). Prompt tokens cost about the same as reply tokens (fed one at a time).
+- Power: on a low LiPo SHIM battery the board reset back to `SELFTEST PASS` during long replies
+  (no `EXCEPTION` line, so a hardware reset, most likely a brownout). On a 5 V USB power bank the
+  same 70-token reply finished. Measured draw: about 0.5 A while the prompt is fed, 0.3 A while
+  generating, 0.1 A idle at the prompt (cores in `wfi`). Run long tests from USB power, or a
+  charged battery. Woodchuck prompt on USB: `prompt 65 tok 33362 ms, reply 70 tok 52890 ms, 1.3 tok/s`.
