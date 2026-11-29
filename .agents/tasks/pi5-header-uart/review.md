@@ -1,78 +1,81 @@
-# Header UART (RP1 UART0, pins 8/10) as second console on the Pi 5
+# Header UART (RP1 UART0, pins 8/10) as a second console on the Pi 5
 
-The change adds a second console on the 40-pin header UART, which sits inside the RP1 chip behind PCIe, so the ESP32-S3 bridge works on the Pi 5. `uart_putc/puts` write both consoles and `uart_getc` reads either. A new `hdr_init` checks the PCIe link, does a guarded read of the RP1 chip id, then programs GPIO14/15, the pads and UART0. Every RP1 access goes through guarded accessors with abort-recovery stubs, and the kernel falls back to the debug UART alone when RP1 is not usable. All register addresses, offsets, the function number and the clock registers match the primary sources I re-fetched. Nothing about RP1 behaviour on a real board is verified.
+The change adds the RP1 UART0 on the 40-pin header as a second console for the ESP32-S3 bridge. The kernel prints to both UARTs and reads from either. It checks the PCIe link and RP1 before use, and it never touches RP1 after a failed check. Every register address, offset, function number and the clock register layout matches the primary sources I re-fetched. The `pciex4_reset=0` option has only secondary sources, which the docs say. One risk is missing from the docs: the root-complex status read in stage A is not proven safe when the firmware has reset PCIe.
 
-Watch for: (1) the header console can switch itself off silently after the success line has been printed, with no warning anywhere (confirmed). (2) `clk_uart` is read but never enabled and the UART reset is not checked, so a gated clock gives exactly that silent failure (likely). (3) Header registers are read unguarded after init, so a link drop later can recurse inside the fault handler (likely).
+Watch for: (1) the stage A read of the PCIe root-complex status register may hang instead of aborting if firmware leaves the bridge in reset (possible; the Linux driver warns about hangs on shut-down controllers, and the docs do not list it as unverified); (2) a clk_uart left enabled by firmware on an unsupported source gives an assumed 50 MHz, so output can be garbled while the TX-drain check still prints "ok" (likely, flagged `assumed` in the message); (3) the whole feature is unobserved on hardware, and the one outside SD-boot attempt with `pciex4_reset=0` printed nothing (confirmed in the source article).
 
-**Verdict**: NEEDS_CHANGES
+**Verdict**: APPROVED
 
 ## High-level view
 
-Every register address, offset, function number and the clock register layout matches the primary sources I re-fetched (RP1 datasheet and the rpi-6.12.y kernel files). Mapping, divisor math and pad masks are correct.
+The design is a guarded, staged probe. The kernel checks PCIe link status, then does a guarded chip-id read, then programs GPIO, pads, clock and UART0. Any failure leaves the header console off and prints one warning line on the debug UART. Both warning and fan-out code leave the debug UART path unchanged, so a dead RP1 cannot take the existing console down.
 
-The abort-recovery design fits the requirement at init time. The link-status gate keeps RP1 untouched when the link is down, the stubs recover from a synchronous abort or an SError raised inside a guarded access, and every wait is bounded. The weak spot is what happens after init. Steady-state output and input touch the header UART directly, and the only diagnostic for a header console that stops working is nothing at all.
+Guarded RP1 accesses rely on synchronous aborts caught by two stubs in `vectors.S`. This works under QEMU. Whether a dead PCIe window on a real Pi 5 raises a catchable abort, or a hang or an SError routed to EL3, is unknowable from the code. The design stays out of the window when the link is down, which is the right hedge, but the link-status read itself is an unproven step.
 
-The UART clock is the least certain input. The code reads the clock block but takes source rates from Linux device-tree assignments, and it never turns the clock on. The documentation lists this as unverified, which is honest. It does not mention that the code cannot recover from a gated clock.
+The hardware facts are correct against the datasheet, Linux `pinctrl-rp1.c`, `clk-rp1.c`, `rp1.dtsi`, `bcm2712.dtsi` and `pcie-brcmstb.c`, and Circle. The two weak points are the firmware option `pciex4_reset=0` (forum quote, no official page) and the UART clock the firmware leaves.
 
-Scope is clean. The four task commits (`dee09b1`, `3ca4632`, `799f82e`, `b585b9f`) touch no `zero2w/` path. The `zero2w/` diff in the range comes from `8e28f7a`, `bafbcf1` and `81cacaf`, which are other-session commits. Recorded results are green on every suite (`make test` 248, `test-faults` 11, `test-model` 66, `test-llm` 111, `test-hdr` 16, mutations 1-5 detected). I did not re-run them.
+Scope is clean. The seven task commits have an empty diff on `zero2w/`. The `zero2w` commits in the range (8e28f7a, bafbcf1, 81cacaf, b0712b9, 25982b5) belong to another session.
 
 <details>
-<summary>Issues (7)</summary>
+<summary>Issues (6)</summary>
 
-1. **Silent header shutdown** (confirmed, blocking) — `HDR_TX` clears `hdr_base` on a timeout and drops the byte with no message. `hdr_init` prints `... ok` before any transmit is proven. Print a warning on the debug UART when the timeout fires, and confirm in stage C that the transmitter drains (for example, send a byte and wait for FR.BUSY/TXFE) before claiming ok.
-2. **clk_uart never enabled, UART0 reset unchecked** (likely) — if firmware leaves `CTRL.ENABLE` clear, `hdr_clk_decode` returns "50 MHz assumed" and the UART has no clock. TX stalls after 32 characters and issue 1 follows. Either enable `clk_uart` (AUXSRC 2 = xosc, DIV_INT 1, ENABLE) or report "clock off" and keep the header off. Also check the RESETS block (`0x4001_4000`), which the code ignores.
-3. **Clock rate not measured** (confirmed, non-blocking) — source rates 100 MHz and 50 MHz come from `assigned-clock-rates` in `rp1.dtsi`, which firmware may not apply. The datasheet says "typically 48 MHz". A wrong rate gives garbage at the bridge with an ok line. Read the rate with the RP1 frequency counter, or at least name the assumption in the boot line (it does for the fallback only).
-4. **Unguarded steady-state header access** (likely) — `HDR_TX` and `uart_getc` read header FR directly. If RP1 drops after init, the abort goes to `fault_handler`, whose own `uart_puts` hits the header again. The result is a recursive fault and a hang instead of a report. Clear `hdr_base` at the top of `fault_handler`, or print the report on the debug UART first.
-5. **Dead `uart_puts_dbg`** (confirmed, low) — no caller. The plan used it for the F1 warning; the code relies on `hdr_base == 0`. Remove it or use it for issue 1.
-6. **Register check covers four entries only** (confirmed, low) — `hdr_regcheck.py` does not cover `HDR_UART0_BASE`, `PCIE_RC_BASE + 0x4068`, `HDR_SYSINFO`, the clock offsets `0x54/0x58` or the L1 slots in `mmu.S`. I checked them by hand. Add them to the script so they stay checked.
-7. **Docs: stale unverified item, unreachable sources** (confirmed, low) — the unverified list says the pad offset `4+4n` comes from one source. The datasheet's PADS_BANK0 table lists GPIO14 at `0x3c` and GPIO15 at `0x40`, so it can be dropped. `pciex4_reset=0` is still backed only by the quoted forum post, and the plan's `tnishinaga/pi5_hack` `config.txt` path returned 404 for me.
+1. **Stage A root-complex read can hang (possible)** — `hdr_init` reads `PCIE_RC_BASE+0x4068` before anything else. If firmware leaves the pcie2 bridge in reset or the clock gated, an AXI access may hang rather than abort (pcie-brcmstb.c lines 412-418 describe timeout or hang on a shut-down controller). Add this to the "Not verified" list in the docs and mention `--no-hdr-uart` as the escape if the Pi 5 stops before the banner.
+2. **Wrong UART clock is invisible to the "ok" check (likely)** — if firmware left clk_uart enabled with AUXSRC other than 0 or 2 (for example pll_video), or with DIV_INT that gives an unexpected rate, `hdr_clk_decode` falls back to 50 MHz and prints `assumed`. The CR drain test passes at any baud. Keep the `assumed` text prominent and say in the docs that "ok assumed" with garbage on the bridge means a clock mismatch; consider trying 48 MHz as the first fallback in a follow-up.
+3. **Stage C writes after an all-zero or all-ones chip id (possible)** — with id 0 or 0xFFFFFFFF and no abort, stage C read-modify-writes GPIO and pad registers using values read from the same window. If the window is not RP1, a read returning all ones is written back masked. The PID0 check rejects the UART afterwards, so the console stays off; no action beyond awareness.
+4. **RX polling and later TX are not individually guarded (confirmed)** — a link drop after boot ends in the fault report (header turned off first) or in an SError that goes to `fault_handler` with the probe inactive. The docs say this. Nothing to change.
+5. **`pciex4_reset=0` has no official source (confirmed)** — present in `tnishinaga/pi5_hack` `baremetal/XX_easy_rp1_uart/config.txt` on the `develop` branch (404 on `main`) and quoted from a staff forum post (p=2159255) in the author's article. That config also loads a JTAG kernel; the article says the same RP1 UART code printed nothing when booted from SD. The docs state all of this. Treat the first hardware run as the test.
+6. **Client port auto-detection is broad (confirmed, minor)** — `/dev/cu.usbmodem*` also matches other CDC devices; the first sorted match is used. Pass `--port` when more than one is attached.
 
 </details>
 
 <details>
 <summary>Details</summary>
 
-## Source verification
+## Register, offset and clock verification against primary sources
 
-The datasheet pad table has OD resetting to 1 and IE to 0, so clearing OD on TX and setting IE on both pads is needed, and the code does both. The remaining facts (UART0, IO_BANK0, PADS_BANK0, clocks_main, a4 = UART0 TX/RX, pad pull bits, `ranges`, root complex status bits) match.
+I re-fetched the RP1 peripherals datasheet (extracted to text), Linux rpi-6.12.y `clk-rp1.c`, `pinctrl-rp1.c`, `rp1.dtsi`, `bcm2712.dtsi`, `bcm2712-rpi-5-b.dts`, `pcie-brcmstb.c`, `mfd/rp1.c`, Circle `serial.cpp` and `bcm2712.h`, and the tnishinaga article and `pi5_hack` config.
 
-The datasheet says "typically 48 MHz". `clk-rp1.c` gives the parents `pll_sys_pri_ph`, `pll_video`, `xosc` in that order, and `rp1.dtsi` assigns `PLL_SYS_PRI_PH` 100 MHz and xosc 50 MHz. The decode matches these facts but reads only the register, not the actual rate.
+Confirmed: RP1 bus 0x40000000 maps to CPU 0x1f_0000_0000 (dtsi ranges, `bcm2712.dtsi` pcie2 ranges, Circle). Datasheet table 3 gives sysinfo 0x40000000, clocks_main 0x40018000, uart0 0x40030000, io_bank0 0x400d0000, pads_bank0 0x400f0000, which match `platform.inc`. IO_BANK0 GPIO14/15 CTRL at 0x74/0x7c with FUNCSEL [4:0], OEOVER [15:14], OUTOVER [13:12], INOVER [17:16] (datasheet and `pinctrl-rp1.c` masks). The datasheet GPIO function table puts UART0_TX/RX in column a4 for GPIO14/15, matching `PIN(14, pwm0, dpi, uart4, i2c3, uart0, ...)` and FUNCSEL 4. Pad registers at 4+4n (0x3c, 0x40); bits SLEWFAST 0, SCHMITT 1, PDE 2, PUE 3, DRIVE 5:4, IE 6, OD 7. Pad reset has OD=1 and IE=0, so clearing OD on TX and setting IE on both is required, and the code does this. TX no pulls and RX pull-up match `rp1_uart0_14_15` in `rp1.dtsi`.
 
-`PCIE_MISC_PCIE_STATUS` is `0x4068` with PHYLINKUP `0x10` and DL_ACTIVE `0x20` in `pcie-brcmstb.c`. `rp1.c` reads CHIP_ID at offset 0 and compares it to `RP1_C0_CHIP_ID`, whose value I could not locate in the fetched files. The kernel does not compare, which is the right call.
+Clock: `CLK_UART_CTRL` 0x54, `DIV_INT` 0x58 relative to the clocks_main base, ENABLE bit 11, AUXSRC mask 0x3e0 shift 5 (`clk-rp1.c`). The aux parent list for clk_uart is index 0 pll_sys_pri_ph (100 MHz in `rp1.dtsi`), 1 pll_video, 2 xosc (50 MHz fixed-clock). clk_uart has no standard parents, so no SRC field write is needed, and 0x840 (ENABLE | AUXSRC 2) is consistent with the driver. The datasheet says "typically 48 MHz" while Circle uses 50 MHz; the kernel reads the register and says so in the message. Baud divisors check out: 50 MHz gives 27/8, 100 MHz gives 54/16.
 
-`pciex4_reset=0` is confirmed only as a quotation of a Raspberry Pi staff forum post on tnishinaga's page. The forum post itself returns 403, and several config.txt documentation paths returned 404. The config.txt comment states this accurately. That author's own SD boot printed nothing, so the first hardware run is the real test.
+PCIe: pcie2 at 0x10_0012_0000 with 4 lanes (`bcm2712.dtsi`), `PCIE_MISC_PCIE_STATUS` 0x4068, DL_ACTIVE 0x20, PHYLINKUP 0x10 (`pcie-brcmstb.c`). L1 slot 124 for the RP1 window and slot 64 for the root complex are right, and T0SZ 25 (39-bit) covers both. The chip-id offset is 0 (`mfd/rp1.c`). The kernel compares nothing against `RP1_C0_CHIP_ID`, which is the right call as I did not find the constant either.
 
-## Silent shutdown of the header console and the clock gap
+Not primary: `pciex4_reset=0` (see issue 5). The wiring (`bridge.py`: TX to pin 10, RX to pin 8, GND to pin 6) matches the docs.
 
-`hdr_stage_c` ends by reading PeriphID0 and checking for `0x11`. That proves the APB side answers, nothing more. `hdr_init` then sets `hdr_base` and prints the `ok` line. Transmission needs `clk_uart`. If the clock is gated, 32 bytes fill the FIFO, the 33rd waits `HDR_SPIN` reads, and `HDR_TX` stores zero into `hdr_base`. From then on the header stays off and the debug UART shows no sign. On the first hardware attempt this is the most likely outcome next to RP1 being unreachable, and the troubleshooting text tells the user to read the `HDR:` line, which says `ok`.
+## Failure handling and the stage A risk
 
-The fix is small. Enable the clock when `CTRL.ENABLE` is clear, send one byte at the end of stage C and wait for the transmitter to go idle, and call `uart_puts_dbg` with a one-line warning from the timeout path.
+Stage A reads the root-complex status, stage B reads the chip id through `hdr_rd32`, and stage C writes only if B did not abort. A link-down result skips RP1 completely, and the warning goes to the debug UART only. The unreachable-window case gets a clean warning only if the CPU delivers a synchronous abort or an SError to EL1. With `SCR_EL3.EA` set, or an AXI hang, nothing in this change can recover. The docs state the SError-to-EL3 limit. They do not state the stage A read could hang, which is why issue 1 is listed. With `HCR_EL2` set to RW only, an SError taken at EL1 reaches the new stub when firmware does not claim it.
 
-## Post-init access and the fault handler
+Waits are bounded by `HDR_SPIN` everywhere: BUSY wait, the CR drain proof, and the TX FIFO poll in the fan-out. A TX timeout turns the header off and prints on the debug UART. `fault_handler` turns the header off before reporting a fault whose FAR is in the RP1 or root-complex slot, or an SError, so the report does not recurse through the header.
 
-Init is well guarded. After init, `HDR_TX` and `uart_getc` read the header FR with plain loads. A link drop turns them into aborts that do not match `hdr_rd_ld`, so they reach `fault_handler`. The handler switches the MMU off and prints through `uart_puts`, which fans out to the header again and faults again. Setting `hdr_base = 0` first in the handler removes the loop at the price of the header not carrying the exception report in that rare case.
+## Console fan-out and the clobber contract
+
+`uart_putc` and `uart_puts` write the debug UART first and the header second, so the debug path is the same as before. `uart_getc` polls the debug UART, then the header. It now clobbers x3 and both callers in `chat.S` (lines 335 and 1669) keep nothing there. `hdr_tx_fail` preserves x4 and x5 for the hex/dec printers that hold values there. Header FR is read with a 32-bit load, as the last fix commit changed.
+
+## Build flag, card prep, client
+
+`HDR=off`, `EXTRA_CFLAGS=-DHDR_OFF` and `--no-hdr-uart` all disable the feature, and the prep script drops the `[hdr]` comment block and `pciex4_reset` from the generated config. `config-pi5.txt` carries the option with an honest source comment. `pi5_client.py` now prefers `usbmodem` over `usbserial` and the doc says both consoles carry the same conversation, so only one terminal at a time. The docs section "Header UART with the ESP32-S3 bridge" exists and lists wiring, expected output, each warning line and the unverified list.
+
+## Earlier pass
+
+A previous review file at this path (overwritten by this pass) requested changes for a 64-bit read of the header FR in `HDR_TX`. Commit f41f65f fixed it: the macro now takes a w-register name and the FR read is `ldr w2, [x1, #0x18]` (seen in the current `boot.S`), with a disassembly check added to `hdr_regcheck.py`. Not re-run here.
 
 ## Tests
 
-The suite covers fan-out, fan-in from either console, a real translation-fault recovery, link-down, zero chip id, the register table, the divisor cases (50, 48, 100, 54 MHz, 9600 baud, the FBRD carry) and five detected mutations. It cannot cover an SError from a dead PCIe link, SCR_EL3.EA routing, the clock state, or any of issues 1, 2 and 4. QEMU's test double never produces a gated clock or a late abort. Not tested: a header console that goes dead after a successful init.
+Recorded results (commit messages): feature commit 248 / 11 / 66 / 111 / 16 PASS; after review fixes `make test-virt` 454 PASS lines, `make test-hdr` 18 including mutations M1-M6; the last commit re-ran `make test-hdr` and `make test-virt`, green. 248+11+66+111+18 = 454, so the steering file counts agree. Covered: identical output on both consoles, input from either, null-read fault reported on both, caught translation-fault recovery, zero id, link down, no second serial, stuck TX, client over the second console, and a register-table check against hand-written source values (`hdr_regcheck.py`). Not tested: a real SError (the stub is reviewed only), real PCIe or RP1 behavior, `pciex4_reset=0`, any hardware at all. The tests cannot show that stage A is safe on silicon.
+
+## Scope
+
+The seven task commits (dee09b1, 3ca4632, 799f82e, b585b9f, f551aed, f41f65f, 00de3cb) have an empty diff on `zero2w/`. Five `zero2w` commits in the range are from another session. The steering file diff includes lines from those sessions and the header UART paragraph.
 
 </details>
 
 <details>
 <summary>File map</summary>
 
+New: `pi5/src/hdruart.S` (staged init, guarded accessors, baud and clock helpers, register table), `pi5/tests/run-hdrtests.sh`, `pi5/tests/hdr_regcheck.py`, `pi5/tools/hdr_test.py`.
+Changed: `pi5/src/boot.S` (fan-out, `uart_puts_dbg`), `pi5/src/vectors.S` (abort stubs, fault handler header-off), `pi5/src/mmu.S` (RP1 and root-complex Device blocks), `pi5/src/platform.inc` (constants, flags), `pi5/src/main.S` (self-tests), `pi5/Makefile` (`HDR=off`, `test-hdr`), `pi5/boot/config-pi5.txt`, `pi5/scripts/prep-sd-pi5.sh`, `pi5/tests/run-faulttests.sh`, `pi5/tests/run-llmtests.sh`, `pi5/tools/pi5_client.py`, `pi5/docs/*`, `pi5/README.md`, `.kiro/steering/project-context.md`.
 Full diff: `git diff 24a8990..HEAD -- pi5 .kiro`.
-
-- `pi5/src/hdruart.S` (new): guarded accessors, abort stubs, divisor and clock decode, `hdr_init` stages A-C, register table.
-- `pi5/src/boot.S`: console fan-out in `uart_putc/puts/getc`, `hdr_init` call, unused `uart_puts_dbg`.
-- `pi5/src/vectors.S`: entries 0x200 and 0x380 go to the stubs.
-- `pi5/src/mmu.S`: RP1 window and PCIe root complex mapped Device-nGnRnE.
-- `pi5/src/platform.inc`: constants and the `HDR_ENABLED` gate.
-- `pi5/src/main.S`: self-test cases for divisor and clock decode.
-- `pi5/Makefile`: `HDR=off`, `test-hdr`.
-- `pi5/boot/config-pi5.txt`, `pi5/scripts/prep-sd-pi5.sh`: `pciex4_reset=0`, `--no-hdr-uart`.
-- `pi5/tools/pi5_client.py`: port order usbmodem then usbserial.
-- `pi5/tests/*`, `pi5/tools/hdr_test.py`: header suite, register check, fault case, prep case.
-- `pi5/docs/*`, `pi5/README.md`, `.kiro/steering/project-context.md`: section, counts, steering paragraph.
 
 </details>

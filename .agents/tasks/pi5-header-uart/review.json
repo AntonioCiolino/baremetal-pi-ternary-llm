@@ -1,13 +1,8 @@
-{
-  "verdict": "CHANGES_REQUESTED",
-  "findings": [
-    "Silent header shutdown (confirmed, blocking): HDR_TX clears hdr_base on a TX timeout with no message, and hdr_init prints '... ok' before any transmit is proven. Warn on the debug UART on timeout and verify the transmitter drains in stage C before claiming ok.",
-    "clk_uart never enabled, UART0 reset unchecked (likely): if CTRL.ENABLE is clear the code assumes 50 MHz but the UART has no clock, so TX dies silently. Enable clk_uart (AUXSRC 2, DIV_INT 1, ENABLE) or report 'clock off' and keep the header off; check the RESETS block.",
-    "Clock rate not measured (confirmed, non-blocking): source rates come from Linux rp1.dtsi assigned-clock-rates, datasheet says typically 48 MHz; a wrong rate gives garbage with an ok line. Read it with the frequency counter or flag the assumption in the boot line.",
-    "Unguarded steady-state header access (likely): HDR_TX and uart_getc read header FR directly; a link drop after init aborts into fault_handler, whose uart_puts hits the header again (recursive fault, hang). Clear hdr_base at the top of fault_handler or print on the debug UART first.",
-    "Dead uart_puts_dbg (confirmed, low): no caller. Remove it or use it for the timeout warning.",
-    "hdr_regcheck.py covers only the four table entries (confirmed, low): HDR_UART0_BASE, PCIE_RC_BASE+0x4068, HDR_SYSINFO, clock offsets 0x54/0x58 and the mmu.S L1 slots are unchecked. Add them.",
-    "Docs (confirmed, low): the pad offset 4+4n is now confirmed by the datasheet PADS_BANK0 table (GPIO14 0x3c, GPIO15 0x40), drop it from the unverified list. pciex4_reset=0 remains backed only by the quoted forum post; the plan's tnishinaga/pi5_hack config.txt path returned 404 for me."
-  ],
-  "reviewDoc": "/Users/antoniociolino/baremetal-pi-ternary-llm/.agents/tasks/pi5-header-uart/review.md"
-}
+{"verdict": "APPROVED", "findings": [
+"Stage A root-complex status read (PCIE_RC_BASE+0x4068) may hang rather than abort if firmware leaves the pcie2 bridge in reset (possible; pcie-brcmstb.c warns of hangs on shut-down controllers). Add to the docs' Not verified list and point to --no-hdr-uart as the escape.",
+"A clk_uart left enabled by firmware on an unsupported source or odd DIV_INT falls back to an assumed 50 MHz; the CR drain test passes at any baud, so 'ok assumed' can still produce garbage on the bridge (likely). Document that reading; consider 48 MHz fallback follow-up.",
+"Stage C does read-modify-writes after a chip id of 0 or 0xFFFFFFFF without abort (possible); the PID0 check keeps the console off, no action beyond awareness.",
+"RX polling and later TX are not individually guarded; a link drop after boot ends in a fault report (header switched off first) or an SError to fault_handler (confirmed, documented).",
+"pciex4_reset=0 has no official source: confirmed only in tnishinaga/pi5_hack develop-branch config.txt and a quoted staff forum post; the author's own SD boot with it printed nothing (confirmed, documented). Treat first hardware run as the test.",
+"pi5_client.py default port glob /dev/cu.usbmodem* can match other CDC devices (confirmed, minor); pass --port when several are attached."
+], "reviewDoc": "/Users/antoniociolino/baremetal-pi-ternary-llm/.agents/tasks/pi5-header-uart/review.md"}
