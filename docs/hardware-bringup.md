@@ -125,3 +125,7 @@ behind `/reboot`, and every speed figure.
 - `screen`: exit with Ctrl-A K Y. Ctrl-A X locks the session; if the port stays busy, `pkill screen`.
 - Card layout that worked: all packed models on the 32 GB card under their own names; switch with
   the `initramfs` line in `config.txt` and reboot.
+- First timing on hardware (Falcon-E-1B-Instruct, 4 cores, gpu_mem=16, RTIM fix): boot to prompt
+  27 s (mostly the firmware reading 453 MiB from SD). `What is the capital of France?` ->
+  `The capital of France is Paris.`, `time: prompt 53 tok 45135 ms, reply 8 tok 6852 ms, 1.1 tok/s`
+  (QEMU: 0.94 tok/s). Prompt tokens cost about the same as reply tokens (fed one at a time).

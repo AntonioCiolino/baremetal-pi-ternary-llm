@@ -82,4 +82,4 @@ Running on old Apple Watch S3/S4 hardware was judged impractical (secure boot, u
 - Packed models: bitnet_b1_58-large 221,424,960 bytes, TriLM 560M 242,288,832 bytes. Budget at ctx 2048: KV 157,286,400 / 133,693,440 bytes, scratch 229,440 / 283,136 bytes, both fit below RAM_END. Details in `docs/size-report.md`.
 - Greedy match vs fp32 HF reference: bitnet 6/6, TriLM 5/6 (near tie from int8 embedding/head); tokenizer 39/39.
 - Versus llm.asm (x86-64, ~24 KB): different ISA and design, design reference only.
-- Verified on hardware (2026-11-28): boot, 4 cores, `gpu_mem=16` / RAM_END 496 MB, 210 PASS, a 453 MiB `initramfs` file, UART TX and RX. Still unmeasured: real tok/s.
+- Verified on hardware (2026-11-28): boot, 4 cores, `gpu_mem=16` / RAM_END 496 MB, 210 PASS, a 453 MiB `initramfs` file, UART TX and RX. Real speed, Falcon-E-1B-Instruct on 4 cores: 1.1 tok/s reply, about 1.2 tok/s prompt, boot to prompt 27 s.
