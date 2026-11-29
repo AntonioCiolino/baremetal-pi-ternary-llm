@@ -7,6 +7,7 @@
 //                                   "ternary L1" and "ternary DRAM" use the default kernel (v4)
 //   ternary DRAM 1 core / 4 cores   ternary_dot_packed2 streaming the model file as 2048-weight
 //                                   rows (what a matvec over the whole model can reach)
+//   DRAM pf256 / pf512 / pf1024     the same on 4 cores with prfm that many bytes ahead
 //   dispatch 4 cores                microseconds per smp_run of an empty job (the cost the engine
 //                                   pays about 170 times per token)
 //   matvec up 4 cores               the engine's real path (bitlin: smp_run, tmv_job, ternary_matvec)
@@ -23,10 +24,11 @@
 .equ L1_REPS,  2048                 // 2048 * 16 KB = 32 MB of packed weights per core
 .section .text
 bench_run:
-    stp     x29, x30, [sp, #-64]!
+    stp     x29, x30, [sp, #-80]!
     stp     x19, x20, [sp, #16]
     stp     x21, x22, [sp, #32]
     stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
     bl      model_locate            // w0 status, x1 base, x2 size
     cbnz    w0, 90f
     mov     x19, x1
@@ -135,6 +137,20 @@ bench_run:
     adr     x0, m_d4
     lsl     x1, x23, #2
     bl      bench_rate
+    // 6b. the same with software prefetch 256 / 512 / 1024 bytes ahead
+    adr     x25, pf_tab
+69: ldr     x3, [x25], #16
+    cbz     x3, 68f
+    mrs     x21, cntvct_el0
+    adr     x0, bench_tdram_k
+    mov     x1, x19
+    mov     x2, x23
+    bl      smp_run
+    ldur    x0, [x25, #-8]
+    lsl     x1, x23, #2
+    bl      bench_rate
+    b       69b
+68:
     // 7. dispatch: 2000 empty jobs
     mov     x20, #2000
     mrs     x21, cntvct_el0
@@ -181,7 +197,8 @@ bench_run:
 99: ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
     ldp     x23, x24, [sp, #48]
-    ldp     x29, x30, [sp], #64
+    ldp     x25, x26, [sp, #64]
+    ldp     x29, x30, [sp], #80
     ret
 // bench_rate(x0 = label, x1 = bytes; x21 = start tick) prints "<label><MB/s> MB/s".
 // Uses x22, x24 (saved by bench_run).
@@ -345,13 +362,17 @@ bench_tl1_v3:
 // bench_tdram(x0 = share, x1 = base, x2 = chunk): ternary_dot_packed2 over 512-byte rows of the
 // model file in [base + share*chunk, + chunk); chunk is a multiple of 512.
 bench_tdram:
+    ldr     x3, =ternary_dot_packed2
+// bench_tdram_k: bench_tdram with the kernel in x3 (it keeps x4-x6).
+bench_tdram_k:
     stp     x29, x30, [sp, #-16]!
+    mov     x6, x3
     madd    x4, x0, x2, x1
     add     x5, x4, x2
 1:  ldr     x0, =bench_act
     mov     x1, x4
     mov     x2, #BW_NB
-    bl      ternary_dot_packed2
+    blr     x6
     add     x4, x4, #BW_ROW
     cmp     x4, x5
     b.lo    1b
@@ -372,6 +393,12 @@ m_v1:      .asciz "ternary v1 L1 1 core   "
 m_v4:      .asciz "ternary v1 L1 4 cores  "
 m_d1:      .asciz "ternary DRAM  1 core   "
 m_d4:      .asciz "ternary DRAM  4 cores  "
+m_p2:      .asciz "DRAM pf256    4 cores  "
+m_p5:      .asciz "DRAM pf512    4 cores  "
+m_p10:     .asciz "DRAM pf1024   4 cores  "
+.balign 8
+pf_tab:    .quad ternary_dot_packed2_pf256, m_p2, ternary_dot_packed2_pf512, m_p5
+           .quad ternary_dot_packed2_pf1024, m_p10, 0, 0
 m_mbs:     .asciz " MB/s\r\n"
 m_disp:    .asciz "dispatch      4 cores  "
 m_mv:      .asciz "matvec up     4 cores  "

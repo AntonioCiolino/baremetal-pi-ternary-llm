@@ -36,6 +36,9 @@
 .global ternary_dot_packed2_v1
 .global ternary_dot_packed2_v2
 .global ternary_dot_packed2_v3
+.global ternary_dot_packed2_pf256
+.global ternary_dot_packed2_pf512
+.global ternary_dot_packed2_pf1024
 
 .section .text
 
@@ -137,7 +140,8 @@ ternary_dot_i8:
 // product (|p| <= 128) per group, so the accumulators are widened into v0/v1 every 128 groups
 // (at most 16384). 14 NEON operations per 64 weights instead of 26 (v3); the integer result is
 // identical. Clobbers x0-x3, v0-v7, v16-v31 (no callee-saved registers, no stack).
-ternary_dot_packed2:
+.macro TDOT4 name, pf
+\name:
     movi    v0.16b, #0
     movi    v1.16b, #0
     cbz     x2, 5f                      // nblocks == 0: no loads at all
@@ -156,7 +160,11 @@ ternary_dot_packed2:
     lsr     x3, x2, #2
     and     x2, x2, #3
     cbz     x3, 3f
-4:  ldr     q20, [x1], #16
+4:
+.if \pf
+    prfm    pldl1keep, [x1, #\pf]
+.endif
+    ldr     q20, [x1], #16
     ld1     {v16.16b, v17.16b, v18.16b, v19.16b}, [x0], #64
     and     v21.16b, v20.16b, v23.16b   // blocks 0, 1
     ushr    v22.16b, v20.16b, #4        // blocks 2, 3
@@ -203,6 +211,16 @@ ternary_dot_packed2:
     addv    s0, v0.4s
     fmov    w0, s0
     ret
+.endm
+#ifndef PF_DIST
+#define PF_DIST 0
+#endif
+// Default kernel: prefetch distance PF_DIST bytes ahead in the packed stream (0: none; prfm never
+// faults, so reading past the row is harmless). The _pfN copies exist for /bench (ternary DRAM pf).
+TDOT4 ternary_dot_packed2, PF_DIST
+TDOT4 ternary_dot_packed2_pf256, 256
+TDOT4 ternary_dot_packed2_pf512, 512
+TDOT4 ternary_dot_packed2_pf1024, 1024
 // ternary_dot_packed2_v3 (default before v4, kept for /bench): v2's arithmetic (cmtst masks from the packed byte, 16-bit
 // sadalp sums of "nonzero" and "-1" activations, dot = nonzero - 2 * minus) with one 16-bit
 // accumulator per block and sum (8 instead of 2) and the four blocks of a group interleaved, so an

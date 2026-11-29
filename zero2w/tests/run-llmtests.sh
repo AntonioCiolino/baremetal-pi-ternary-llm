@@ -408,6 +408,15 @@ g_chat_system() {
         echo "PASS chat system-turn cache mutation detected"
     fi
 }
+# Line editor: the up arrow recalls the previous line, other escape sequences are dropped
+# (tools/lineedit_test.py on tiny-base).
+g_chat_lineedit() {
+    if "$PY" tools/lineedit_test.py "$T/tiny-base.bin" $CK >"$T/chat-lineedit.txt" 2>&1; then
+        cat "$T/chat-lineedit.txt"
+    else
+        cat "$T/chat-lineedit.txt"; fail "chat line editor"
+    fi
+}
 g_chat_instructsmall() {
     if ct chat-instructsmall.txt tiny-instructsmall "the world|in a|hello in|of the" $CK --maxgen 8 --maxgen-i 12 --expect-reset; then
         echo "PASS chat tiny-instructsmall reset"
@@ -491,7 +500,7 @@ g_nomodel() {
         fail "chat without a model"
     fi
 }
-GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-system chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
+GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-system chat-lineedit chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
 pids=""
 for g in $GROUPS_ORDER; do
     case $g in
@@ -509,6 +518,7 @@ for g in $GROUPS_ORDER; do
         chat-odd) f=g_chat_odd ;;
         chat-instruct) f=g_chat_instruct ;;
         chat-system) f=g_chat_system ;;
+        chat-lineedit) f=g_chat_lineedit ;;
         chat-instructsmall) f=g_chat_instructsmall ;;
         chat-notmpl) f=g_chat_notmpl ;;
         chat-cap) f=g_chat_cap ;;

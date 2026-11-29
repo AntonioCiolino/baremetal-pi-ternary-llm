@@ -99,7 +99,7 @@ Four cores, `gpu_mem=16`, serial console at 115200.
 | `make test` | 211 PASS, `SELFTEST PASS` |
 | `make test-faults` | 11 PASS (10 forbidden accesses plus the `gpu_mem` check) |
 | `make test-model` | 51 PASS |
-| `make test-llm` | 55 PASS in about 5 s |
+| `make test-llm` | 56 PASS in about 5 s |
 | `make test-llm-real` | four real models, about 6 minutes |
 
 ## Model quality against the fp32 reference (QEMU, 6 greedy prompts)

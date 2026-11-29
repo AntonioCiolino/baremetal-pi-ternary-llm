@@ -18,6 +18,8 @@
 //     token stops the reply if it starts with a space; a token containing a newline stops
 //     it once anything other than spaces has been printed. The stopping token is neither
 //     printed nor fed, so the context ends with the reply. CHAT_MAXGEN is still a hard cap.
+//   - line editing: Backspace/DEL; the up arrow recalls the previous line, other escape sequences
+//     (arrow keys, function keys) are dropped.
 //   - "/help" and "/reboot" are handled by cli_dispatch in helper.S before the lines below.
 //   - "/context" on its own line prints the whole current context as text (decoded token by token,
 //     control tokens that decode to nothing as <id>) from the token log chat_ctxlog, then ctx=.
@@ -348,6 +350,8 @@ chat_main:
     ldr     x23, =chat_line
     mov     x22, #0                 // length
 11: bl      uart_getc
+    cmp     w0, #27
+    b.eq    120f                    // ESC: arrow keys and other escape sequences
     cmp     w0, #'\r'
     b.eq    14f
     cmp     w0, #'\n'
@@ -371,6 +375,36 @@ chat_main:
     add     x22, x22, #1
     bl      uart_putc
     b       11b
+    // ESC [ or ESC O, parameter bytes, one final byte 0x40..0x7E. Up (A) replaces the line with
+    // the previous one; every other sequence is dropped.
+120: bl     uart_getc
+    cmp     w0, #'['
+    b.eq    121f
+    cmp     w0, #'O'
+    b.ne    11b
+121: bl     uart_getc
+    cmp     w0, #0x40
+    b.lo    121b
+    cmp     w0, #'A'
+    b.ne    11b
+122: cbz    x22, 123f               // erase the current line on the terminal
+    sub     x22, x22, #1
+    adr     x0, m_bs
+    bl      uart_puts
+    b       122b
+123: ldr    x0, =chat_prev_n
+    ldr     x0, [x0]
+    cbz     x0, 11b
+125: ldr    x1, =chat_prev_n
+    ldr     x1, [x1]
+    cmp     x22, x1
+    b.hs    11b
+    ldr     x1, =chat_prev
+    ldrb    w0, [x1, x22]
+    strb    w0, [x23, x22]
+    add     x22, x22, #1
+    bl      uart_putc
+    b       125b
 14: adr     x0, m_nl
     bl      uart_puts
     // drop trailing spaces, so "/time " is still a command (and prompts carry no trailing blank)
@@ -381,7 +415,12 @@ chat_main:
     b.ne    16f
     mov     x22, x2
     b       15b
-16:
+16: ldr     x0, =chat_prev          // keep the line for the up arrow
+    mov     x1, x23
+    mov     x2, x22
+    bl      chat_cat
+    ldr     x0, =chat_prev_n
+    str     x22, [x0]
     mov     x0, x23                 // /help, /reboot (helper.S)
     mov     x1, x22
     bl      cli_dispatch
@@ -1422,6 +1461,10 @@ m_tg:       .asciz "CHAT gen:"
 .section .bss
 .balign 16
 chat_line:     .skip CHAT_LINE
+chat_prev:     .skip CHAT_LINE      // last entered line (up arrow)
+.balign 8
+chat_prev_n:   .skip 8
+.balign 16
 chat_ids_buf:  .skip (CHAT_IDS_I * 4)
 chat_gen_buf:  .skip (CHAT_GENMAX * 4 + 16)
 chat_text:     .skip CHAT_TEXT
