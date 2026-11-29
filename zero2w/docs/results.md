@@ -93,6 +93,11 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     Falcon story (sampled, ctx 90-537): 447 tokens at 4.0 tok/s, ternary 207 ms per token (was
     219), 59.0 C after it, flags 0; coherent text. Card setting; the performance work on this board
     ends here.
+    Other models on this setting (greedy `The capital of France is` from a fresh boot, all equal to the
+    host simulation of the prompt loop, so batched prefill is confirmed on real models): BitNet
+    " Paris." ctx 8, 8.1 tok/s; TriLM 560M act8 " the most important city in the country." ctx 13,
+    11.2 tok/s; TriLM 830M act8 " the largest city in the country, and it's also one of the most
+    beautiful." ctx 22, 7.1 tok/s. Falcon 399-token reply at ctx 337-752: 3.8 tok/s, 53.1 C, flags 0.
   - Final card check (2026-11-29, all four partitions, core 400, sampling temp 0.70 / top-k 40 by
     default): Falcon-E-1B 3.6 tok/s ("The capital of France is Paris."), BitNet 7.2 tok/s (" the city
     of Paris."), TriLM 560M (int8 activations) 10.1 tok/s, TriLM 830M (int8 activations) 6.3-6.4 tok/s.
