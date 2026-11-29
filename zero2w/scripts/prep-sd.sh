@@ -118,7 +118,8 @@ strip_clocks() {
     sed -e '/^# >>> clocks/,/^# <<< clocks/d' -e '/^# Hold the ARM at 1000 MHz/d' -e '/^force_turbo=/d' \
         -e '/^arm_freq_min=/d' "$1"
 }
-if [ -n "$MODEL" ] && [ ! -f "$MODEL" ]; then echo "model not found: $MODEL" >&2; exit 1; fi
+# --kernel-only never touches the model (FastDisk may be unmounted then).
+if [ $KONLY = 0 ] && [ -n "$MODEL" ] && [ ! -f "$MODEL" ]; then echo "model not found: $MODEL" >&2; exit 1; fi
 # Refuse an obviously wrong target: on macOS a mounted volume must be FAT (msdos).
 case $TARGET in
     /Volumes/*)
