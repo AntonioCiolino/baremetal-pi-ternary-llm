@@ -38,7 +38,7 @@ ctx=46/2048
   A *continuation* model continues text ("The capital of Italy is" gives " Rome."). It does not follow
   instructions; it suits prompts built by a program. The *instruct* model answers questions and keeps a
   multi-turn conversation.
-- **Prompt loop** on the serial console with `/help`, `/clear`, `/context`, `/system`, `/time` and `/reboot`.
+- **Prompt loop** on the serial console with `/help`, `/clear`, `/context`, `/system`, `/time`, `/temp`, `/topk`, `/seed` and `/reboot`. Greedy by default; `/temp 0.8` turns on top-k sampling (k 40, `/topk N`), `/seed N` makes a reply repeatable.
   Continuation models get a repetition penalty and stop after one sentence. The instruct model gets its
   chat template and a system prompt, and stops at its end-of-turn token.
 - **All four cores** split every matrix-vector product by fixed row ranges, so results are bit-identical to
@@ -114,8 +114,8 @@ expected output and fallbacks: [docs/hardware-bringup.md](docs/hardware-bringup.
 | [docs/debugging.md](docs/debugging.md) | QEMU and GDB |
 
 ## Numbers
-- Kernel: 37,844 bytes (`build/kernel8.img`, includes the 211-case self-test), about 8,000 lines of assembly.
-- Tests: `make test` 211 PASS lines, `make test-faults` 11, `make test-model` 51, `make test-llm` 49 checks
+- Kernel: 38,164 bytes (`build/kernel8.img`, includes the 211-case self-test), about 8,000 lines of assembly.
+- Tests: `make test` 211 PASS lines, `make test-faults` 11, `make test-model` 51, `make test-llm` 53 checks
   in about 5 s, `make test-llm-real` all four real models in about 6 minutes.
 
 ## Related work and credits

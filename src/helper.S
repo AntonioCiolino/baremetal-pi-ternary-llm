@@ -74,5 +74,8 @@ m_help:     .ascii "Commands (a line that is not one of these is sent to the mod
             .ascii "  /time      toggle prompt/reply timing after each reply\r\n"
             .ascii "  /system    show the system prompt; /system <text> sets it, /system off\r\n"
             .ascii "             removes it (both empty the context; instruct models only)\r\n"
+            .ascii "  /temp X    sampling temperature 0..2 (0 = greedy, the default); /temp shows\r\n"
+            .ascii "  /topk N    sample from the N most likely tokens (1..64, default 40)\r\n"
+            .ascii "  /seed N    restart the random sequence (repeatable replies)\r\n"
             .asciz "  /reboot    restart the board\r\n"
 m_reboot:   .asciz "rebooting...\r\n"

@@ -215,7 +215,8 @@ build_all "build/llm|-DLLM_JOB" "build/llm-1c|-DLLM_JOB -DSINGLE_CORE" "build/ll
     "build/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "build/chat-t-nopen|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOPEN" \
     "build/chat-t-notmpl|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOTMPL" "build/chat-full|-DCHAT_TRACE" \
     "build/chat-t-capnostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_CAPNOSTOP" \
-    "build/chat-t-nosys|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSYS"
+    "build/chat-t-nosys|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSYS" \
+    "build/chat-t-sampmut|-DNO_SELFTEST -DCHAT_TRACE -DSAMP_MUTATE"
 "$PY" tools/gen_tiny_model.py --all "$T" || fail "gen_tiny_model.py"
 TOK=1,17,42,99,250,3,7
 NG=8
@@ -407,6 +408,34 @@ g_chat_notmpl() {
 }
 # Cap handling: with --maxgen-i 3 the turns hit the cap, the stop id is fed anyway, and the next
 # turn must match the simulation; the -DCHAT_CAPNOSTOP kernel (old behaviour) must not.
+# Sampling (/temp, /topk, /seed): settings lines and bad values on tiny-base with top-k 1 (must equal
+# greedy, strict replay); on tiny-int4 (near-flat logits) every sampled token must be in the
+# reference top-k, the same seed and context must repeat the reply and different seeds must vary;
+# the instruct loop samples too. The -DSAMP_MUTATE kernel (bottom-k) must fail the top-k replay.
+SAMP_TURNS="/temp 1|/topk 8|/seed 7|the world|/clear|/seed 7|the world|/clear|/seed 1|the world|/clear|/seed 2|the world|/clear|/seed 3|the world"
+g_chat_sample() {
+    if ct chat-samp-base.txt tiny-base "/temp|/temp 1.5|/topk 1|the world|/temp 3|/topk 0|/temp 0.123|/seed|/temp 0|/topk|in a" \
+        $CK --replay --maxgen 8; then
+        echo "PASS chat sampling settings, top-k 1 equals greedy"
+    else
+        cat "$T/chat-samp-base.txt"; fail "chat sampling settings"
+    fi
+    if ct chat-samp-int4.txt tiny-int4 "$SAMP_TURNS" $CK --replay --maxgen 8 --expect-same 0,1 --expect-varied 0,2,3,4; then
+        echo "PASS chat sampling top-k, same seed repeats, seeds vary"
+    else
+        cat "$T/chat-samp-int4.txt"; fail "chat sampling top-k / seed"
+    fi
+    if ct chat-samp-instr.txt tiny-instruct "/temp 1.2|/topk 5|the world|in a|/clear|hello in" $CK --replay --maxgen 8 --maxgen-i 12; then
+        echo "PASS chat sampling on an instruct model"
+    else
+        cat "$T/chat-samp-instr.txt"; fail "chat sampling on an instruct model"
+    fi
+    if ct chat-samp-mut.txt tiny-int4 "$SAMP_TURNS" build/chat-t-sampmut/kernel8.img --replay --maxgen 8; then
+        fail "SAMP_MUTATE kernel passed the top-k replay (sampling not tested)"
+    else
+        echo "PASS chat sampling mutation detected"
+    fi
+}
 g_chat_cap() {
     if ct chat-cap.txt tiny-instruct "the world|in a|hello in" $CK --maxgen 8 --maxgen-i 3; then
         echo "PASS chat cap"
@@ -446,7 +475,7 @@ g_nomodel() {
         fail "chat without a model"
     fi
 }
-GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-system chat-instructsmall chat-notmpl chat-cap tie nomodel"
+GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-system chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
 pids=""
 for g in $GROUPS_ORDER; do
     case $g in
@@ -467,6 +496,7 @@ for g in $GROUPS_ORDER; do
         chat-instructsmall) f=g_chat_instructsmall ;;
         chat-notmpl) f=g_chat_notmpl ;;
         chat-cap) f=g_chat_cap ;;
+        chat-sample) f=g_chat_sample ;;
         tie) f=g_tie ;;
         nomodel) f=g_nomodel ;;
     esac

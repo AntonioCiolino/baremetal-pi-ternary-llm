@@ -26,6 +26,12 @@
 //     prints "context cleared" and "ctx=0/<ctx>". Otherwise the context persists.
 //   - "/time" toggles a per-reply line "time: prompt P tok A ms, reply G tok B ms, T.t tok/s"
 //     after ctx= (ARM generic timer). Off at boot.
+//   - "/temp X" (0..2, two decimals) turns on top-k sampling at temperature X ("/temp 0", the
+//     default, is greedy and calls engine_argmax exactly as before); "/topk N" (1..64, default 40)
+//     sets k; "/seed N" restarts the xorshift64* sequence (seeded from cntvct_el0 at start), so a
+//     seed plus the same context repeats a reply. "/temp" or "/topk" alone prints
+//     "sampling temp=T topk=K" (plus " (greedy)" at 0). None of them touch the context.
+//     Sampling runs after the repetition penalty (chat_pick); top-k 1 always equals greedy.
 //   - "/system" prints the system prompt; "/system <text>" sets it and "/system off" removes it,
 //     both empty the context (the system turn belongs at the start) and print "system prompt
 //     set|off, context cleared" and ctx=0/N. Only instruct models whose template blob carries a
@@ -51,7 +57,7 @@
 // Build flags: -DCHAT_MAXGEN=n token cap per turn (default 64); -DCHAT_MAXGEN_I=n the cap for
 // instruct models (default 256); -DCHAT_NOPEN disables the penalty, -DCHAT_NOSTOP the sentence
 // stop (both for experiments); -DCHAT_NOTMPL (mutation test) sends instruct turns without the
-// template; -DCHAT_TRACE (tests) adds "CHAT prompt: <ids>" and "CHAT gen: <ids>" lines before ctx=.
+// template; -DSAMP_MUTATE (mutation test) samples from the k least likely tokens; -DCHAT_TRACE (tests) adds "CHAT prompt: <ids>" and "CHAT gen: <ids>" lines before ctx=.
 #include "model.inc"
 #ifndef CHAT_MAXGEN
 #define CHAT_MAXGEN 64
@@ -74,6 +80,8 @@
 .equ E_CTX,      64
 .equ E_LOG,      208
 .equ CHAT_LOGMAX, 4096              // token log for /context, entries (one per context position)
+.equ SAMP_KMAX,  64                 // largest /topk
+.equ SAMP_KDEF,  40                 // default /topk
 .equ CHAT_HIST,  64                 // repetition penalty window, tokens (power of two)
 .equ PEN_1_1,    0x3F8CCCCD         // 1.1f
 .global chat_main
@@ -227,6 +235,7 @@ chat_main:
     bl      chat_status
     ldr     x27, =chat_ids_buf
     ldr     x28, =chat_gen_buf
+    bl      chat_samp_init
 10: adr     x0, m_prompt
     bl      uart_puts
     // read a line
@@ -271,6 +280,13 @@ chat_main:
     mov     x1, x22
     bl      cli_dispatch
     cbnz    w0, 10b
+    mov     x0, x23                 // /temp, /topk, /seed (sampler)
+    mov     x1, x22
+    bl      chat_samp_cmd
+    cbz     w0, 17f
+    bl      chat_status
+    b       10b
+17:
     // "/clear": empty the context
     cmp     x22, #6
     b.ne    46f
@@ -498,7 +514,7 @@ chat_main:
 #ifndef CHAT_NOPEN
     bl      chat_penalize
 #endif
-    bl      engine_argmax
+    bl      chat_pick               // greedy (temp 0) or top-k sampling
     mov     w24, w0
     ldr     x1, =model_state
     ldr     w2, [x1, #S_EOS]
@@ -630,7 +646,7 @@ chat_main:
 #ifndef CHAT_NOPEN
     bl      chat_penalize
 #endif
-    bl      engine_argmax
+    bl      chat_pick               // greedy (temp 0) or top-k sampling
     mov     w24, w0
     ldr     x1, =model_state
     ldr     w2, [x1, #S_EOS]
@@ -851,6 +867,319 @@ chat_t_ms:
     udiv    x0, x0, x1
     ret
 // Prints "ctx=<x21>/<engine ctx>" and a newline. Uses x20, x21.
+// Sampling (/temp, /topk, /seed). chat_samp: +0 xorshift64 state, +8 temp in hundredths (0 =
+// greedy, the default), +12 top-k (1..SAMP_KMAX, default 40), +16 1/temp (float).
+// chat_samp_init seeds the state from cntvct_el0 (differs per boot on hardware) and resets temp
+// and top-k. Clobbers x0-x2.
+chat_samp_init:
+    mrs     x0, cntvct_el0
+    stp     x29, x30, [sp, #-16]!
+    bl      chat_seed
+    ldp     x29, x30, [sp], #16
+    ldr     x0, =chat_samp
+    str     wzr, [x0, #8]
+    mov     w1, #SAMP_KDEF
+    str     w1, [x0, #12]
+    ret
+// chat_seed(x0 = seed): state = splitmix64(seed), so nearby seeds give unrelated sequences
+// (never 0: xorshift would stick). Clobbers x0-x2.
+chat_seed:
+    ldr     x1, =0x9E3779B97F4A7C15
+    add     x0, x0, x1
+    eor     x0, x0, x0, lsr #30
+    ldr     x1, =0xBF58476D1CE4E5B9
+    mul     x0, x0, x1
+    eor     x0, x0, x0, lsr #27
+    ldr     x1, =0x94D049BB133111EB
+    mul     x0, x0, x1
+    eor     x0, x0, x0, lsr #31
+    ldr     x1, =0x9E3779B97F4A7C15
+    cmp     x0, #0
+    csel    x0, x1, x0, eq
+    ldr     x1, =chat_samp
+    str     x0, [x1]
+    ret
+// chat_rand() -> x0 = next 64-bit value (xorshift64*). Clobbers x1, x2.
+chat_rand:
+    ldr     x1, =chat_samp
+    ldr     x0, [x1]
+    eor     x0, x0, x0, lsr #12
+    eor     x0, x0, x0, lsl #25
+    eor     x0, x0, x0, lsr #27
+    str     x0, [x1]
+    ldr     x2, =0x2545F4914F6CDD1D
+    mul     x0, x0, x2
+    ret
+// chat_pick() -> w0 = next token from the current (penalised) logits. temp 0: engine_argmax.
+// Otherwise keep the top-k logits (descending; ties keep the lower index, NaN skipped, so top-k 1
+// equals the argmax), weight w_i = expf((l_i - l_max) / temp), draw u in [0,1) from 24 random
+// bits and return the first index whose running sum of weights exceeds u * sum.
+// Uses x20 = engine_state. Preserves x3-x28 and d8-d15.
+chat_pick:
+    ldr     x0, =chat_samp
+    ldr     w1, [x0, #8]
+    cbnz    w1, 1f
+    b       engine_argmax
+1:  stp     x29, x30, [sp, #-176]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     d8, d9, [sp, #64]
+    stp     d10, d11, [sp, #80]
+    stp     x3, x4, [sp, #96]
+    stp     x5, x6, [sp, #112]
+    stp     x7, x8, [sp, #128]
+    stp     x9, x10, [sp, #144]
+    stp     x11, x12, [sp, #160]
+    mov     x2, x20                 // engine_state (chat loop convention)
+    ldr     x19, [x2, #E_LOG]
+    ldr     x20, [x2, #E_V]
+    ldr     w21, [x0, #12]          // k
+    ldr     s8, [x0, #16]           // 1 / temp
+    ldr     x22, =chat_sidx
+    ldr     x23, =chat_sval
+    mov     x24, #0                 // entries kept
+    mov     x9, #0
+2:  cmp     x9, x20
+    b.hs    6f
+    ldr     s0, [x19, x9, lsl #2]
+#ifdef SAMP_MUTATE
+    fneg    s0, s0                  // mutation check: keeps the k least likely tokens
+#endif
+    fcmp    s0, s0
+    b.vs    5f                      // NaN
+    cmp     x24, x21
+    b.lo    3f
+    sub     x10, x21, #1
+    ldr     s1, [x23, x10, lsl #2]
+    fcmp    s0, s1
+    b.le    5f                      // not above the smallest kept (ties keep the earlier index)
+    b       4f                      // overwrite the last slot
+3:  mov     x10, x24
+    add     x24, x24, #1
+4:  cbz     x10, 45f                // shift smaller entries down
+    sub     x11, x10, #1
+    ldr     s1, [x23, x11, lsl #2]
+    fcmp    s1, s0
+    b.ge    45f
+    str     s1, [x23, x10, lsl #2]
+    ldr     w12, [x22, x11, lsl #2]
+    str     w12, [x22, x10, lsl #2]
+    mov     x10, x11
+    b       4b
+45: str     s0, [x23, x10, lsl #2]
+    str     w9, [x22, x10, lsl #2]
+5:  add     x9, x9, #1
+    b       2b
+6:  cbz     x24, 9f
+    ldr     s9, [x23]               // l_max
+    fmov    s10, wzr                // sum
+    mov     x11, #0
+7:  ldr     s0, [x23, x11, lsl #2]
+    fsub    s0, s0, s9
+    fmul    s0, s0, s8
+    bl      expf                    // clobbers v0-v5, w9, w10
+    str     s0, [x23, x11, lsl #2]
+    fadd    s10, s10, s0
+    add     x11, x11, #1
+    cmp     x11, x24
+    b.lo    7b
+    bl      chat_rand
+    lsr     x0, x0, #40
+    ucvtf   s0, x0
+    ldr     w1, =0x33800000         // 2^-24
+    fmov    s1, w1
+    fmul    s0, s0, s1
+    fmul    s0, s0, s10             // u * sum
+    fmov    s2, wzr
+    mov     x11, #0
+8:  ldr     s1, [x23, x11, lsl #2]
+    fadd    s2, s2, s1
+    fcmp    s2, s0
+    b.gt    85f
+    add     x11, x11, #1
+    cmp     x11, x24
+    b.lo    8b
+    sub     x11, x24, #1            // rounding: the last kept entry
+85: ldr     w0, [x22, x11, lsl #2]
+    b       99f
+9:  bl      engine_argmax           // only NaN logits: fall back
+99: ldp     x3, x4, [sp, #96]
+    ldp     x5, x6, [sp, #112]
+    ldp     x7, x8, [sp, #128]
+    ldp     x9, x10, [sp, #144]
+    ldp     x11, x12, [sp, #160]
+    ldp     d8, d9, [sp, #64]
+    ldp     d10, d11, [sp, #80]
+    ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x29, x30, [sp], #176
+    ret
+// chat_samp_cmd(x0 = line, x1 = length) -> w0 = 1 if the line was /temp, /topk or /seed (handled,
+// message printed), else 0. "/temp" or "/topk" alone shows the settings; "/temp X" (0..2, up to two
+// decimals; 0 = greedy), "/topk N" (1..64) and "/seed N" (decimal) set them. Bad values print the
+// usage line. Preserves x19-x28.
+chat_samp_cmd:
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    mov     x19, x0
+    mov     x20, x1
+    cmp     x20, #5
+    b.lo    90f
+    mov     x21, #0                 // which: 0 temp, 1 topk, 2 seed
+    adr     x0, s_temp
+    bl      chat_pfx5
+    cbnz    w0, 1f
+    mov     x21, #1
+    adr     x0, s_topk
+    bl      chat_pfx5
+    cbnz    w0, 1f
+    mov     x21, #2
+    adr     x0, s_seed
+    bl      chat_pfx5
+    cbz     w0, 90f
+1:  cmp     x20, #5
+    b.eq    20f                     // no argument
+    ldrb    w0, [x19, #5]
+    cmp     w0, #' '
+    b.ne    90f                     // e.g. "/temperature": not ours
+    add     x0, x19, #6
+    sub     x1, x20, #6
+    bl      chat_parse_num          // x0 = value * 100, w1 = 0 ok, w2 = 1 if a '.' was given
+    cbnz    w1, 80f
+    ldr     x3, =chat_samp
+    cmp     x21, #1
+    b.eq    11f
+    b.hi    12f
+    cmp     x0, #200                // /temp: 0 .. 2.00
+    b.hi    80f
+    str     w0, [x3, #8]
+    cbz     w0, 20f
+    scvtf   s0, w0
+    ldr     w1, =0x42C80000         // 100.0
+    fmov    s1, w1
+    fdiv    s0, s1, s0              // 1 / temp = 100 / hundredths
+    str     s0, [x3, #16]
+    b       20f
+11: cbnz    w2, 80f                 // /topk: whole number 1 .. SAMP_KMAX
+    mov     x1, #100
+    udiv    x0, x0, x1
+    cbz     x0, 80f
+    cmp     x0, #SAMP_KMAX
+    b.hi    80f
+    str     w0, [x3, #12]
+    b       20f
+12: cbnz    w2, 80f                 // /seed N
+    mov     x1, #100
+    udiv    x0, x0, x1
+    bl      chat_seed
+    adr     x0, m_seedset
+    bl      uart_puts
+    b       91f
+20: cmp     x21, #2                 // show settings ("/seed" alone: usage)
+    b.eq    80f
+    ldr     x21, =chat_samp
+    adr     x0, m_samp1
+    bl      uart_puts
+    ldr     w22, [x21, #8]
+    mov     w1, #100
+    udiv    w0, w22, w1
+    bl      uart_put_dec
+    mov     w0, #'.'
+    bl      uart_putc
+    mov     w1, #100
+    udiv    w0, w22, w1
+    msub    w22, w0, w1, w22        // hundredths
+    mov     w1, #10
+    udiv    w0, w22, w1
+    add     w0, w0, #'0'
+    bl      uart_putc
+    mov     w1, #10
+    udiv    w0, w22, w1
+    msub    w0, w0, w1, w22
+    add     w0, w0, #'0'
+    bl      uart_putc
+    adr     x0, m_samp2
+    bl      uart_puts
+    ldr     w0, [x21, #12]
+    bl      uart_put_dec
+    ldr     w2, [x21, #8]
+    adr     x1, m_greedy
+    adr     x0, m_nl
+    cmp     w2, #0
+    csel    x0, x1, x0, eq
+    bl      uart_puts
+    b       91f
+80: adr     x0, m_sampuse
+    bl      uart_puts
+91: mov     w0, #1
+    b       99f
+90: mov     w0, #0
+99: ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x29, x30, [sp], #48
+    ret
+// chat_pfx5(x0 = 5-char name, x19 = line) -> w0 = 1 if the line starts with it. Clobbers x1-x3.
+chat_pfx5:
+    mov     x1, #0
+1:  ldrb    w2, [x19, x1]
+    ldrb    w3, [x0, x1]
+    cmp     w2, w3
+    b.ne    2f
+    add     x1, x1, #1
+    cmp     x1, #5
+    b.lo    1b
+    mov     w0, #1
+    ret
+2:  mov     w0, #0
+    ret
+// chat_parse_num(x0 = text, x1 = length) -> x0 = value * 100, w1 = 0 ok / 1 bad, w2 = 1 if the
+// text had a '.'. Digits, then optionally '.' and up to two digits; nothing else (at least one
+// digit before the dot). Clobbers x3-x6.
+chat_parse_num:
+    mov     x3, x0
+    add     x4, x0, x1              // end
+    mov     x0, #0
+    mov     w2, #0
+    mov     x6, #0                  // digits seen before the dot
+    cmp     x3, x4
+    b.hs    8f
+1:  cmp     x3, x4
+    b.hs    5f
+    ldrb    w5, [x3], #1
+    cmp     w5, #'.'
+    b.eq    3f
+    sub     w5, w5, #'0'
+    cmp     w5, #9
+    b.hi    8f
+    mov     x1, #10
+    madd    x0, x0, x1, x5
+    add     x6, x6, #1
+    b       1b
+3:  cbz     x6, 8f
+    mov     w2, #1
+    mov     x1, #100
+    mul     x0, x0, x1
+    mov     x6, #10                 // place value of the next decimal
+4:  cmp     x3, x4
+    b.hs    6f
+    cbz     x6, 8f                  // more than two decimals
+    ldrb    w5, [x3], #1
+    sub     w5, w5, #'0'
+    cmp     w5, #9
+    b.hi    8f
+    madd    x0, x5, x6, x0
+    mov     x1, #10
+    udiv    x6, x6, x1
+    b       4b
+5:  mov     x1, #100
+    mul     x0, x0, x1
+6:  mov     w1, #0
+    ret
+8:  mov     w1, #1
+    ret
 chat_status:
     stp     x29, x30, [sp, #-16]!
     adr     x0, m_ctx
@@ -877,6 +1206,14 @@ s_context:  .ascii "/context"
 s_system:   .ascii "/system"
 s_time:     .ascii "/time"
 m_timeon:   .asciz "timing on\r\n"
+s_temp:     .ascii "/temp"
+s_topk:     .ascii "/topk"
+s_seed:     .ascii "/seed"
+m_samp1:    .asciz "sampling temp="
+m_samp2:    .asciz " topk="
+m_greedy:   .asciz " (greedy)\r\n"
+m_seedset:  .asciz "seed set\r\n"
+m_sampuse:  .asciz "usage: /temp [0..2.00] (0 = greedy), /topk [1..64], /seed N\r\n"
 m_timeoff:  .asciz "timing off\r\n"
 m_tp1:      .asciz "time: prompt "
 m_tp2:      .asciz " tok "
@@ -917,6 +1254,9 @@ chat_has_sys:  .skip 8              // 1 when the template has a system turn
 chat_sys_len:  .skip 8              // current system prompt length (0: none)
 chat_sys:      .skip CHAT_LINE      // current system prompt text
 chat_timing:   .skip 8              // 1 when /time is on
+chat_samp:     .skip 24             // sampler: rng, temp*100, top-k, 1/temp
+chat_sidx:     .skip (SAMP_KMAX * 4)  // top-k token ids
+chat_sval:     .skip (SAMP_KMAX * 4)  // top-k logits, then weights
 chat_tbuf:     .skip 24             // turn start, prompt fed (cntvct), prompt token count
 #ifdef CHAT_TRACE
 chat_maxgen:   .skip 8              // runtime caps (chat_cfg)

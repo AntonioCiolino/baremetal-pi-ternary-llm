@@ -6,6 +6,9 @@
   --tie-margin M  (real models) replay the kernel's tokens: accept a divergence from the reference
               only when its top-2 logit gap is < M and the kernel token is the runner-up (prints
               NEARTIE lines); default 0 = exact comparison with the simulation.
+  --replay    replay the kernel's tokens through the reference even for exact runs; needed when
+              the turns use /temp > 0 (each sampled token must be in the reference top-k)
+  --expect-same i,j / --expect-varied i,j,...  compare generation turns (sampling tests)
   chat_test.py stop-matters MODEL.bin --turns ... --maxgen N   (host only, exit 0 if the
               sentence stop changes the reply, 2 if not)
               [--model-addr 0x00800000] [--expect-reset] [--greedy-ref REF.txt]
@@ -51,7 +54,15 @@ def penalize(logits, seq):
             logits[t] = l * PEN if l <= 0 else l / PEN
 def is_cmd(t):
     """Console lines the kernel handles itself (no model reply, no CHAT trace)."""
-    return t in ("/clear", "/time", "/system") or t.startswith("/system ")
+    return (t in ("/clear", "/time", "/system") or t.startswith("/system ")
+            or any(t == c or t.startswith(c + " ") for c in ("/temp", "/topk", "/seed")))
+SAMP_USE = b"usage: /temp [0..2.00] (0 = greedy), /topk [1..64], /seed N"
+def parse_num(a):
+    """src/chat.S chat_parse_num: -> (value * 100, had a dot) or None"""
+    m = re.fullmatch(r"(\d+)(?:\.(\d{0,2}))?", a)
+    if not m:
+        return None
+    return int(m.group(1)) * 100 + int((m.group(2) or "").ljust(2, "0")), m.group(2) is not None
 class SysState:
     """System prompt state of src/chat.S: supported when the template blob has a system turn
     (strings 4-6), starts as the model's default prompt, changed by /system lines."""
@@ -61,8 +72,33 @@ class SysState:
         self.sp, self.ss, d = (x.decode() for x in s) if s else ("", "", "")
         self.text = d
         self.timing = False
+        self.temp, self.topk = 0, 40        # sampler (src/chat.S chat_samp); temp in hundredths
+    def samp_line(self):
+        return (b"sampling temp=%d.%02d topk=%d" % (self.temp // 100, self.temp % 100, self.topk)
+                + (b" (greedy)" if self.temp == 0 else b""))
     def command(self, t):
         """-> (empties the context, bytes the kernel prints)"""
+        for c in ("/temp", "/topk", "/seed"):
+            if t == c or t.startswith(c + " "):
+                if t == c:
+                    return False, SAMP_USE if c == "/seed" else self.samp_line()
+                v = parse_num(t[6:])
+                if v is None:
+                    return False, SAMP_USE
+                n, dot = v
+                if c == "/temp":
+                    if n > 200:
+                        return False, SAMP_USE
+                    self.temp = n
+                    return False, self.samp_line()
+                if dot:
+                    return False, SAMP_USE
+                if c == "/topk":
+                    if not 1 <= n // 100 <= 64:
+                        return False, SAMP_USE
+                    self.topk = n // 100
+                    return False, self.samp_line()
+                return False, b"seed set"
         if t == "/clear":
             return True, b"context cleared"
         if t == "/time":
@@ -243,10 +279,21 @@ def follow(env, turns, kernel, maxgen, maxgen_i, margin, pen=True, stop=True):
             lg = np.array(ss.logits(x), dtype=np.float32)
             if pen:
                 penalize(lg, seq)
-            o = np.argsort(-lg, kind="stable")[:2]
+            o = np.argsort(-lg, kind="stable")[:max(2, sst.topk)]
             t1, t2 = int(o[0]), int(o[1])
             gap = float(lg[t1] - lg[t2])
             k = kg[i] if i < len(kg) else None
+            topk = [int(v) for v in o[:sst.topk]] if sst.temp else None
+            if topk is not None:            # sampling: any of the top-k is a valid choice
+                if k is None:
+                    if any(ends(t) for t in topk):
+                        break
+                    errs.append(f"turn {turn} step {len(gen)}: kernel ended the reply, no top-{sst.topk} token ends it")
+                    break
+                if k not in topk:
+                    errs.append(f"turn {turn} step {len(gen)}: sampled token {k} not in the reference top-{sst.topk}")
+                    break
+                t1 = k                      # continue below as if it were the argmax
             if k is None:                   # the kernel ended the reply here
                 if ends(t1):
                     break
@@ -331,7 +378,9 @@ def main():
     timeout = opt("--timeout", 120, float)
     addr = opt("--model-addr", "0x00800000", str)
     flags = {}
-    for f in ("--expect-reset", "--nopen", "--nostop"):
+    same = opt("--expect-same", "", str)      # "i,j": generation turns i and j must be identical
+    varied = opt("--expect-varied", "", str)  # "i,j,...": not all identical (sampling varies)
+    for f in ("--expect-reset", "--nopen", "--nostop", "--replay"):
         flags[f] = f in a
         if flags[f]:
             a.remove(f)
@@ -347,7 +396,7 @@ def main():
         print("stop rule does not change the reply" if same else "stop rule changes the reply")
         return 2 if same else 0
     model, kernel = a[0], a[1]
-    if margin <= 0:
+    if margin <= 0 and not flags["--replay"]:
         exp, nres = simulate(model, turns, maxgen, pen=not flags["--nopen"], stop=not flags["--nostop"])
     else:
         exp = nres = None
@@ -443,6 +492,19 @@ def main():
             print(f"PASS chat turn {i}: prompt {len(pr)} tokens, gen {len(ge)} tokens, ctx={pos}/{ctx}"
                   + (" (timing line ok)" if e.get("timing") else ""))
         prev = pos
+    gens = [[int(x) for x in g.split()] for g in re.findall(rb"\r\nCHAT gen:([ 0-9]*)\r\n", txt)]
+    if same:
+        i, j = (int(v) for v in same.split(","))
+        if gens[i] != gens[j]:
+            bad(f"gen {i} {gens[i]} != gen {j} {gens[j]} (same seed and context)")
+        else:
+            print(f"PASS chat same seed repeats: gen {i} == gen {j}")
+    if varied:
+        ix = [int(v) for v in varied.split(",")]
+        if len({tuple(gens[v]) for v in ix}) < 2:
+            bad(f"gens {ix} all identical: sampling did not vary")
+        else:
+            print(f"PASS chat sampling varies: {len({tuple(gens[v]) for v in ix})} distinct of {len(ix)}")
     nseen = txt.count(b"ctx full, reset")
     if nseen != nres:
         bad(f"{nseen} resets, ref {nres}")
