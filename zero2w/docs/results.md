@@ -63,6 +63,12 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     1822). The first question then faulted twice at the same place (ternary_dot_packed2 activation
     load, far 0x1F000000 = RAM_END) after `SELFTEST PASS`; the same kernel at 1000 MHz answers.
     Dropped: 1200 MHz gains only the compute-bound 4-5% of a token. Next lever: core_freq (250 now).
+  - core_freq 400 (`--overclock 1000 --core-freq 400`, firmware default was 250; 1250 mV, SDRAM 400):
+    `ternary DRAM 4 cores` 2225 MB/s (was 1859, +20%), memory read 2275 / 2168 MB/s (1 / 4 cores),
+    `matvec up` 1866 MB/s (was 1718). Compute rows unchanged (`ternary L1 4 cores` 2294), so the
+    stream now runs at 97% of the kernel's 1000 MHz rate: memory and compute are balanced again.
+    Stable: France answer correct, a story, `/bench`, Esc stop worked. The earlier 2168-2274 MB/s
+    read figures were most likely taken while the core clock was at 400 (initial_turbo).
   - software prefetch (2026-11-29, `/bench` rows `DRAM pfN`): no prfm 1869 MB/s, prfm 256 / 512 /
     1024 bytes ahead 1818 / 1795 / 1803 MB/s on 4 cores. The A53's hardware prefetcher already keeps
     the stream at the memory read rate (1837 MB/s); explicit prfm only costs issue slots. The default
