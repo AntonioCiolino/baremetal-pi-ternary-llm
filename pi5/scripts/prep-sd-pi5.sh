@@ -22,6 +22,7 @@
 #                --no-model: banner and self-test only (bring-up stage 1).
 # --split MB     write the model as m0, m1, ... of at most MB megabytes and list them in one
 #                initramfs line (the firmware concatenates them). The line must stay under 80 characters.
+# --hdr-diag     header UART diagnostic: software serial at 9600 on pin 8 (src/hdrdiag.S).
 # --led-diag     blink the green ACT LED at each boot stage (src/leddiag.S): bring-up without a console.
 # --ram-mb N     RAM the kernel uses, rebuilt with -DRAM_MB_SET=N (default 8128: an 8 GB board minus 64 MB; use 3072 on a 4 GB board).
 # --single-core  build with -DSINGLE_CORE (timing comparison only).
@@ -42,6 +43,7 @@ while [ $# -gt 0 ]; do
         --ram-mb) RAM=$2; shift 2 ;;
         --single-core) CFLAGS="$CFLAGS -DSINGLE_CORE"; shift ;;
         --led-diag) CFLAGS="$CFLAGS -DLED_DIAG"; shift ;;
+        --hdr-diag) CFLAGS="$CFLAGS -DHDR_DIAG"; shift ;;
         --no-hdr-uart) HDR=0; shift ;;
         --dry-run) DRY=1; shift ;;
         -h|--help) sed -n '2,34p' "$0"; exit 0 ;;

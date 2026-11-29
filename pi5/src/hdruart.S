@@ -24,6 +24,7 @@
 .global hdr_init
 .global hdr_base
 .global hdr_fail_code
+.global hdr_pid0
 .global hdr_rd32
 .global hdr_wr32
 .global hdr_rd_ld

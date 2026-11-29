@@ -129,6 +129,9 @@ _start:
     bl      uart_init
 #ifdef HDR_ENABLED
     bl      hdr_init            // header UART (hdruart.S): second console, off if RP1 is unusable
+#ifdef HDR_DIAG
+    bl      hdr_diag            // software-serial report on GPIO14 (hdrdiag.S)
+#endif
 #ifdef LED_DIAG
     bl      led_hdr_probe
 #endif
