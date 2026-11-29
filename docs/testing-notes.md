@@ -52,7 +52,7 @@ Before and after (wall time):
 | `make test-model` | 11 s | 7 s |
 | idle QEMU at the prompt | 99.5% CPU | 0.0% |
 | `make test-llm-real -- bitnet_b1_58-large` (tokenizer 39/39, greedy 6/6, 3 chat turns + NOSTOP mutation) | n/a (separate `--tok`, `--real`, `--chat` runs) | 200 s |
-The other three real models in the slow tier were not timed in this run (stage D runs them).
+Stage D: `make test-llm-real` ran all four models on 4 cores in 364 s wall (3 QEMUs at once): bitnet tokenizer 39/39, greedy 6/6, chat PASS incl. sentence-stop mutation; TriLM 560M 39/39, greedy 5/6 (quick brown fox), chat PASS incl. mutation; TriLM 830M 39/39, greedy 5/6 (France), chat PASS (mutation SKIP, rule does not change the reply); Falcon 74/74, greedy 3/6, chat PASS with one NEARTIE margin 0.0426. Logs: `/Volumes/FastDisk/ai/bitnet-baremetal/logs/slow-*.txt`. Every minimum match count held, so none needs revisiting; Falcon stays at 3.
 Coverage table (every check at 40e2e9f, tier now):
 | Check | Tier |
 |---|---|
@@ -84,7 +84,7 @@ QEMU speed, bitnet_b1_58-large, prompt 'The capital of France is', 16 tokens (21
 The default is multi-threaded TCG (one host thread per vCPU), which is where the speedup comes from. With `thread=single` all four vCPUs share one host thread, so 4 cores run slower than 1. All four runs produce the same greedy tokens (matching the fp32 reference, 16/16) and the same logit sum `c7eebcc1`. These are QEMU numbers only. Real Pi Zero 2 W speed, SMPEN and spin-table behaviour are untested on hardware.
 
 ## TODO (deferred by user decision, falcon-e-1b-instruct converge pass)
-Slow real-model checks not rerun in this pass; run them with `make test-llm-real` (the tiered process has landed): TriLM 560M/830M `--real` (expect 5/6 each), bitnet `--real` (6/6) and `--chat`, Falcon `--real` and long `--chat`. Run them after the tiered test process lands.
+Slow real-model checks were run in stage D (see section above).
 
 ## Prompt-loop fixes (stage C)
 

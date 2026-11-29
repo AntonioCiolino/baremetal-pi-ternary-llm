@@ -4,7 +4,7 @@ Default build (separate model file, no embedded model), `./build.sh`, measured w
 
 | Item | Bytes |
 |---|---|
-| `build/kernel8.img` | 26,981 |
+| `build/kernel8.img` | 36,956 (26,981 before the Falcon and 4-core work) |
 | `.text` | 20,356 |
 | `.rodata` | 6,501 |
 | `.data` | 0 |
@@ -24,7 +24,7 @@ The x86-64 reference (alesha-pro/llm.asm) is about 24 KB. This kernel is about 2
 The model is not part of the image by default. It is a separate file loaded by firmware (`initramfs`). With `-DMODEL_LINKED` the model file is added to the image after a 2 MB alignment gap.
 
 ## Final measurements (Mac, clang + ld.lld, `make`, default build)
-The default build already contains no model (no `-DMODEL_LINKED`; `modelblob.o` is empty and `.model` is 0 bytes), so the "normal" and "model-less" kernels are the same binary: **`build/kernel8.img` = 32,797 bytes** (26,981 before the Falcon work: INT4 kernels, tokenizer kind 2, instruct loop). `llvm-size build/kernel8.elf`: text 32,673, data 0, bss 2,183,616 (including the 2 MB `.guard` arena, not in the image). `make test`: `SELFTEST PASS`, 209 PASS lines (175 + 34 INT4 cases). The older sizes in this report (26,857 text, the LLM_JOB kernel 31,333 bytes) are from before that work. The `-DLLM_JOB` test kernel (used by `make test-llm`) is 31,333 bytes image, text 29,161, bss 2,232,768.
+The default build already contains no model (no `-DMODEL_LINKED`; `modelblob.o` is empty and `.model` is 0 bytes), so the "normal" and "model-less" kernels are the same binary: **`build/kernel8.img` = 36,956 bytes** (26,981 before the Falcon work: INT4 kernels, tokenizer kind 2, instruct loop; 32,797 before the 4-core work: smp.S, per-core stacks, wfi). `llvm-size build/kernel8.elf`: text 34,784, data 0, bss 2,196,296 (including the 2 MB `.guard` arena, not in the image). `make test`: `SELFTEST PASS`, 210 PASS lines. The older sizes in this report (26,857 text, the LLM_JOB kernel 31,333 bytes) are from before that work. The `-DLLM_JOB` test kernel (used by `make test-llm`) is 31,333 bytes image, text 29,161, bss 2,232,768.
 
 ## Packed models (`/Volumes/FastDisk/ai/bitnet-baremetal/`, not in git, tools/pack_model.py format v2 with tokenizer blob)
 | model | file bytes |
@@ -41,10 +41,10 @@ All files load at `MODEL_BASE` 0x00800000 and fit `MODEL_MAX` (now 464 MiB, rais
 | heap free | 276 MiB | 256 MiB |
 | KV bytes/token (int8 K,V + scales) | 76,800 | 65,280 |
 | KV at ctx 2048 | 157,286,400 (150 MiB) | 133,693,440 (127.5 MiB) |
-| scratch (activations, logits, scores, pointers) | 229,440 | 283,136 |
+| scratch (activations, logits, scores, pointers) | 229,440 (before 4 cores) | 283,136 (before 4 cores) |
 | heap high-water | 157,515,840 | 133,976,576 |
 | tokenizer work area | about 144 KB (carved by `engine_init`, included in the high-water mark) | same |
-Both fit in 496 MB with ctx 2048 (bitnet leaves about 126 MiB of heap, TriLM about 128 MiB). The 2 MB kernel guard arena and `.bss` sit below the model.
+With four cores the attention score buffer (`E_SC`) is allocated once per core. Measured from the `ENGINE ok` line of the 4-core runs, used minus KV is 401,728 bytes (bitnet), 455,424 (TriLM 560M) and 469,248 (Falcon); this is 172,288 bytes above the table for the two models in it (the per-core score buffers plus the tokenizer work area carved by `engine_init`). Heap margins above shrink by that amount only. Both fit in 496 MB with ctx 2048 (bitnet leaves about 126 MiB of heap, TriLM about 128 MiB). The 2 MB kernel guard arena and `.bss` sit below the model.
 
 ## Greedy-token match (QEMU, fp32 HF reference, 6 prompts x 16 tokens)
 bitnet_b1_58-large 6/6, TriLM 560M 5/6 (one near tie moved by int8 embedding/head; `tools/ref_engine.py` on the packed file agrees with the engine). Tokenizer 39/39 prompts equal HF for both models. Speed under QEMU TCG only: 1.73 tok/s (bitnet), 0.29 tok/s (TriLM); real-hardware speed is unmeasured.

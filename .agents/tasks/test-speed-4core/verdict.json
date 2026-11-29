@@ -1,0 +1,9 @@
+{"verdict": "CHANGES_REQUESTED", "findings": [
+"Stage D not done: FEAT-004 is pending and no commit follows stage C. Run make test-llm-real on 4 cores for all four real models (TriLM 560M and 830M --real, bitnet --chat, Falcon --chat), with per-model pass or explained failure and wall times.",
+"Slow-tier logs in /Volumes/FastDisk/ai/bitnet-baremetal/logs/slow-*.txt (19:01) contain only 'SELFTEST PASS' and no results, and no process is running. Rerun and keep the logs.",
+"No scripts/run-chat.sh Falcon-E-1B-Instruct.bin transcript was recorded. Add a short one (answer, follow-up or /clear) to docs/model-notes.md section 11, and check idle QEMU %cpu.",
+"The near-tie margin 0.1 is unvalidated on the real Falcon replay and no per-logit deviation was measured on a real model. Report NEARTIE lines from the real run, and measure before raising the margin if a flip exceeds 0.1.",
+"1-core vs 4-core bit-identity is verified on the tiny models and on one bitnet run only. Add a real-model (Falcon) comparison, and re-evaluate the Falcon greedy floor of 3/6 with the 4-core run.",
+"README.md, docs/size-report.md and .kiro/steering/project-context.md are stale: counts 210/10/51/44, 4 cores by default, tiers, wfi idle, kernel size, E_SC x4 scratch, 1c vs 4c tok/s (1.75 vs 5.11), default test-llm 32 s -> 3-4 s.",
+"Record a final run of make test, test-faults, test-model and default test-llm on the final tree with counts and times, then commit. Nothing is pushed (origin/main..HEAD shows 9 local commits), which is correct."
+]}
