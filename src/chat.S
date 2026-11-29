@@ -18,6 +18,10 @@
 //     token stops the reply if it starts with a space; a token containing a newline stops
 //     it once anything other than spaces has been printed. The stopping token is neither
 //     printed nor fed, so the context ends with the reply. CHAT_MAXGEN is still a hard cap.
+//   - "/help" and "/reboot" are handled by cli_dispatch in helper.S before the lines below.
+//   - "/context" on its own line prints the whole current context as text (decoded token by token,
+//     control tokens that decode to nothing as <id>) from the token log chat_ctxlog, then ctx=.
+//     It changes nothing.
 //   - "/clear" on its own line empties the context (KV cache, position, history) and
 //     prints "context cleared" and "ctx=0/<ctx>". Otherwise the context persists.
 // Instruct models (header H_CHAT == 1, FEAT-005, e.g. Falcon-E-1B-Instruct): continuation models
@@ -60,6 +64,7 @@
 .equ E_V,        56                 // engine_state fields (engine.S)
 .equ E_CTX,      64
 .equ E_LOG,      208
+.equ CHAT_LOGMAX, 4096              // token log for /context, entries (one per context position)
 .equ CHAT_HIST,  64                 // repetition penalty window, tokens (power of two)
 .equ PEN_1_1,    0x3F8CCCCD         // 1.1f
 .global chat_main
@@ -107,7 +112,11 @@ chat_feed:
     mov     w1, w21
     bl      engine_forward
     cbz     x0, 9f
-    add     x21, x21, #1
+    cmp     x21, #CHAT_LOGMAX       // token log for /context, indexed by position
+    b.hs    3f
+    ldr     x5, =chat_ctxlog
+    str     w19, [x5, x21, lsl #2]
+3:  add     x21, x21, #1
     ldr     x1, =chat_hist_n        // history ring: last CHAT_HIST fed tokens
     ldr     x2, [x1]
     and     x3, x2, #(CHAT_HIST - 1)
@@ -241,15 +250,19 @@ chat_main:
 14: adr     x0, m_nl
     bl      uart_puts
     cbz     x22, 10b
+    mov     x0, x23                 // /help, /reboot (helper.S)
+    mov     x1, x22
+    bl      cli_dispatch
+    cbnz    w0, 10b
     // "/clear": empty the context
     cmp     x22, #6
-    b.ne    40f
+    b.ne    46f
     adr     x1, s_clear
     mov     x2, #0
 41: ldrb    w3, [x23, x2]
     ldrb    w4, [x1, x2]
     cmp     w3, w4
-    b.ne    40f
+    b.ne    46f
     add     x2, x2, #1
     cmp     x2, #6
     b.lo    41b
@@ -260,6 +273,57 @@ chat_main:
     ldr     x0, =chat_hist_n
     str     xzr, [x0]
     adr     x0, m_cleared
+    bl      uart_puts
+    bl      chat_status
+    b       10b
+    // "/context": print every token of the current context as text (tokens that decode to
+    // nothing, e.g. control tokens, print as <id>); the context itself is not changed
+46: cmp     x22, #8
+    b.ne    40f
+    adr     x1, s_context
+    mov     x2, #0
+47: ldrb    w3, [x23, x2]
+    ldrb    w4, [x1, x2]
+    cmp     w3, w4
+    b.ne    40f
+    add     x2, x2, #1
+    cmp     x2, #8
+    b.lo    47b
+    adr     x0, m_ctxh1
+    bl      uart_puts
+    mov     w0, w21
+    bl      uart_put_dec
+    adr     x0, m_ctxh2
+    bl      uart_puts
+    mov     x24, #0
+56: cmp     x24, x21
+    b.hs    59f
+    cmp     x24, #CHAT_LOGMAX
+    b.hs    59f
+    ldr     x1, =chat_ctxlog
+    ldr     w25, [x1, x24, lsl #2]
+    mov     w0, w25
+    ldr     x1, =chat_dec
+    mov     x2, #CHAT_DEC
+    bl      tok_decode
+    cmp     x0, #0
+    b.le    57f
+    mov     x26, x0
+    ldr     x19, =chat_dec
+55: ldrb    w0, [x19], #1
+    bl      uart_putc
+    subs    x26, x26, #1
+    b.ne    55b
+    b       58f
+57: mov     w0, #'<'
+    bl      uart_putc
+    mov     w0, w25
+    bl      uart_put_dec
+    mov     w0, #'>'
+    bl      uart_putc
+58: add     x24, x24, #1
+    b       56b
+59: adr     x0, m_ctxend
     bl      uart_puts
     bl      chat_status
     b       10b
@@ -554,6 +618,10 @@ m_bs:       .asciz "\b \b"
 m_full:     .asciz "ctx full, reset\r\n"
 m_cleared:  .asciz "context cleared\r\n"
 s_clear:    .ascii "/clear"
+s_context:  .ascii "/context"
+m_ctxh1:    .asciz "--- context, "
+m_ctxh2:    .asciz " tokens ---\r\n"
+m_ctxend:   .asciz "\r\n--- end ---\r\n"
 m_encfail:  .asciz "CHAT encode failed\r\n"
 m_fwdfail:  .asciz "CHAT forward failed\r\n"
 m_loadfail: .asciz "CHAT model load failed\r\n"
@@ -579,5 +647,6 @@ chat_tl:       .skip 24             // and their lengths
 chat_maxgen:   .skip 8              // runtime caps (chat_cfg)
 chat_maxgen_i: .skip 8
 #endif
+chat_ctxlog:    .skip (CHAT_LOGMAX * 4)   // every token fed, index = context position
 chat_hist_n:   .skip 8              // tokens fed since the context was last emptied
 chat_hist:     .skip (CHAT_HIST * 4)
