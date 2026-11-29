@@ -23,6 +23,7 @@
 #ifdef HDR_ENABLED
 .global hdr_init
 .global hdr_base
+.global hdr_fail_code
 .global hdr_rd32
 .global hdr_wr32
 .global hdr_rd_ld
@@ -186,6 +187,7 @@ hdr_stage_c:
     stp     x20, x21, [sp, #16]
     stp     x22, x23, [sp, #32]
 #if defined(PLAT_PI5)
+    mov     x15, #1                 // failure step code (hdr_fail_code): pin table
     ldr     x19, =hdr_init_seq
 1:  ldr     x0, [x19]
     cbz     x0, 2f
@@ -195,6 +197,7 @@ hdr_stage_c:
     add     x19, x19, #16
     b       1b
 2:
+    mov     x15, #2                 // clock read/enable
 #ifdef HDR_UART_CLK
     ldr     w20, =HDR_UART_CLK
     mov     w21, #0
@@ -229,11 +232,13 @@ hdr_stage_c:
     ldr     w20, =50000000          // QEMU PL011 ignores the divisor
     mov     w21, #0
 #endif
+    mov     x15, #3                 // CR = 0
     ldr     x19, =HDR_UART0_BASE
     add     x0, x19, #PL_CR
     mov     w1, #0
     bl      hdr_wr32
     cbnz    w0, 9f
+    mov     x15, #4                 // wait for idle before reprogramming
     ldr     w23, =HDR_SPIN          // wait for the transmitter to go idle (BUSY = FR bit 3)
 3:  add     x0, x19, #PL_FR
     bl      hdr_rd32
@@ -242,7 +247,8 @@ hdr_stage_c:
     subs    w23, w23, #1
     b.ne    3b
     b       9f
-4:  add     x0, x19, #PL_ICR
+4:  mov     x15, #5                 // ICR, IMSC, IBRD, FBRD, LCRH, CR writes
+    add     x0, x19, #PL_ICR
     mov     w1, #0x7FF
     bl      hdr_wr32
     cbnz    w0, 9f
@@ -271,16 +277,22 @@ hdr_stage_c:
     ldr     w1, =0x301              // UARTEN, TXE, RXE
     bl      hdr_wr32
     cbnz    w0, 9f
+    mov     x15, #6                 // PeriphID0 read
     add     x0, x19, #PL_PID0       // must answer as a PL011 (PeriphID0 = 0x11)
     bl      hdr_rd32
     cbnz    w1, 9f
+    mov     x15, #7                 // PeriphID0 != 0x11
+    ldr     x2, =hdr_pid0
+    str     w0, [x2]
     and     w0, w0, #0xFF
     cmp     w0, #0x11
     b.ne    9f
+    mov     x15, #8                 // test character write
     mov     w1, #0x0D               // prove the transmitter runs: send CR, BUSY (FR bit 3) must clear
     mov     x0, x19
     bl      hdr_wr32
     cbnz    w0, 9f
+    mov     x15, #9                 // test character never drained
     ldr     w23, =HDR_SPIN
 7:  add     x0, x19, #PL_FR
     bl      hdr_rd32
@@ -294,6 +306,8 @@ hdr_stage_c:
     mov     w1, w20
     mov     w3, w24
     b       8f
+9:  ldr     x1, =hdr_fail_code
+    str     x15, [x1]
 9:  mov     w0, #1
     mov     w1, #0
     mov     w2, #0
@@ -470,5 +484,7 @@ hdr_base:          .skip 8
 hdr_fault:         .skip 8
 hdr_probe_active:  .skip 8
 hdr_zero_word:     .skip 8
+hdr_fail_code:     .skip 8          // stage C step that failed (1-9), 0 = none
+hdr_pid0:          .skip 8          // last PeriphID0 read from the header UART
 hdr_stuck:         .skip 64
 #endif

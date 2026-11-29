@@ -4,6 +4,11 @@
 //   1 kernel entered (stack set, MMU off)      2 MMU on
 //   3 hdr_init: about to read the PCIe link    4 PCIe link up
 //   5 RP1 chip id read returned                6 header UART programmed
+//   8 after hdr_init: header console still on, then 8 s of 'U' (0x55) on the header UART TX for
+//     measuring the real baud rate (every pulse is one bit); 9 after hdr_init: header console off,
+//     then the stage C step that failed (hdr_fail_code, see hdruart.S: 1 pin table, 2 clock, 3 CR=0,
+//     4 idle wait, 5 UART register writes, 6 PeriphID0 read, 7 PeriphID0 != 0x11, 8 test char write,
+//     9 test char never drained)
 //   7 main returned (self-test done), then a fast continuous blink forever
 // A link-down or unusable RP1 skips to 7 (sequence 1 2 3 7 or 1 2 3 4 5 7); a hang shows the last
 // count and then nothing. The ACT LED is GPIO 9 of the BCM2712 always-on GPIO block gio_aon
@@ -16,6 +21,7 @@
 #ifdef LED_DIAG
 .global led_stage
 .global led_forever
+.global led_hdr_probe
 .equ GIO_AON,     0x107d517c00
 .equ GIO_DATA,    0x04
 .equ GIO_IODIR,   0x08
@@ -71,6 +77,40 @@ led_stage:
 2:  mov     x0, #1000
     bl      led_wait
     ldp     x29, x30, [sp], #16
+    ret
+// led_hdr_probe(): blink 8 and send 'U' for 8 s if hdr_base != 0 (header console on), else blink 9.
+// Direct 32-bit accesses (the link was found up by hdr_init); TXFF polls are bounded by the 8 s.
+// Clobbers x0-x9.
+led_hdr_probe:
+    stp     x29, x30, [sp, #-16]!
+    ldr     x0, =hdr_base
+    ldr     x8, [x0]
+    cbnz    x8, 1f
+    mov     x0, #9
+    bl      led_stage
+    ldr     x0, =hdr_fail_code      // then the stage C step that failed (1-9), if any
+    ldr     x0, [x0]
+    cbz     x0, 9f
+    bl      led_stage
+    b       9f
+1:  mov     x0, #8
+    bl      led_stage
+    mrs     x1, cntfrq_el0
+    cbnz    x1, 2f
+    ldr     x1, =54000000
+2:  mov     x2, #8
+    mul     x9, x1, x2              // 8 s in ticks
+    mrs     x6, cntvct_el0
+3:  mrs     x3, cntvct_el0
+    sub     x3, x3, x6
+    cmp     x3, x9
+    b.hs    9f
+    ldr     w4, [x8, #0x18]         // FR
+    tbnz    w4, #5, 3b              // TXFF
+    mov     w4, #0x55
+    str     w4, [x8]                // DR
+    b       3b
+9:  ldp     x29, x30, [sp], #16
     ret
 // led_forever(): fast blink (100 ms on / 100 ms off) forever. Never returns.
 led_forever:
