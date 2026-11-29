@@ -1,10 +1,11 @@
 #!/bin/sh
-# Build the kernel and run the ternary self-test under QEMU raspi3b.
+# Build the kernel and run the ternary self-test under QEMU (raspi3b, or virt with PLATFORM=virt).
 # Exits 0 only if the serial output has "SELFTEST PASS" and no "FAIL".
 cd "$(dirname "$0")/.." || exit 1
+. tests/platform.sh || exit 1
 make >/dev/null || exit 1
 out=$(mktemp) || exit 1
-qemu-system-aarch64 -M raspi3b -kernel build/kernel8.img -serial "file:$out" \
+qemu-system-aarch64 $QEMU_MACHINE -kernel $BD/kernel8.$KEXT -serial "file:$out" \
     -display none -monitor none >/dev/null 2>&1 &
 pid=$!
 i=0

@@ -46,14 +46,16 @@
 # Tolerance (tools/llm_test.py check): greedy tokens exact, top-1 exact, each top-5 logit
 # within 1e-4 * max|ref logit|, logit sum within 1e-4 * sum|ref logit|.
 cd "$(dirname "$0")/.." || exit 1
+. tests/platform.sh || exit 1
 rc=0
 fail() { echo "FAIL: $1" >&2; rc=1; }
 export PATH="/opt/homebrew/bin:$(brew --prefix llvm 2>/dev/null)/bin:$PATH"
 PY=${TERN_PYTHON:-/Volumes/FastDisk/ai/bitnet-baremetal/venv/bin/python}
 [ -x "$PY" ] || PY=python3
 FD=/Volumes/FastDisk/ai/bitnet-baremetal
-T=build/llmtest
-JOB_ADDR=0x1EFF0000                 # RAM_END - 0x10000 (src/llmjob.S)
+T=$BD/llmtest                      # JOB_ADDR (RAM_END - 0x10000, src/llmjob.S) comes from tests/platform.sh
+MODEL2=$(hexadd $MODEL_BASE 0x800000)       # second model base of the switch test
+CLAMP_BASE=$(hexadd $RAM_END -0x400000)    # the clamp test model sits 4 MB below RAM_END
 mkdir -p "$T"
 run_job() { # kernel job out timeout_s loader-file@addr...
     k=$1; job=$2; out=$3; secs=$4; shift 4
@@ -61,7 +63,7 @@ run_job() { # kernel job out timeout_s loader-file@addr...
     for f in "$@"; do dev="$dev -device loader,file=${f%@*},addr=${f#*@},force-raw=on"; done
     rm -f "$out"
     # shellcheck disable=SC2086
-    qemu-system-aarch64 -M raspi3b -kernel "$k" $dev \
+    qemu-system-aarch64 $QEMU_MACHINE -kernel "$k" $dev \
         -device loader,file="$job",addr=$JOB_ADDR,force-raw=on \
         -serial "file:$out" -display none -monitor none >/dev/null 2>&1 &
     pid=$!
@@ -87,17 +89,17 @@ build_all() { # "dir|flags" ... in parallel; exits on any failure
 }
 PROMPTS=tests/ref/tokenizer-prompts.txt
 FPROMPTS=tests/ref/tokenizer-prompts-falcon.txt   # kind 2 (Falcon): the 39 prompts plus punctuation, digits, chat template
-K=build/llm/kernel8.img
-CK=build/chat-t/kernel8.img
+K=$BD/llm/kernel8.$KEXT
+CK=$BD/chat-t/kernel8.$KEXT
 tok_run() { # kernel model.bin ref name [prompts] -> runs the tokenizer job and compares; returns 1 on mismatch
     k=$1; model=$2; ref=$3; name=$4; pr=${5:-$PROMPTS}
     "$PY" tools/llm_test.py tok-job "$T/tok-$name.job" "$pr" || return 1
-    run_job "$k" "$T/tok-$name.job" "$T/tok-$name.txt" ${TOK_TIMEOUT:-300} "$model@0x00800000"
+    run_job "$k" "$T/tok-$name.job" "$T/tok-$name.txt" ${TOK_TIMEOUT:-300} "$model@$MODEL_BASE"
     "$PY" tools/llm_test.py tok-check "$ref" "$T/tok-$name.txt"
 }
 if [ "$1" = "--tok" ]; then
     shift
-    build_all "build/llm|-DLLM_JOB"
+    build_all "$BD/llm|-DLLM_JOB"
     if [ $# -ge 2 ]; then set -- "$1" "$2"; else set -- "$FD/bitnet_b1_58-large.bin" tests/ref/tokenizer-bitnet_b1_58-large.txt "$FD/TriLM_560M.bin" tests/ref/tokenizer-TriLM_560M.txt "$FD/TriLM_830M.bin" tests/ref/tokenizer-TriLM_830M.txt "$FD/Falcon-E-1B-Instruct.bin" tests/ref/tokenizer-Falcon-E-1B-Instruct.txt; fi
     while [ $# -ge 2 ]; do
         if [ -f "$1" ]; then
@@ -134,7 +136,7 @@ real_chat() { # MODEL.bin -> prints PASS/FAIL lines; returns non-zero on failure
         --turns "The capital of France is|/clear|The capital of Italy is" \
         --maxgen 16 --tie-margin ${CHAT_TIE_MARGIN:-0.1} --timeout ${CHAT_TIMEOUT:-7200} || r=1
     if "$PY" tools/chat_test.py stop-matters "$MODEL" --turns "The capital of France is" --maxgen 16 >/dev/null; then
-        if "$PY" tools/chat_test.py "$MODEL" build/chat-t-nostop/kernel8.img --turns "The capital of France is" \
+        if "$PY" tools/chat_test.py "$MODEL" $BD/chat-t-nostop/kernel8.$KEXT --turns "The capital of France is" \
             --maxgen 16 --timeout ${CHAT_TIMEOUT:-7200} >/dev/null; then
             echo "FAIL: CHAT_NOSTOP kernel matched the sentence-stop simulation" >&2; r=1
         else
@@ -148,7 +150,7 @@ real_chat() { # MODEL.bin -> prints PASS/FAIL lines; returns non-zero on failure
 if [ "$1" = "--chat" ]; then
     MODEL=${2:-$FD/bitnet_b1_58-large.bin}
     if [ ! -f "$MODEL" ]; then echo "SKIP: $MODEL not found"; exit 0; fi
-    build_all "build/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "build/chat-t-nostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSTOP"
+    build_all "$BD/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "$BD/chat-t-nostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSTOP"
     real_chat "$MODEL" || rc=1
     exit $rc
 fi
@@ -162,12 +164,12 @@ if [ "$1" = "--real" ]; then
         case $1 in --n) N=$2; shift 2 ;; --prompts) P=$2; shift 2 ;; *) shift ;; esac
     done
     if [ ! -f "$MODEL" ]; then echo "SKIP: $MODEL not found"; exit 0; fi
-    build_all "build/llm|-DLLM_JOB"
+    build_all "$BD/llm|-DLLM_JOB"
     name=$(basename "$MODEL" .bin)
     mkdir -p "$FD/logs"
     "$PY" tools/llm_test.py real-job "$T/$name.job" "$REF" --n "$N" --prompts "$P" --dbg 1
     out=$FD/logs/engine-$name.txt
-    run_job $K "$T/$name.job" "$out" ${REAL_TIMEOUT:-14400} "$MODEL@0x00800000"
+    run_job $K "$T/$name.job" "$out" ${REAL_TIMEOUT:-14400} "$MODEL@$MODEL_BASE"
     "$PY" tools/llm_test.py real-check "$REF" "$out" --prompts "$P" --n "$N" || rc=1
     grep -a '^LLM l=' "$out"
     exit $rc
@@ -177,7 +179,7 @@ if [ "$1" = "--slow" ]; then
     # and the greedy sequences, then the real chat turns. Up to 3 models at a time.
     shift                               # optional model names: run only those
     SEL=" $* "
-    build_all "build/llm|-DLLM_JOB" "build/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "build/chat-t-nostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSTOP"
+    build_all "$BD/llm|-DLLM_JOB" "$BD/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "$BD/chat-t-nostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSTOP"
     mkdir -p "$FD/logs"
     rm -f "$T"/slow-res-*.txt
     slow_model() { # name minimum-greedy-matches prompts-file
@@ -185,7 +187,7 @@ if [ "$1" = "--slow" ]; then
         if [ ! -f "$FD/$m.bin" ]; then echo "SKIP $m: $FD/$m.bin not found"; return 0; fi
         "$PY" tools/llm_test.py slow-job "$T/slow-$m.job" "$pr" "tests/ref/$m-greedy.txt" --n 16 --prompts 0 --dbg 1 || return 1
         out=$FD/logs/slow-$m.txt
-        run_job $K "$T/slow-$m.job" "$out" ${REAL_TIMEOUT:-14400} "$FD/$m.bin@0x00800000"
+        run_job $K "$T/slow-$m.job" "$out" ${REAL_TIMEOUT:-14400} "$FD/$m.bin@$MODEL_BASE"
         if "$PY" tools/llm_test.py tok-check "tests/ref/tokenizer-$m.txt" "$out"; then echo "PASS tokenizer $m"; else echo "FAIL: tokenizer $m"; fi
         g=$("$PY" tools/llm_test.py real-check "tests/ref/$m-greedy.txt" "$out" --prompts 0 --n 16)
         echo "$g" | grep -a '^\(PASS\|FAIL\)' | sed 's/^/  greedy: /'
@@ -208,23 +210,23 @@ if [ "$1" = "--slow" ]; then
 fi
 # ---- Default tier: tiny models only. Independent groups run as background QEMU jobs; their
 # output goes to $T/res-<group>.txt and is printed in a fixed order afterwards.
-build_all "build/llm|-DLLM_JOB" "build/llm-1c|-DLLM_JOB -DSINGLE_CORE" "build/llm-nowake|-DLLM_JOB -DSMP_NOWAKE" \
-    "build/llm-smpmut|-DLLM_JOB -DSMP_MUTATE" "build/llm-tokmut|-DLLM_JOB -DTOK_MUTATE" \
-    "build/llm-mut1|-DLLM_JOB -DENGINE_MUTATE=1" "build/llm-mut2|-DLLM_JOB -DENGINE_MUTATE=2" \
-    "build/llm-mut3|-DLLM_JOB -DENGINE_MUTATE=3" \
-    "build/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "build/chat-t-nopen|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOPEN" \
-    "build/chat-t-notmpl|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOTMPL" "build/chat-full|-DCHAT_TRACE" \
-    "build/chat-t-capnostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_CAPNOSTOP" \
-    "build/chat-t-nosys|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSYS" \
-    "build/chat-t-sampmut|-DNO_SELFTEST -DCHAT_TRACE -DSAMP_MUTATE"
+build_all "$BD/llm|-DLLM_JOB" "$BD/llm-1c|-DLLM_JOB -DSINGLE_CORE" "$BD/llm-nowake|-DLLM_JOB -DSMP_NOWAKE" \
+    "$BD/llm-smpmut|-DLLM_JOB -DSMP_MUTATE" "$BD/llm-tokmut|-DLLM_JOB -DTOK_MUTATE" \
+    "$BD/llm-mut1|-DLLM_JOB -DENGINE_MUTATE=1" "$BD/llm-mut2|-DLLM_JOB -DENGINE_MUTATE=2" \
+    "$BD/llm-mut3|-DLLM_JOB -DENGINE_MUTATE=3" \
+    "$BD/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "$BD/chat-t-nopen|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOPEN" \
+    "$BD/chat-t-notmpl|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOTMPL" "$BD/chat-full|-DCHAT_TRACE" \
+    "$BD/chat-t-capnostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_CAPNOSTOP" \
+    "$BD/chat-t-nosys|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSYS" \
+    "$BD/chat-t-sampmut|-DNO_SELFTEST -DCHAT_TRACE -DSAMP_MUTATE"
 "$PY" tools/gen_tiny_model.py --all "$T" || fail "gen_tiny_model.py"
 TOK=1,17,42,99,250,3,7
 NG=8
 "$PY" tools/llm_test.py job "$T/seq.job" "load;seq:$TOK:$NG;unload"
 "$PY" tools/llm_test.py job "$T/switch.job" \
-    "load;seq:$TOK:$NG;unload;load:0x01000000;seq:$TOK:$NG;unload"
-"$PY" tools/llm_test.py job "$T/clamp.job" "load:0x1EC00000;seq:$TOK:$NG;unload"
-K1=build/llm-1c/kernel8.img
+    "load;seq:$TOK:$NG;unload;load:$MODEL2;seq:$TOK:$NG;unload"
+"$PY" tools/llm_test.py job "$T/clamp.job" "load:$CLAMP_BASE;seq:$TOK:$NG;unload"
+K1=$BD/llm-1c/kernel8.$KEXT
 # Four cores vs -DSINGLE_CORE (same partition, run one share after another on core 0): the two
 # UART logs must be byte-identical apart from 'LLM time', and each core's row counter non-zero.
 same_1c() { # name out-4c out-1c
@@ -237,27 +239,27 @@ same_1c() { # name out-4c out-1c
 g_engine() { # variant
     v=$1
     "$PY" tools/llm_test.py expect "$T/exp-$v.json" "$T/tiny-$v.bin" --tokens $TOK --n $NG
-    run_job $K "$T/seq.job" "$T/out-$v.txt" 20 "$T/tiny-$v.bin@0x00800000"
+    run_job $K "$T/seq.job" "$T/out-$v.txt" 20 "$T/tiny-$v.bin@$MODEL_BASE"
     "$PY" tools/llm_test.py check "$T/exp-$v.json" "$T/out-$v.txt" || fail "tiny-$v"
-    run_job $K1 "$T/seq.job" "$T/out1c-$v.txt" 20 "$T/tiny-$v.bin@0x00800000"
+    run_job $K1 "$T/seq.job" "$T/out1c-$v.txt" 20 "$T/tiny-$v.bin@$MODEL_BASE"
     same_1c "tiny-$v" "$T/out-$v.txt" "$T/out1c-$v.txt"
 }
 # Model switch: tiny-base at MODEL_BASE, then tiny-odd (other dims) at 16MB, same run.
 g_switch() {
     "$PY" tools/llm_test.py expect "$T/exp-switch.json" "$T/tiny-base.bin" "$T/tiny-odd.bin" --tokens $TOK --n $NG
-    run_job $K "$T/switch.job" "$T/out-switch.txt" 20 "$T/tiny-base.bin@0x00800000" "$T/tiny-odd.bin@0x01000000"
+    run_job $K "$T/switch.job" "$T/out-switch.txt" 20 "$T/tiny-base.bin@$MODEL_BASE" "$T/tiny-odd.bin@$MODEL2"
     if "$PY" tools/llm_test.py check "$T/exp-switch.json" "$T/out-switch.txt"; then
         echo "PASS model_switch"
     else
         fail "model_switch"
     fi
-    run_job $K1 "$T/switch.job" "$T/out1c-switch.txt" 20 "$T/tiny-base.bin@0x00800000" "$T/tiny-odd.bin@0x01000000"
+    run_job $K1 "$T/switch.job" "$T/out1c-switch.txt" 20 "$T/tiny-base.bin@$MODEL_BASE" "$T/tiny-odd.bin@$MODEL2"
     same_1c switch "$T/out-switch.txt" "$T/out1c-switch.txt"
 }
 # Start-up fallback (-DSMP_NOWAKE: cores 1-3 never started): smp_settle must report one core and
 # the engine must give the same output as the four-core kernel, serially on core 0, not hang.
 g_nowake() {
-    run_job build/llm-nowake/kernel8.img "$T/seq.job" "$T/out-nowake.txt" 20 "$T/tiny-base.bin@0x00800000"
+    run_job $BD/llm-nowake/kernel8.$KEXT "$T/seq.job" "$T/out-nowake.txt" 20 "$T/tiny-base.bin@$MODEL_BASE"
     if grep -aq "SMP cores=1 (cores 1-3 did not start" "$T/out-nowake.txt" \
         && "$PY" tools/llm_test.py same-output "$T/out-nowake.txt" "$T/out-base.txt" >/dev/null \
         && grep -aq "SMP cores=4" "$T/out-base.txt"; then
@@ -270,8 +272,8 @@ g_nowake() {
 # reference comparison and the 1c/4c comparison must fail.
 g_smpmut() {
     "$PY" tools/llm_test.py expect "$T/exp-smpmut.json" "$T/tiny-base.bin" --tokens $TOK --n $NG
-    run_job build/llm-smpmut/kernel8.img "$T/seq.job" "$T/out-smpmut.txt" 20 "$T/tiny-base.bin@0x00800000"
-    run_job $K1 "$T/seq.job" "$T/out1c-smpmut.txt" 20 "$T/tiny-base.bin@0x00800000"
+    run_job $BD/llm-smpmut/kernel8.$KEXT "$T/seq.job" "$T/out-smpmut.txt" 20 "$T/tiny-base.bin@$MODEL_BASE"
+    run_job $K1 "$T/seq.job" "$T/out1c-smpmut.txt" 20 "$T/tiny-base.bin@$MODEL_BASE"
     if "$PY" tools/llm_test.py check "$T/exp-smpmut.json" "$T/out-smpmut.txt" >/dev/null; then
         fail "smp partition mutation not detected by the reference check"
     elif "$PY" tools/llm_test.py same-output "$T/out-smpmut.txt" "$T/out1c-smpmut.txt" >/dev/null; then
@@ -286,15 +288,15 @@ g_smpmut() {
 # is exactly what fits, KV end <= RAM_END, and the same tokens/logits as the Python reference.
 g_clamp() {
     "$PY" tools/llm_test.py expect "$T/exp-bigctx.json" "$T/tiny-bigctx.bin" --tokens $TOK --n $NG
-    run_job $K "$T/clamp.job" "$T/out-clamp.txt" 30 "$T/tiny-bigctx.bin@0x1EC00000"
+    run_job $K "$T/clamp.job" "$T/out-clamp.txt" 30 "$T/tiny-bigctx.bin@$CLAMP_BASE"
     if "$PY" tools/llm_test.py check "$T/exp-bigctx.json" "$T/out-clamp.txt" >/dev/null \
        && grep -aq 'ENGINE ctx clamped' "$T/out-clamp.txt" \
-       && "$PY" tools/llm_test.py clamp-check "$T/out-clamp.txt" 16384 320 0x1F000000; then
+       && "$PY" tools/llm_test.py clamp-check "$T/out-clamp.txt" 16384 320 $RAM_END; then
         echo "PASS ctx_clamp"
     else
         fail "ctx_clamp"
     fi
-    run_job $K1 "$T/clamp.job" "$T/out1c-clamp.txt" 30 "$T/tiny-bigctx.bin@0x1EC00000"
+    run_job $K1 "$T/clamp.job" "$T/out1c-clamp.txt" 30 "$T/tiny-bigctx.bin@$CLAMP_BASE"
     same_1c tiny-bigctx "$T/out-clamp.txt" "$T/out1c-clamp.txt"
 }
 # Tokenizer (FEAT-005): tiny SentencePiece (tiny-base) and byte-level BPE (tiny-nosubln); kind 2
@@ -304,7 +306,7 @@ g_tok() { # variant prompts-file
     v=$1; pr=$2
     "$PY" tools/ref_tokenizer.py blob "$T/tiny-$v.bin" "$pr" "$T/tokref-$v.txt" || fail "ref_tokenizer $v"
     if tok_run $K "$T/tiny-$v.bin" "$T/tokref-$v.txt" "tiny-$v" "$pr"; then echo "PASS tokenizer tiny-$v"; else fail "tokenizer tiny-$v"; fi
-    if tok_run build/llm-tokmut/kernel8.img "$T/tiny-$v.bin" "$T/tokref-$v.txt" "mut-$v" "$pr" >/dev/null; then
+    if tok_run $BD/llm-tokmut/kernel8.$KEXT "$T/tiny-$v.bin" "$T/tokref-$v.txt" "mut-$v" "$pr" >/dev/null; then
         fail "tokenizer mutation on tiny-$v was not detected"
     else
         echo "PASS tokenizer mutation detected on tiny-$v"
@@ -315,7 +317,7 @@ g_mut() { # m
     m=$1; mv=base
     [ "$m" = 3 ] && mv=int4
     "$PY" tools/llm_test.py expect "$T/exp-mut$m.json" "$T/tiny-$mv.bin" --tokens $TOK --n $NG
-    run_job build/llm-mut$m/kernel8.img "$T/seq.job" "$T/out-mut$m.txt" 20 "$T/tiny-$mv.bin@0x00800000"
+    run_job $BD/llm-mut$m/kernel8.$KEXT "$T/seq.job" "$T/out-mut$m.txt" 20 "$T/tiny-$mv.bin@$MODEL_BASE"
     if "$PY" tools/llm_test.py check "$T/exp-mut$m.json" "$T/out-mut$m.txt" >/dev/null; then
         fail "mutation $m was not detected"
     else
@@ -349,7 +351,7 @@ g_chat_odd() {
     else
         cat "$T/chat-odd.txt"; fail "chat tiny-odd repetition penalty"
     fi
-    if ct chat-odd-nopen.txt tiny-odd "the world|hello in" build/chat-t-nopen/kernel8.img --maxgen 24; then
+    if ct chat-odd-nopen.txt tiny-odd "the world|hello in" $BD/chat-t-nopen/kernel8.$KEXT --maxgen 24; then
         fail "CHAT_NOPEN kernel matched the penalised simulation (penalty not tested)"
     else
         echo "PASS chat penalty mutation detected"
@@ -386,7 +388,7 @@ g_chat_system() {
     else
         cat "$T/chat-system-cont.txt"; fail "chat system prompt on a continuation model"
     fi
-    if ct chat-system-mut.txt tiny-instruct "the world|in a" build/chat-t-nosys/kernel8.img --maxgen 8 --maxgen-i 12; then
+    if ct chat-system-mut.txt tiny-instruct "the world|in a" $BD/chat-t-nosys/kernel8.$KEXT --maxgen 8 --maxgen-i 12; then
         fail "CHAT_NOSYS kernel matched the simulation (system turn not tested)"
     else
         echo "PASS chat system mutation detected"
@@ -400,7 +402,7 @@ g_chat_instructsmall() {
     fi
 }
 g_chat_notmpl() {
-    if ct chat-notmpl.txt tiny-instruct "the world|in a" build/chat-t-notmpl/kernel8.img --maxgen 8 --maxgen-i 12; then
+    if ct chat-notmpl.txt tiny-instruct "the world|in a" $BD/chat-t-notmpl/kernel8.$KEXT --maxgen 8 --maxgen-i 12; then
         fail "CHAT_NOTMPL kernel matched the templated simulation (template not tested)"
     else
         echo "PASS chat template mutation detected"
@@ -430,7 +432,7 @@ g_chat_sample() {
     else
         cat "$T/chat-samp-instr.txt"; fail "chat sampling on an instruct model"
     fi
-    if ct chat-samp-mut.txt tiny-int4 "$SAMP_TURNS" build/chat-t-sampmut/kernel8.img --replay --maxgen 8; then
+    if ct chat-samp-mut.txt tiny-int4 "$SAMP_TURNS" $BD/chat-t-sampmut/kernel8.$KEXT --replay --maxgen 8; then
         fail "SAMP_MUTATE kernel passed the top-k replay (sampling not tested)"
     else
         echo "PASS chat sampling mutation detected"
@@ -442,7 +444,7 @@ g_chat_cap() {
     else
         cat "$T/chat-cap.txt"; fail "chat cap"
     fi
-    if ct chat-cap-mut.txt tiny-instruct "the world|in a|hello in" build/chat-t-capnostop/kernel8.img --maxgen 8 --maxgen-i 3; then
+    if ct chat-cap-mut.txt tiny-instruct "the world|in a|hello in" $BD/chat-t-capnostop/kernel8.$KEXT --maxgen 8 --maxgen-i 3; then
         fail "CHAT_CAPNOSTOP kernel matched the simulation (cap not tested)"
     else
         echo "PASS chat cap mutation detected"
@@ -460,7 +462,7 @@ g_tie() {
 g_nomodel() {
     out=$T/chat-nomodel.txt
     rm -f "$out"
-    qemu-system-aarch64 -M raspi3b -kernel build/chat-full/kernel8.img -serial "file:$out" -display none -monitor none >/dev/null 2>&1 &
+    qemu-system-aarch64 $QEMU_MACHINE -kernel $BD/chat-full/kernel8.$KEXT -serial "file:$out" -display none -monitor none >/dev/null 2>&1 &
     pid=$!
     i=0
     while [ "$i" -lt 600 ]; do

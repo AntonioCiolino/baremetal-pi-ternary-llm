@@ -1,3 +1,4 @@
+#include "platform.inc"
 // Model file contract, shared by model.S, modelblob.S and mmu.S.
 //
 // Delivery, chosen at build time:
@@ -34,8 +35,8 @@
 // MODEL_BASE is 2MB aligned and sits above the kernel, .bss, stack and guard arena
 // (0x80000 to 0x600000). MODEL_MAX is the most mmu.S will map read-only there.
 // Everything above MODEL_BASE + MODEL_MAX up to RAM_END is read-write heap.
-.equ MODEL_BASE,     0x00800000
-.equ MODEL_MAX,      0x1D000000      // 464 MiB: Falcon-E-1B (int4 embedding/head) is about 453 MiB
+// MODEL_BASE, MODEL_MAX, RAM_BASE and RAM_END come from platform.inc (the values below are the
+// Zero 2 W ones: base 0x00800000, 464 MiB, RAM_END 496 MB).
 .equ MODEL_VERSION,  2
 .equ MODEL_HDR_SIZE, 256
 .equ MODEL_MAGIC,    0x004D4C4C4E524554
@@ -150,13 +151,6 @@
 .equ S_TOKWSZ,    224
 .equ S_STATE_SZ,  256
 .equ HEAP_BASE,   (MODEL_BASE + MODEL_MAX)
-// GPU_MEM_MB must equal gpu_mem in boot/config.txt (tests/run-faulttests.sh checks it).
-#ifdef GPU_MEM_MB_SET                // scripts/prep-sd.sh --gpu-mem 32
-.equ GPU_MEM_MB,  GPU_MEM_MB_SET
-#else
-.equ GPU_MEM_MB,  16
-#endif
-.equ RAM_END,     ((512 - GPU_MEM_MB) << 20)
 // Tokenizer (src/tokenizer.S, blob format in docs/model-format.md). TOK_MAXTEXT is the longest
 // text tok_encode accepts; the work area is TOK_WORK bytes (36 bytes per text byte plus slack).
 .equ TOK_MAXTEXT, 4096

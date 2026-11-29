@@ -1,3 +1,4 @@
+#include "platform.inc"
 // EL1 exception vector table. Every entry branches to fault_handler, which reports
 // ESR/FAR/ELR over the UART and parks. Nothing in this kernel expects an exception, so
 // any one means a bug (bad mapping, alignment fault, stack overrun, undefined opcode).
@@ -52,8 +53,7 @@ fault_handler:
     bl      uart_put_hex64
     adr     x0, msg_core
     bl      uart_puts
-    mrs     x0, mpidr_el1
-    and     w0, w0, #3
+    CORE_ID x0
     add     w0, w0, #'0'
     bl      uart_putc
     adr     x0, msg_fail
