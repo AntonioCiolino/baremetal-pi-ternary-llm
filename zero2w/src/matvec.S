@@ -34,8 +34,8 @@
 // void ternary_matvec_f32(const uint8_t *w /*x0*/, const float *act /*x1*/, float *out /*x2*/,
 //                         uint64_t rows /*x3*/, uint64_t nblocks /*x4*/, float wscale /*s0*/);
 //   Float activations (act_bits 0 models such as TriLM): out[r] = wscale * sum_i w_ri * act[i].
-//   No multiply in the dot: each code selects the activation (and with a lane mask) and
-//   -1 flips its sign bit (eor), then adds. Same row layout and read bounds as
+//   Each code becomes the float weight +1.0, -1.0 or 0 by two tbl lookups and is multiply-added
+//   (fmla; exact, the product is +-act or 0). Same row layout and read bounds as
 //   ternary_matvec; reads exactly nblocks*16 floats. Reserved code 10 counts as 0.
 .global ternary_matvec
 .global quantize_act
@@ -44,6 +44,31 @@
 .global tmv_job
 .global tmvf_job
 .section .text
+// ternary_matvec_f32 block: v1 = the 16 codes (0..3) of one block, x8 = its 16 activations.
+// For weights 4j..4j+3: tbl R_j copies code 4j+i into the four bytes of float lane i, orr adds the
+// byte position (0, 4, 8, 12), tbl T gives the bytes of the float weight (+1.0 = 3F800000, -1.0 =
+// BF800000, 0 for codes 00 and reserved 10), fmla adds act * weight (exact: the product is +-act or
+// zero). Lanes of weights 0-3 and 8-11 go to v20, 4-7 and 12-15 to v21, the order of the earlier
+// mask version (which added +-act with fadd). Clobbers v2-v7.
+.macro TMVF_BLK
+    ld1     {v4.4s, v5.4s, v6.4s, v7.4s}, [x8], #64
+    tbl     v2.16b, {v1.16b}, v16.16b
+    orr     v2.16b, v2.16b, v22.16b
+    tbl     v3.16b, {v23.16b}, v2.16b
+    fmla    v20.4s, v4.4s, v3.4s
+    tbl     v2.16b, {v1.16b}, v17.16b
+    orr     v2.16b, v2.16b, v22.16b
+    tbl     v3.16b, {v23.16b}, v2.16b
+    fmla    v21.4s, v5.4s, v3.4s
+    tbl     v2.16b, {v1.16b}, v18.16b
+    orr     v2.16b, v2.16b, v22.16b
+    tbl     v3.16b, {v23.16b}, v2.16b
+    fmla    v20.4s, v6.4s, v3.4s
+    tbl     v2.16b, {v1.16b}, v19.16b
+    orr     v2.16b, v2.16b, v22.16b
+    tbl     v3.16b, {v23.16b}, v2.16b
+    fmla    v21.4s, v7.4s, v3.4s
+.endm
 ternary_matvec:
     cbz     x3, 9f
     stp     x29, x30, [sp, #-80]!
@@ -172,16 +197,17 @@ int8_matvec:
 9:  ret
 ternary_matvec_f32:
     cbz     x3, 9f
-    fmov    s26, s0                 // wscale (v0 holds the codes below)
+    fmov    s26, s0                 // wscale
     add     x5, x4, #3
     lsr     x5, x5, #2
     lsl     x5, x5, #4
     add     x5, x5, #63
     and     x5, x5, #-64            // row stride
-    movi    v28.16b, #1
-    movi    v29.16b, #3
-    movi    v30.4s, #0x80, lsl #24  // float sign bit
-    movi    v31.16b, #0xFE          // -2: ushl by it shifts right by 2
+    adrp    x6, tmvf_tabs
+    add     x6, x6, :lo12:tmvf_tabs
+    ld1     {v16.16b, v17.16b, v18.16b, v19.16b}, [x6], #64  // R0..R3: replicate code 4j+i
+    ld1     {v22.16b, v23.16b}, [x6]                          // byte offsets, float table T
+    movi    v24.16b, #3
 1:  mov     x6, x4                  // blocks left in this row
     mov     x7, x0
     mov     x8, x1
@@ -189,48 +215,24 @@ ternary_matvec_f32:
     movi    v21.4s, #0
     cbz     x6, 5f
 2:  ldr     q0, [x7], #16           // one group: 4 blocks of 16 weights
-    movi    v27.16b, #0             // shift for block k is -2k
-    mov     x9, #4
-3:  ushl    v1.16b, v0.16b, v27.16b
-    and     v1.16b, v1.16b, v29.16b
-    cmeq    v2.16b, v1.16b, v28.16b // +1
-    cmeq    v3.16b, v1.16b, v29.16b // -1
-    orr     v2.16b, v2.16b, v3.16b  // nonzero
-    sxtl    v4.8h, v2.8b
-    sxtl2   v5.8h, v2.16b
-    sxtl    v16.4s, v4.4h
-    sxtl2   v17.4s, v4.8h
-    sxtl    v18.4s, v5.4h
-    sxtl2   v19.4s, v5.8h
-    sxtl    v4.8h, v3.8b
-    sxtl2   v5.8h, v3.16b
-    sxtl    v22.4s, v4.4h
-    sxtl2   v23.4s, v4.8h
-    sxtl    v24.4s, v5.4h
-    sxtl2   v25.4s, v5.8h
-    ld1     {v4.4s, v5.4s, v6.4s, v7.4s}, [x8], #64
-    and     v4.16b, v4.16b, v16.16b
-    and     v5.16b, v5.16b, v17.16b
-    and     v6.16b, v6.16b, v18.16b
-    and     v7.16b, v7.16b, v19.16b
-    and     v22.16b, v22.16b, v30.16b
-    and     v23.16b, v23.16b, v30.16b
-    and     v24.16b, v24.16b, v30.16b
-    and     v25.16b, v25.16b, v30.16b
-    eor     v4.16b, v4.16b, v22.16b
-    eor     v5.16b, v5.16b, v23.16b
-    eor     v6.16b, v6.16b, v24.16b
-    eor     v7.16b, v7.16b, v25.16b
-    fadd    v20.4s, v20.4s, v4.4s
-    fadd    v21.4s, v21.4s, v5.4s
-    fadd    v20.4s, v20.4s, v6.4s
-    fadd    v21.4s, v21.4s, v7.4s
-    add     v27.16b, v27.16b, v31.16b
+    and     v1.16b, v0.16b, v24.16b
+    TMVF_BLK
     subs    x6, x6, #1
     b.eq    5f
-    subs    x9, x9, #1
-    b.ne    3b
-    b       2b
+    ushr    v1.16b, v0.16b, #2
+    and     v1.16b, v1.16b, v24.16b
+    TMVF_BLK
+    subs    x6, x6, #1
+    b.eq    5f
+    ushr    v1.16b, v0.16b, #4
+    and     v1.16b, v1.16b, v24.16b
+    TMVF_BLK
+    subs    x6, x6, #1
+    b.eq    5f
+    ushr    v1.16b, v0.16b, #6
+    TMVF_BLK
+    subs    x6, x6, #1
+    b.ne    2b
 5:  fadd    v20.4s, v20.4s, v21.4s
     faddp   v20.4s, v20.4s, v20.4s
     faddp   s20, v20.2s
@@ -283,3 +285,12 @@ tmvf_job:
     ldp     x23, x24, [sp, #48]
     ldp     x29, x30, [sp], #64
     ret
+.section .rodata
+.balign 16
+tmvf_tabs:                              // R0..R3, byte offsets, float weight bytes T[4 * byte + code]
+    .byte   0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3
+    .byte   4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7
+    .byte   8, 8, 8, 8, 9, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 11
+    .byte   12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15
+    .byte   0, 4, 8, 12, 0, 4, 8, 12, 0, 4, 8, 12, 0, 4, 8, 12
+    .byte   0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0x80, 0, 0x3F, 0, 0xBF

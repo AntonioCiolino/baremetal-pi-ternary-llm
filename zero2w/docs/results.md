@@ -87,6 +87,12 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     on the board): 7.1-7.3 tok/s (was 5.8), e.g. `prompt 7 tok 944 ms, reply 16 tok 2184 ms, 7.3
     tok/s`; per token 136 ms = ternary 104 + head 22.6 + rest 7.8 + attention 1.3 (was 169 = 133 +
     27 + 8 + 0.8). BitNet is MHA (16 kv heads), so attn4 does not apply.
+  - TriLM 830M on the board (2026-11-29, `/reboot 5`): 1.7 tok/s; per token ternary 529 + head 43 +
+    rest 5.5 ms. The float-activation kernel (`ternary_matvec_f32`) moved only about 600 MB/s.
+    Rewritten: two tbl lookups turn each 2-bit code into the float weight (+1.0, -1.0, 0) and fmla
+    adds act * weight, same lanes and order as the mask version; about 18 instead of 31 NEON
+    operations per 16 weights. Logits byte-identical on the float tiny variants (nosubln, oddf).
+    Board figure pending.
   - software prefetch (2026-11-29, `/bench` rows `DRAM pfN`): no prfm 1869 MB/s, prfm 256 / 512 /
     1024 bytes ahead 1818 / 1795 / 1803 MB/s on 4 cores. The A53's hardware prefetcher already keeps
     the stream at the memory read rate (1837 MB/s); explicit prfm only costs issue slots. The default
