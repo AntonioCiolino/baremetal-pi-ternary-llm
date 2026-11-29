@@ -49,13 +49,13 @@
 // same repetition penalty (template tokens are in the history) and NO sentence or newline stop.
 // It ends when the argmax equals the eos id (neither printed nor fed) or the stop id H_STOP
 // (<|im_end|>: not printed, but fed, so the context ends with it as in the chat template; the
-// separator of the next turn supplies the '\n'), or after CHAT_MAXGEN_I (default 256) tokens.
+// separator of the next turn supplies the '\n'), or after CHAT_MAXGEN_I (default 1024) tokens.
 // When the cap is reached instead, the stop id is fed and listed too (-DCHAT_CAPNOSTOP: not).
 // "CHAT gen:" lists the generated ids including that stop id. A context-full reset in the
 // middle of an instruct turn drops everything before it, including the BOS and the first
 // '<|im_start|>' of an earlier turn; the turn continues at position 0.
 // Build flags: -DCHAT_MAXGEN=n token cap per turn (default 64); -DCHAT_MAXGEN_I=n the cap for
-// instruct models (default 256); -DCHAT_NOPEN disables the penalty, -DCHAT_NOSTOP the sentence
+// instruct models (default 1024); -DCHAT_NOPEN disables the penalty, -DCHAT_NOSTOP the sentence
 // stop (both for experiments); -DCHAT_NOTMPL (mutation test) sends instruct turns without the
 // template; -DSAMP_MUTATE (mutation test) samples from the k least likely tokens; -DCHAT_TRACE (tests) adds "CHAT prompt: <ids>" and "CHAT gen: <ids>" lines before ctx=.
 #include "model.inc"
@@ -63,7 +63,7 @@
 #define CHAT_MAXGEN 64
 #endif
 #ifndef CHAT_MAXGEN_I
-#define CHAT_MAXGEN_I 256
+#define CHAT_MAXGEN_I 1024
 #endif
 #if CHAT_MAXGEN_I > CHAT_MAXGEN
 #define CHAT_GENMAX CHAT_MAXGEN_I

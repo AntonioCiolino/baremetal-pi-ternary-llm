@@ -153,3 +153,13 @@ behind `/reboot`, and every speed figure.
 - bitnet_b1_58-large on hardware (4 cores, USB power): boot to prompt 14 s (Falcon 27 s).
   `The capital of France is` -> ` Paris.`, `time: prompt 5 tok 2007 ms, reply 2 tok 805 ms, 2.4 tok/s`
   (about 2x Falcon, in line with half the file size: every token reads all weights).
+- Longer Falcon answers: the instruct cap is now 1024 tokens (was 256). Falcon decides the length
+  itself; ask for detail with a system prompt, e.g.
+  `/system You are a creative assistant for a tabletop role-playing game master. Write vivid, detailed descriptions and give several options when asked.`
+  Host probe (`tools/falcon_length_probe.py`, venv in docs/model-notes.md): default prompt 81-236
+  tokens, this prompt 177-514. At about 1.1 tok/s a 500-token answer takes about 7-8 minutes, and
+  a few long turns fill the 2048-token context (then `ctx full, reset`). `/system` resets at boot.
+- Choosing the model without editing the card (not built): `config.txt` supports GPIO filters
+  (`[gpio17=1]` ... `initramfs X.bin 0x00800000` ... `[all]`), so a switch on a spare GPIO could
+  pick the model at power-on. A `/reboot`-to-model command would need the `[partition=N]` filter,
+  which the docs show for config.txt only on Pi 5 onwards; untested on the Zero 2 W.
