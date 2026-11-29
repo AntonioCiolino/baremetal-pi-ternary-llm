@@ -96,7 +96,9 @@ Four cores, `gpu_mem=16`, serial console at 115200.
   - TriLM kernel, second version: shl/and puts each code in bits 7:6 of a byte, shll by 8 and by 16
     turn it into the float 2 * w (0x40000000 = +2.0, 0xC0000000 = -2.0, 0), fmla adds act * 2w and
     the row scale takes the 1/2 (exact). About 12 operations per 16 weights; byte-identical again.
-    Board figure pending.
+    Board (serial-loaded with pi-run.sh): TriLM 830M 3.0 tok/s (`prompt 9 tok 2936 ms, reply 10 tok
+    3278 ms`), ternary 278 ms per token (529 originally, 421 with tbl). Note: `/model` reboots into
+    the kernel on the card, so a pi-run kernel is gone after it.
   - software prefetch (2026-11-29, `/bench` rows `DRAM pfN`): no prfm 1869 MB/s, prfm 256 / 512 /
     1024 bytes ahead 1818 / 1795 / 1803 MB/s on 4 cores. The A53's hardware prefetcher already keeps
     the stream at the memory read rate (1837 MB/s); explicit prfm only costs issue slots. The default
