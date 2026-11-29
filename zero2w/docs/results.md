@@ -99,6 +99,13 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     Board (serial-loaded with pi-run.sh): TriLM 830M 3.0 tok/s (`prompt 9 tok 2936 ms, reply 10 tok
     3278 ms`), ternary 278 ms per token (529 originally, 421 with tbl). Note: `/model` reboots into
     the kernel on the card, so a pi-run kernel is gone after it.
+  - TriLM with int8 activations (host check 2026-11-29, `tools/trilm_act8_probe.py`): greedy 16 ids
+    vs fp32 HF on the six prompts, act_bits 0 / int8 + integer head / int8 + float head: 560M 5/6,
+    3/6, 5/6; 830M 5/6, 4/6, 5/6. Perplexity on a 115-token text, act_bits 0 vs int8 + float head:
+    560M 18.81 vs 18.76, 830M 15.78 vs 15.79. So TriLM runs int8 activations (the v4 kernel) with the
+    float head: header flag FLAG_HEADF (bit 3), `tools/set_act8.py` patches act_bits and the flag
+    in an existing file (`TriLM_560M-act8.bin`, `TriLM_830M-act8.bin` on FastDisk). Tiny variant
+    nosubln8 tests the combination (mutation: ignoring the flag fails). Board figure pending.
   - software prefetch (2026-11-29, `/bench` rows `DRAM pfN`): no prfm 1869 MB/s, prfm 256 / 512 /
     1024 bytes ahead 1818 / 1795 / 1803 MB/s on 4 cores. The A53's hardware prefetcher already keeps
     the stream at the memory read rate (1837 MB/s); explicit prfm only costs issue slots. The default
@@ -150,7 +157,7 @@ Four cores, `gpu_mem=16`, serial console at 115200.
 | `make test` | 211 PASS, `SELFTEST PASS` |
 | `make test-faults` | 11 PASS (10 forbidden accesses plus the `gpu_mem` check) |
 | `make test-model` | 51 PASS |
-| `make test-llm` | 62 PASS in about 5 s |
+| `make test-llm` | 64 PASS in about 5 s |
 | `make test-llm-real` | four real models, about 6 minutes |
 
 ## Model quality against the fp32 reference (QEMU, 6 greedy prompts)

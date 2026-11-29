@@ -75,6 +75,7 @@
 .equ FLAG_TIED,   1
 .equ FLAG_SUBLN,  2
 .equ FLAG_GATED,  4
+.equ FLAG_HEADF,  8                 // act_bits 8 model that keeps the float head (TriLM)
 // Tensor table entry.
 .equ T_SIZE_ENT,  64
 .equ T_ID,        0

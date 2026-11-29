@@ -92,6 +92,7 @@
 .equ E_EMB4,    448             // 1 when the embedding is INT4 (else INT8)
 .equ E_HEAD4,   456             // 1 when the head is INT4
 .equ E_ATB,     464             // 1: attention runs 4 heads of one kv head together (attn4)
+.equ E_IHEAD,   472             // 1: integer head (act_bits 8 and no FLAG_HEADF)
 .equ E_SIZE,    480
 .global engine_init
 .global engine_reset
@@ -228,9 +229,15 @@ engine_init:
     str     x0, [x20, #E_FLAGS]
     ldr     w0, [x19, #S_ACTBITS]
     str     x0, [x20, #E_ACTB]
+    str     xzr, [x20, #E_IHEAD]
     cmp     w0, #8
-    b.eq    1f
+    b.eq    2f
     cbnz    w0, 91f
+    b       1f
+2:  ldr     w1, [x19, #S_FLAGS]
+    tbnz    w1, #3, 1f              // FLAG_HEADF: int8 activations, float head
+    mov     x1, #1
+    str     x1, [x20, #E_IHEAD]
 1:  ldr     w0, [x19, #S_EPS]
     str     w0, [x20, #E_EPS]
     ldr     x0, [x19, #S_BASE]
@@ -882,7 +889,7 @@ engine_forward:
     // Falcon); float-activation models (TriLM) keep the float head, which their greedy matches
     // need (slow tier: TriLM 560M 5 -> 4, 830M 5 -> 3 with the integer head). -DHEAD_F32 keeps
     // the float head for every model.
-    ldr     x0, [x19, #E_ACTB]
+    ldr     x0, [x19, #E_IHEAD]
     cbz     x0, 1f
     ldr     x0, [x19, #E_XB]
     ldr     x1, [x19, #E_XQ]
@@ -1379,8 +1386,8 @@ head_job:
     ldr     x0, [x19, #E_HEAD4]
     cbnz    x0, 55f
 #ifndef HEAD_F32
-    ldr     x0, [x19, #E_ACTB]
-    cbz     x0, 50f                 // float-activation model: float head
+    ldr     x0, [x19, #E_IHEAD]
+    cbz     x0, 50f                 // float head (act_bits 0, or FLAG_HEADF)
     // INT8 head: int8_matvec over this core's rows, out = float(dot) * rscale / ascale.
     mov     x0, x25
     ldr     x1, [x19, #E_XQ]
@@ -1413,7 +1420,7 @@ head_job:
     lsl     x22, x22, #2            // scale bytes per row
     madd    x27, x23, x22, x27
 #ifndef HEAD_F32
-    ldr     x21, [x19, #E_ACTB]     // 0: float-activation model, float head
+    ldr     x21, [x19, #E_IHEAD]    // 0: float head (act_bits 0, or FLAG_HEADF)
     cbz     x21, 57f
 56: ldr     x0, [x19, #E_XQ]
     mov     x1, x25

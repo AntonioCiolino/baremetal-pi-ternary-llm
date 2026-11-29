@@ -526,7 +526,7 @@ g_nomodel() {
         fail "chat without a model"
     fi
 }
-GROUPS_ORDER="engine-base engine-gqa engine-gqa4 attnmut engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-system chat-lineedit chat-loop chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
+GROUPS_ORDER="engine-base engine-gqa engine-gqa4 attnmut engine-untied engine-nosubln engine-nosubln8 engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-system chat-lineedit chat-loop chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
 pids=""
 for g in $GROUPS_ORDER; do
     case $g in

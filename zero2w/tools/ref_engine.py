@@ -190,7 +190,7 @@ class Session:
         m, c = self.m, self.m.cfg
         h = rms(x, m.f32(mf.GLOBAL, mf.R_FNORM), c["norm_eps"])
         role = mf.R_EMBD if c["flags"] & mf.FLAG_TIED else mf.R_OUTPUT
-        if HEAD_F32 or c["act_bits"] == 0:     # float head (src/engine.S: E_ACTB == 0)
+        if HEAD_F32 or c["act_bits"] == 0 or c["flags"] & mf.FLAG_HEADF:   # float head (src/engine.S: E_IHEAD == 0)
             if m.t[(mf.GLOBAL, role)]["type"] == mf.TT_INT4:
                 return (m.head_matrix(mf.GLOBAL, role) @ h).astype(np.float32)
             hq, hs = m.i8rows(mf.GLOBAL, role)

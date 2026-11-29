@@ -26,7 +26,7 @@ multiple of 64 bytes. The total file size is a multiple of 64.
 | 52 | u32 | ctx_len |
 | 56 | f32 | rope_theta |
 | 60 | f32 | norm_eps |
-| 64 | u32 | flags: bit0 tied embeddings (head = embedding), bit1 sub-LN norms present, bit2 gated MLP |
+| 64 | u32 | flags: bit0 tied embeddings (head = embedding), bit1 sub-LN norms present, bit2 gated MLP, bit3 float head with act_bits 8 (TriLM with int8 activations; otherwise act_bits 8 means the integer head) |
 | 68 | u32 | act_bits: 8 = int8 per-token absmax activations before every ternary matmul, 0 = float activations |
 | 72 | u32 | activation kind: 0 = SiLU (gate*up when gated) |
 | 76 | u32 | tokenizer kind: 0 = SentencePiece (Llama), 1 = byte-level BPE (GPT-2 pre-tokeniser), 2 = byte-level BPE with the Falcon pre-tokeniser |
