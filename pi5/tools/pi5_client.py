@@ -4,8 +4,11 @@
   pi5_client.py [--port URL] [--baud 115200] [--timeout S] [--json] complete FILE --line L --col C
                                                               [--model NAME] [--max N]
   pi5_client.py [--port URL] [--model NAME] chat 'text'
-URL: a serial device (default: the first /dev/cu.usbserial-* or $PI5_PORT) or socket://host:port (the QEMU
-test: -serial tcp:127.0.0.1:PORT,server,nowait).
+URL: a serial device or socket://host:port (the QEMU test: -serial tcp:127.0.0.1:PORT,server,nowait).
+Default device: $PI5_PORT, else the first /dev/cu.usbmodem* (the ESP32-S3 bridge of tools/esp32s3-bridge/
+shows up as a CircuitPython CDC data port on the header UART, pins 8/10, docs/hardware-bringup-pi5.md), else
+the first /dev/cu.usbserial-* (an FTDI/CP210x cable on the debug UART). Both consoles carry the same
+conversation, so the client works on either; run only one client or terminal at a time.
 complete: puts the marker <CURSOR> into FILE at line L, column C (both 1-based, as an editor shows them;
 C counts characters, column 1 is before the first character; a column past the end of the line appends),
 selects the model (/model NAME, e.g. coder; the model must be the FIM base model, chat kind 2), sends
@@ -17,6 +20,16 @@ chat: sends one prompt line (after /model NAME when given) and prints the reply 
 echoed line and the ctx= status line)."""
 import argparse, glob, json, os, sys, time
 CHUNK = 64
+PORT_GLOBS = ("/dev/cu.usbmodem*", "/dev/cu.usbserial-*")
+def default_port():
+    """$PI5_PORT, else the first match of PORT_GLOBS in order (bridge first, then a USB-serial cable)"""
+    if os.environ.get("PI5_PORT"):
+        return os.environ["PI5_PORT"]
+    for g in PORT_GLOBS:
+        found = sorted(glob.glob(g))
+        if found:
+            return found[0]
+    return None
 class Link:
     def __init__(self, url, baud, timeout):
         try:
@@ -103,7 +116,7 @@ def chat(link, text, model):
     return "\n".join(l for l in reply.split("\r\n") if not l.startswith("CHAT ")).strip("\n")
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--port", default=os.environ.get("PI5_PORT") or (sorted(glob.glob("/dev/cu.usbserial-*")) or [None])[0])
+    ap.add_argument("--port", default=default_port())
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--timeout", type=float, default=300.0, help="seconds to wait for each answer")
     ap.add_argument("--json", action="store_true")
@@ -120,7 +133,7 @@ def main():
     h.add_argument("--model", dest="model2", default=None)
     a = ap.parse_args()
     if not a.port:
-        sys.exit("no serial port: pass --port /dev/cu.usbserial-XXXX or socket://host:port")
+        sys.exit("no serial port: pass --port /dev/cu.usbmodemXXXX (ESP32-S3 bridge on the header UART), /dev/cu.usbserial-XXXX or socket://host:port")
     model = a.model2 or a.model
     try:
         link = Link(a.port, a.baud, a.timeout)

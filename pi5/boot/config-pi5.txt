@@ -8,5 +8,13 @@ kernel=kernel8.img
 disable_commandline_tags=1
 # The firmware initialises and logs on the dedicated 3-pin debug UART (the console of this build).
 uart_2ndstage=1
+# [hdr] Header UART (GPIO14 TX = pin 8, GPIO15 RX = pin 10; src/hdruart.S). That UART is inside the RP1
+# [hdr] I/O chip behind PCIe. By default the firmware resets the PCIe link before it starts the kernel;
+# [hdr] pciex4_reset=0 skips the reset so the firmware's RP1 setup survives into the bare-metal kernel.
+# [hdr] Source: a Raspberry Pi staff forum post (forums.raspberrypi.com/viewtopic.php?p=2159255) as quoted in
+# [hdr] tnishinaga.hatenablog.com/entry/2024/06/04/012033 and used in tnishinaga/pi5_hack; the official
+# [hdr] config.txt docs do not list it. Unverified on this board. scripts/prep-sd-pi5.sh --no-hdr-uart drops
+# [hdr] these lines and builds the kernel without the header console.
+pciex4_reset=0
 # Model file, loaded by the firmware at MODEL_BASE (src/platform.inc). Not "=" syntax.
 initramfs model.bin 0x00800000

@@ -2,7 +2,7 @@
 # Prepare the FAT boot partition of an SD card for the Raspberry Pi 5 (unverified on hardware).
 #
 #   scripts/prep-sd-pi5.sh TARGET [--model FILE [--model FILE ...] | --no-model] [--split MB]
-#                                 [--ram-mb N] [--single-core] [--dry-run]
+#                                 [--ram-mb N] [--single-core] [--no-hdr-uart] [--dry-run]
 #
 # TARGET is the mounted FAT boot partition (e.g. /Volumes/BOOT on macOS) or any empty folder
 # (to stage the files and copy them yourself). The card must already have one FAT32 partition;
@@ -24,12 +24,14 @@
 #                initramfs line (the firmware concatenates them). The line must stay under 80 characters.
 # --ram-mb N     RAM the kernel uses, rebuilt with -DRAM_MB_SET=N (default 8128: an 8 GB board minus 64 MB; use 3072 on a 4 GB board).
 # --single-core  build with -DSINGLE_CORE (timing comparison only).
+# --no-hdr-uart  no header UART console (pins 8/10): builds with -DHDR_OFF and leaves pciex4_reset=0 out of
+#                config.txt. Default: the kernel also uses the 40-pin header UART (docs/hardware-bringup-pi5.md).
 # --dry-run      print what would be written.
 set -e
 cd "$(dirname "$0")/.." || exit 1
 FD=/Volumes/FastDisk/ai/bitnet-baremetal
 MODELS=""; NOMODEL=0
-SPLIT=0; RAM=8128; CFLAGS=""; DRY=0; TARGET=""
+SPLIT=0; RAM=8128; CFLAGS=""; DRY=0; TARGET=""; HDR=1
 while [ $# -gt 0 ]; do
     case $1 in
         --model) MODELS="$MODELS${MODELS:+
@@ -38,13 +40,14 @@ while [ $# -gt 0 ]; do
         --split) SPLIT=$2; shift 2 ;;
         --ram-mb) RAM=$2; shift 2 ;;
         --single-core) CFLAGS="-DSINGLE_CORE"; shift ;;
+        --no-hdr-uart) HDR=0; shift ;;
         --dry-run) DRY=1; shift ;;
-        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
         -*) echo "unknown option $1" >&2; exit 2 ;;
         *) TARGET=$1; shift ;;
     esac
 done
-[ -n "$TARGET" ] || { sed -n '2,32p' "$0"; exit 2; }
+[ -n "$TARGET" ] || { sed -n '2,34p' "$0"; exit 2; }
 [ -d "$TARGET" ] || { echo "not a directory: $TARGET (mount the SD card's boot partition first)" >&2; exit 1; }
 case $RAM in ''|*[!0-9]*) echo "--ram-mb must be a number" >&2; exit 2 ;; esac
 case $SPLIT in ''|*[!0-9]*) echo "--split must be a number" >&2; exit 2 ;; esac
@@ -83,6 +86,7 @@ fi
 # 2. Kernel
 export PATH="/opt/homebrew/bin:$(brew --prefix llvm 2>/dev/null)/bin:$(brew --prefix lld 2>/dev/null)/bin:$PATH"
 B=${PI5_BUILD:-build/sd-pi5}
+[ $HDR = 0 ] && CFLAGS="$CFLAGS -DHDR_OFF"
 rm -rf "$B"
 make PLATFORM=pi5 BUILD=$B EXTRA_CFLAGS="-DRAM_MB_SET=$RAM $CFLAGS" >/dev/null
 MB=$(make -s PLATFORM=pi5 BUILD=$B print-consts | sed -n 's/^MODEL_BASE=//p')
@@ -121,7 +125,11 @@ elif [ -n "$MODEL" ]; then
     fi
 fi
 {
-    sed -e '/^initramfs /d' -e '/^# Model file/d' boot/config-pi5.txt
+    if [ $HDR = 1 ]; then
+        sed -e '/^initramfs /d' -e '/^# Model file/d' boot/config-pi5.txt
+    else
+        sed -e '/^initramfs /d' -e '/^# Model file/d' -e '/^# \[hdr\]/d' -e '/^pciex4_reset/d' boot/config-pi5.txt
+    fi
     if [ -n "$NAMES" ]; then
         echo "# Model, loaded by the firmware at MODEL_BASE (src/platform.inc). No '=' in this line."
         echo "initramfs $NAMES $MB"
