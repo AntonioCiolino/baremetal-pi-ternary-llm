@@ -26,7 +26,7 @@ line, the model answers. Every instruction that runs is in this directory.
 The Zero 2 W holds at most a 464 MiB model and is limited by how fast its cores can run the ternary
 kernel. The Pi 5 has 16 times the RAM and much faster cores, so it can hold larger models and
 conventional (non-ternary) ones. The default build maps 8128 MB of RAM and allows model files up to
-6080 MiB, leaving 2 GiB for the attention cache and scratch.
+7104 MiB (RAM minus 1 GiB), leaving 1 GiB for the attention caches, scratch and tokenizer work areas of all loaded models. Several model files can sit on one card (chat and coder, up to 8): the kernel finds them back to back and `/model` switches between them, each keeping its own context.
 
 ## What it runs (under the emulator)
 
@@ -83,7 +83,7 @@ field that holds the core number.
 ## Source layout
 
 ```
- src/platform.inc  board constants: RAM, UART, model window (8128 MB, 6080 MiB by default)
+ src/platform.inc  board constants: RAM, UART, model window (8128 MB, 7104 MiB by default)
  src/boot.S        EL2 -> EL1, NEON, PSCI CPU_ON for cores 1-3, stacks, PL011 UART (polled)
  src/mmu.S         identity map over up to 8 GB (one L2 table per GB), caches, W^X, guard pages
  src/vectors.S     exception vectors with ESR, FAR, ELR reports

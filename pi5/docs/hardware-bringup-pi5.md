@@ -131,7 +131,7 @@ All of these come from documents, device trees or QEMU. None was observed on a P
 4. PSCI `CPU_ON` via `smc` works from EL1 (the kernel drops from EL2 itself; QEMU virt accepted `smc`).
 5. The firmware starts the kernel at EL2 at 0x80000 with the MMU off and loads `initramfs` at 0x00800000.
 6. `RAM_MB` 8128 is safe on an 8 GB board (the top 64 MB stay unmapped in case the firmware keeps data there). If the board crashes once the heap is in use, retry with `--ram-mb 3072`, the earlier default.
-7. The firmware loads a 1.05 GiB `initramfs` file, or several files concatenated.
+7. The firmware loads a 1.05 GiB `initramfs` file, or several files concatenated. With several models (`prep-sd-pi5.sh --model a.bin --model b.bin`) the kernel relies on the firmware placing the files back to back with no gap, each zero padded to a 2 MiB multiple by the script; if the second model is not found (`/model` lists one entry) or `MODEL invalid at slot 1` appears, that is the first thing to check. The model window is now `RAM_MB - 1024` MiB (7104 MiB), the last 1 GiB holds all KV caches and scratch; unverified on hardware.
 8. `ldaxr` + `wfe` / `sev` wakes the cores correctly (worked on QEMU; `-DSMP_SPIN` is the fallback).
 9. Four A76 cores at full load do not throttle badly without a heatsink or fan.
 10. The firmware wants `bcm2712-rpi-5-b.dtb` on the card even though the kernel ignores the tree.

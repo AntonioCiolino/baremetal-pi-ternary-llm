@@ -34,12 +34,14 @@
 #else
 .equ RAM_MB,      8128
 #endif
-// Model window: everything but the last 2 GiB (KV cache and scratch), at most 6 GiB, so a 7B
-// model at 4 bits (about 4.3 GB) fits on 8 GB with room for a long context.
-.if (RAM_MB - 2048) > 6144
-.equ MODEL_MAX,   0x180000000       // 6 GiB
+// Model window: everything but the last 1 GiB, which holds the KV caches, scratch and tokenizer work
+// areas of all loaded models (src/chat.S slots). On the default 8128 MB that is 7104 MiB of models
+// (a 7B coder at 4 bits is about 4.3 GB, a 4B chat model about 2.3 GB). Floor 256 MiB for tiny
+// RAM_MB_SET values.
+.if (RAM_MB - 1024) < 256
+.equ MODEL_MAX,   0x10000000        // 256 MiB
 .else
-.equ MODEL_MAX,   ((RAM_MB - 2048) << 20)
+.equ MODEL_MAX,   ((RAM_MB - 1024) << 20)
 .endif
 .equ L2_TABLES,   8                 // mmu.S: one L2 table per GB of RAM, up to 8 GB
 .equ RAM_END,     (RAM_BASE + (RAM_MB << 20))

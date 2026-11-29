@@ -117,6 +117,8 @@ m_help:     .ascii "Commands (a line that is not one of these is sent to the mod
             .ascii "  /temp X    sampling temperature 0..2 (0 = greedy, the default); /temp shows\r\n"
             .ascii "  /topk N    sample from the N most likely tokens (1..64, default 40)\r\n"
             .ascii "  /seed N    restart the random sequence (repeatable replies)\r\n"
+            .ascii "  /model     list the models on the card; /model N or /model NAME switches (each\r\n"
+            .ascii "             model keeps its own context, system prompt, sampler and KV cache)\r\n"
             .ascii "  /bench     memory and ternary-kernel speed (MB/s)\r\n"
             .asciz "  /reboot    restart the board (PSCI SYSTEM_RESET)\r\n"
 m_reboot:   .asciz "rebooting, partition "

@@ -237,6 +237,7 @@ build_all "$BD/llm|-DLLM_JOB" "$BD/llm-1c|-DLLM_JOB -DSINGLE_CORE" "$BD/llm-nowa
     "$BD/chat-t-capnostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_CAPNOSTOP" \
     "$BD/chat-t-nosys|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSYS" \
     "$BD/chat-t-sampmut|-DNO_SELFTEST -DCHAT_TRACE -DSAMP_MUTATE" \
+    "$BD/chat-t-slotmut|-DNO_SELFTEST -DCHAT_TRACE -DSLOT_MUTATE" \
     "$BD/llm-dotmut2|-DLLM_JOB -DDOT_MUTATE=2" "$BD/selftest-dotmut1|-DDOT_MUTATE=1"
 "$PY" tools/gen_tiny_model.py --all "$T" || fail "gen_tiny_model.py"
 TOK=1,17,42,99,250,3,7
@@ -533,6 +534,61 @@ g_chat_cap() {
         echo "PASS chat cap mutation detected"
     fi
 }
+# Several models on one card (FEAT-003, tools/multi_test.py): the files are chained at 2 MiB boundaries,
+# /model lists and switches, every model keeps its own conversation (ctx= counter, KV, template,
+# sampler) while others are used in between. The expected output is the single-model simulation of each
+# model's own lines. Two models of different kind (instruct + Qwen2 biases), three models (SentencePiece,
+# instruct, INT4 Qwen2), an invalid second header, and the -DSLOT_MUTATE kernel (a switch back does not
+# restore the position) which must fail.
+mt() { # out-file kernel models names script extra...
+    o=$1; k=$2; ms=$3; ns=$4; sc=$5; shift 5
+    "$PY" tools/multi_test.py "$k" --models "$ms" --names "$ns" --script "$sc" --maxgen 8 --maxgen-i 12 \
+        --timeout ${CHAT_T_TIMEOUT:-60} "$@" >"$T/$o" 2>&1
+}
+MULTI2="the world|/model|/model 1|hello in|/model|/model chat|in a|/model coder|of the|/model 0|/clear|/model 1|/model nosuch|/model 5|/model"
+g_multi() {
+    if mt multi2.txt $CK "$T/tiny-instruct.bin,$T/tiny-qwen2.bin" chat,coder "$MULTI2"; then
+        echo "PASS multi two models: list, switch by number and name, conversations independent"
+    else
+        cat "$T/multi2.txt"; fail "multi two models"
+    fi
+    if mt multi3.txt $CK "$T/tiny-base.bin,$T/tiny-instruct.bin,$T/tiny-qwen2i4.bin" first,chat, \
+        "the world|/model 1|hello in|/model 2|the world|/model|/model 0|in a|/model 2|in a|/model chat|of the|/model first|/model"; then
+        echo "PASS multi three models (third unnamed)"
+    else
+        cat "$T/multi3.txt"; fail "multi three models"
+    fi
+    if mt multi-bad.txt $CK "$T/tiny-base.bin,$T/tiny-instruct.bin" a,b "the world|/model|/model 1|in a" --bad-second; then
+        echo "PASS multi invalid second header ends the chain"
+    else
+        cat "$T/multi-bad.txt"; fail "multi invalid second header"
+    fi
+    if mt multi-mut.txt $BD/chat-t-slotmut/kernel8.$KEXT "$T/tiny-instruct.bin,$T/tiny-qwen2.bin" chat,coder "$MULTI2"; then
+        fail "SLOT_MUTATE kernel passed the multi test (conversation state not tested)"
+    else
+        echo "PASS multi mutation detected"
+    fi
+}
+# scripts/prep-sd-pi5.sh --dry-run with several models: one initramfs line with the comma-separated
+# list, all but the last file padded to 2 MiB, --split refused; the single-file form is unchanged.
+g_prep() {
+    d=$T/prep; rm -rf "$d"; mkdir -p "$d/fw" "$d/card"
+    echo fake >"$d/fw/bcm2712-rpi-5-b.dtb"
+    out=$d/out.txt
+    pr() { PI5_FW_DIR="$d/fw" PI5_BUILD="$d/b" sh scripts/prep-sd-pi5.sh "$d/card" --dry-run "$@"; }
+    A=$T/tiny-instruct.bin; Bm=$T/tiny-qwen2.bin
+    if pr --model "$A" --model "$Bm" >"$out" 2>&1 \
+        && grep -q "initramfs model0.bin,model1.bin 0x00800000" "$out" \
+        && grep -q "would: cp $A $d/card/model0.bin" "$out" && grep -q "would: dd .*model0.bin.*seek=2097152" "$out" \
+        && grep -q "would: cp $Bm $d/card/model1.bin" "$out" && ! grep -q "would: dd .*model1.bin" "$out" \
+        && pr --model "$A" >"$d/one.txt" 2>&1 && grep -q "initramfs model.bin 0x00800000" "$d/one.txt" \
+        && grep -q "would: cp $A $d/card/model.bin" "$d/one.txt" \
+        && ! pr --model "$A" --model "$Bm" --split 1 >"$d/split.txt" 2>&1 && grep -q "cannot be combined" "$d/split.txt"; then
+        echo "PASS prep-sd-pi5 --dry-run with two models (one initramfs line, padding), single form unchanged"
+    else
+        cat "$out" "$d/one.txt" "$d/split.txt" 2>/dev/null; fail "prep-sd-pi5 several models"
+    fi
+}
 # Host-only check of the near-tie replay used for real models (chat_test.py --tie-margin).
 g_tie() {
     if "$PY" tools/chat_test.py selftest-tie >"$T/tie.txt" 2>&1; then
@@ -560,7 +616,7 @@ g_nomodel() {
         fail "chat without a model"
     fi
 }
-GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd engine-llama engine-llamaodd engine-qwen2 engine-qwen3 engine-qwen2i4 engine-llamai4 prefill i4bad dotmut switch smpmut clamp tok-base tok-nosubln tok-falcon tok-qwen mut1 mut2 mut3 mut4 mut5 mut6 chat-base chat-llama chat-nosubln chat-smallctx chat-odd chat-instruct chat-llamainst chat-system chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
+GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd engine-llama engine-llamaodd engine-qwen2 engine-qwen3 engine-qwen2i4 engine-llamai4 prefill i4bad dotmut switch smpmut clamp tok-base tok-nosubln tok-falcon tok-qwen mut1 mut2 mut3 mut4 mut5 mut6 chat-base chat-llama chat-nosubln chat-smallctx chat-odd chat-instruct chat-llamainst chat-system chat-instructsmall chat-notmpl chat-cap chat-sample multi prep tie nomodel"
 pids=""
 for g in $GROUPS_ORDER; do
     case $g in
@@ -588,6 +644,8 @@ for g in $GROUPS_ORDER; do
         chat-notmpl) f=g_chat_notmpl ;;
         chat-cap) f=g_chat_cap ;;
         chat-sample) f=g_chat_sample ;;
+        multi) f=g_multi ;;
+        prep) f=g_prep ;;
         tie) f=g_tie ;;
         nomodel) f=g_nomodel ;;
     esac

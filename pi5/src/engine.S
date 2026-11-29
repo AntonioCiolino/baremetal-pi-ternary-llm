@@ -28,6 +28,8 @@
 // API
 //   engine_init(x0 = model_state) -> w0 0 ok, 1 unusable model (dims/tensors/rope table),
 //                                       2 out of memory. Needs a loaded model.
+//   engine_arena     (variable, 0 by default) start of the arena engine_init carves from, set by
+//                    src/chat.S for each model slot; 0 keeps the heap_start rule.
 //   engine_reset()   position and sampler state to 0, engine not ready (model_unload
 //                    calls it). Clobbers x3-x5 only.
 //   engine_forward(w0 = token, w1 = pos) -> x0 = logits (vocab floats), 0 on error
@@ -123,6 +125,8 @@
 .equ E_SIZE,    656
 .equ PF_B,      8
 .global engine_init
+.global engine_arena
+.global engine_state
 .global engine_reset
 .global engine_forward
 .global engine_prefill
@@ -360,7 +364,11 @@ engine_init:
     str     x0, [x20, #E_COS]
     add     x0, x0, x2, lsl #1
     str     x0, [x20, #E_SIN]
-    // Heap base: heap_start, or above the model if it was loaded higher.
+    // Heap base: engine_arena when src/chat.S set one (per model slot), else heap_start, or above
+    // the model if it was loaded higher.
+    ldr     x0, =engine_arena
+    ldr     x21, [x0]
+    cbnz    x21, 29f
     ldr     x0, =heap_start
     ldr     x21, [x0]
     ldr     x1, [x19, #S_BASE]
@@ -371,7 +379,7 @@ engine_init:
     bic     x1, x1, x2
     cmp     x1, x21
     csel    x21, x1, x21, hi
-    str     x21, [x20, #E_HBASE]
+29: str     x21, [x20, #E_HBASE]
     // Per-layer tensor pointers.
     ldr     x0, [x20, #E_L]
     lsl     x0, x0, #8
@@ -1747,3 +1755,5 @@ m_nl:    .asciz "\r\n"
 .section .bss
 .balign 64
 engine_state: .skip E_SIZE
+.balign 8
+engine_arena: .skip 8              // arena start for engine_init (0: heap_start); set per slot by chat.S

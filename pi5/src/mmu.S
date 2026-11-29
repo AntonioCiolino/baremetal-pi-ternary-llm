@@ -137,23 +137,39 @@ mmu_init:
     ldr     x0, =__model_start
     ldr     x1, =__model_end
 #else
-    // Read-only only up to the real end of the file: the header (read here with the MMU
-    // and caches off) gives the total size. If there is no plausible header (bad magic,
-    // size below 256 or above MODEL_MAX) the whole MODEL_MAX window stays read-only.
+    // Read-only only up to the real end of the model files: they sit back to back, each at the next
+    // 2MB boundary after the previous one (at most MODEL_SLOTS), and their headers are read here
+    // with the MMU and caches off. If the first header is not plausible (bad magic, size below 256
+    // or above MODEL_MAX) the whole MODEL_MAX window stays read-only. A bad later header ends the
+    // chain there; the heap starts above the last good file.
     ldr     x0, =MODEL_BASE
     ldr     x1, =(MODEL_BASE + MODEL_MAX)
-    ldr     x4, [x0]
+    mov     x6, x0
+    ldr     x7, =(MODEL_BASE + MODEL_MAX)
+    mov     x8, #0
     ldr     x5, =MODEL_MAGIC
+    ldr     x3, =0x1FFFFF
+25: cmp     x8, #MODEL_SLOTS
+    b.hs    26f
+    cmp     x6, x7
+    b.hs    26f
+    ldr     x4, [x6]
     cmp     x4, x5
-    b.ne    15f
-    ldr     x4, [x0, #H_TOTAL]
+    b.ne    26f
+    ldr     x4, [x6, #H_TOTAL]
     cmp     x4, #MODEL_HDR_SIZE
-    b.lo    15f
-    ldr     x5, =MODEL_MAX
-    cmp     x4, x5
-    b.hi    15f
-    add     x1, x0, x4
-15:
+    b.lo    26f
+    sub     x2, x7, x6
+    cmp     x4, x2
+    b.hi    26f
+    add     x6, x6, x4
+    add     x6, x6, x3
+    bic     x6, x6, x3
+    add     x8, x8, #1
+    b       25b
+26: cbz     x8, 27f
+    mov     x1, x6
+27:
 #endif
     ldr     x4, =0x1FFFFF
     add     x1, x1, x4

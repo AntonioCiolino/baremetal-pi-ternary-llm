@@ -110,7 +110,7 @@ The Pi 5 code runs under `qemu-system-aarch64 -M virt,virtualization=on -cpu cor
   instruct model.
 - `PLATFORM=virt tests/run-llmtests.sh --tok` / `--real MODEL.bin REF.txt`: tokenizer or greedy only.
 - SD preparation check (no hardware): `scripts/prep-sd-pi5.sh DIR --no-model` into an empty folder must yield `kernel8.img`, `config.txt` and `bcm2712-rpi-5-b.dtb`; its `initramfs` address must equal `MODEL_BASE` in `make PLATFORM=pi5 print-consts`.
-- Files larger than the platform's MODEL_MAX (464 MiB on the Zero 2 W, 6080 MiB on virt/pi5 with the default 8128 MB) print
+- Files larger than the platform's MODEL_MAX (464 MiB on the Zero 2 W, 7104 MiB on virt/pi5 with the default 8128 MB) print
   SKIP. So TinyLlama-1.1B-Chat and Falcon-E-3B-Instruct only run with `PLATFORM=virt`.
 - Host references: `tools/ref_hf.py --model HF_DIR [--kind llama] greedy --prompts tools/ref_prompts.txt -n 16`
   (`--kind llama` = plain float Llama, used for TinyLlama) and `tools/ref_tokenizer.py hf tokenizer.json

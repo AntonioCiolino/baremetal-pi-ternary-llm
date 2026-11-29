@@ -49,7 +49,7 @@ multiple of 64 bytes. The total file size is a multiple of 64.
 | 192 | 32 bytes | `H_NAME`: NUL-terminated slot name (`chat`, `coder`); empty = none |
 | 224..255 | | reserved, zero |
 
-Roles 14..18 (`R_QBIAS`, `R_KBIAS`, `R_VBIAS`: F32 vectors of the q / kv dimension; `R_QNORM`, `R_KNORM`: F32 vectors of head_dim) follow the roles 0..13 of model.inc; the engine's per-layer pointer table holds 32 roles. Qwen3 can have `n_heads * head_dim != hidden`. Files may be zero-padded to a multiple of 2 MiB after `total size` (`pack_model.py --pad-2mb`).
+Roles 14..18 (`R_QBIAS`, `R_KBIAS`, `R_VBIAS`: F32 vectors of the q / kv dimension; `R_QNORM`, `R_KNORM`: F32 vectors of head_dim) follow the roles 0..13 of model.inc; the engine's per-layer pointer table holds 32 roles. Qwen3 can have `n_heads * head_dim != hidden`. Files may be zero-padded to a multiple of 2 MiB after `total size` (`pack_model.py --pad-2mb`). Several files on one card sit back to back: the kernel (`model_scan`) expects file N+1 at `align_up(base_N + total size_N, 2 MiB)`, so every file but the last must be padded (`prep-sd-pi5.sh` does it); the scan stops at the first word that is not the magic and reports a header with the magic that fails validation as `MODEL invalid at slot N`. Header 192 (`name`) is the label `/model NAME` matches; files without a name are listed as `model<N>`.
 
 Fields 144..167 were reserved zero in the first v2 files, so an old file reads as a continuation model and stays valid (the version stays 2).
 ## Chat template block

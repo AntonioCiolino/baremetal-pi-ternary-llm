@@ -3,6 +3,9 @@
 // here: everything comes from the file header at runtime.
 #include "model.inc"
 .global model_locate
+.global model_scan
+.global slot_tab
+.global slot_n
 .global model_check
 .global model_load
 .global model_unload
@@ -269,7 +272,11 @@ model_load:
     tbnz    w4, #0, 7f              // tied: the embedding is the head
     ldr     x4, [x9, #S_OUT]
     cbz     x4, 8f
-7:  ldr     x4, =HEAP_BASE
+7:  ldr     x4, =engine_arena       // per-slot heap start (src/chat.S), else the window end
+    ldr     x4, [x4]
+    ldr     x5, =HEAP_BASE
+    cmp     x4, #0
+    csel    x4, x5, x4, eq
     str     x4, [x9, #S_KV]
     mov     w4, #1
     str     w4, [x9, #S_LOADED]
@@ -280,6 +287,55 @@ model_load:
 9:  ldp     x29, x30, [sp], #16
     ret
 
+// model_scan(x0 = first file base, x1 = window end) -> w0 = number of valid models (also in slot_n).
+// Walks files placed back to back: each next file starts at align_up(base + total size, 2 MiB). A
+// word that is not the magic ends the scan quietly (zero fill, end of the card's files); a header
+// with the magic that model_check rejects ends it with "MODEL invalid at slot N". At most MODEL_SLOTS.
+// Fills slot_tab (base, size, name pointer, arena 0). Clobbers x0-x12.
+model_scan:
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    mov     x19, x0
+    mov     x20, x1
+    mov     x21, #0
+    ldr     x22, =slot_tab
+1:  cmp     x21, #MODEL_SLOTS
+    b.hs    8f
+    cmp     x19, x20
+    b.hs    8f
+    ldr     x4, [x19]
+    ldr     x5, =MODEL_MAGIC
+    cmp     x4, x5
+    b.ne    8f
+    mov     x1, x19
+    sub     x3, x20, x19
+    bl      model_check
+    cbnz    w0, 7f
+    add     x4, x22, x21, lsl #5
+    stp     x1, x2, [x4]
+    add     x5, x1, #H_NAME
+    str     x5, [x4, #SL_NAME]
+    str     xzr, [x4, #SL_ARENA]
+    add     x19, x1, x2
+    ldr     x6, =0x1FFFFF
+    add     x19, x19, x6
+    bic     x19, x19, x6
+    add     x21, x21, #1
+    b       1b
+7:  adr     x0, m_slotbad
+    bl      uart_puts
+    mov     w0, w21
+    bl      uart_put_dec
+    adr     x0, m_nl
+    bl      uart_puts
+8:  ldr     x0, =slot_n
+    str     x21, [x0]
+    mov     w0, w21
+    ldp     x21, x22, [sp, #32]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #48
+    ret
 // model_unload() clears model_state: hyperparameters, pointers, KV cache pointer and
 // contents (S_KV, S_KVSZ bytes), position and sampler state, then engine_reset.
 // Preserves x1, x2.
@@ -397,6 +453,10 @@ m_unl:   .asciz "MODEL unload ok\r\n"
 m_lfail: .asciz "MODEL load FAIL\r\n"
 m_ufail: .asciz "MODEL unload FAIL\r\n"
 m_nl:    .asciz "\r\n"
+m_slotbad: .asciz "MODEL invalid at slot "
 .section .bss
 .balign 64
 model_state: .skip S_STATE_SZ
+.balign 8
+slot_n:     .skip 8
+slot_tab:   .skip (MODEL_SLOTS * SL_SIZE)

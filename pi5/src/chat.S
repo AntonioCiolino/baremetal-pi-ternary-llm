@@ -80,12 +80,16 @@
 .equ CHAT_DEC,   256
 .equ E_V,        56                 // engine_state fields (engine.S)
 .equ E_CTX,      64
+.equ E_HEND,     256
 .equ E_LOG,      208
 .equ CHAT_LOGMAX, 4096              // token log for /context, entries (one per context position)
 .equ SAMP_KMAX,  64                 // largest /topk
 .equ SAMP_KDEF,  40                 // default /topk
 .equ CHAT_HIST,  64                 // repetition penalty window, tokens (power of two)
 .equ PEN_1_1,    0x3F8CCCCD         // 1.1f
+.equ CHAT_GRP_SZ, (128 + CHAT_LINE)  // chat_kind .. chat_sys, contiguous
+.equ SLOT_NRANGES, 7
+.equ SLOT_SZ,     (S_STATE_SZ + 656 + CHAT_GRP_SZ + 24 + CHAT_LOGMAX * 4 + 8 + CHAT_HIST * 4)
 .global chat_main
 .section .text
 #ifdef CHAT_TRACE
@@ -277,19 +281,36 @@ chat_main:
 #ifdef CHAT_TRACE
     bl      chat_cfg
 #endif
-    bl      model_locate
-    cbnz    w0, 99f                 // no valid model: nothing to do
-    mov     x0, x1
-    bl      model_load
-    cbnz    w0, 90f
-    ldr     x0, =model_state
-    bl      engine_init
-    cbnz    w0, 91f
+#ifdef MODEL_LINKED
+    ldr     x0, =__model_start
+    ldr     x1, =__model_end
+#else
+    ldr     x0, =MODEL_BASE
+    ldr     x1, =(MODEL_BASE + MODEL_MAX)
+#endif
+    bl      model_scan              // every model file of the chain into slot_tab
+    cbz     w0, 99f                 // no valid model: nothing to do
+    ldr     x0, =heap_start         // slot 0 arena: the heap above the last model file
+    ldr     x0, [x0]
+    ldr     x1, =engine_arena
+    str     x0, [x1]
+    ldr     x1, =slot_tab
+    str     x0, [x1, #SL_ARENA]
+    mov     x0, #0
+    bl      slot_init
+    cmp     w0, #1
+    b.eq    90f
+    cmp     w0, #2
+    b.ne    93f
+    mov     w0, w1
+    b       91f
+93: cbnz    w0, 92f
     bl      engine_info
     mov     x20, x0
     mov     x21, #0                 // pos
-    bl      chat_tmpl_setup
-    cbnz    w0, 92f
+    ldr     x2, [x20, #E_HEND]
+    ldr     x3, =slot_next
+    str     x2, [x3]
     bl      chat_status
     ldr     x27, =chat_ids_buf
     ldr     x28, =chat_gen_buf
@@ -337,6 +358,10 @@ chat_main:
     mov     x0, x23                 // /help, /reboot (helper.S)
     mov     x1, x22
     bl      cli_dispatch
+    cbnz    w0, 10b
+    mov     x0, x23                 // /model (slots)
+    mov     x1, x22
+    bl      chat_model_cmd
     cbnz    w0, 10b
     mov     x0, x23                 // /temp, /topk, /seed (sampler)
     mov     x1, x22
@@ -768,6 +793,307 @@ chat_main:
     ldp     x25, x26, [sp, #64]
     ldp     x27, x28, [sp, #80]
     ldp     x29, x30, [sp], #112
+    ret
+// ---- Model slots (FEAT-003). model_scan (model.S) lists the model files of the card in slot_tab.
+// Slot 0 is initialised at boot, the others the first time /model switches to them. Each slot owns an
+// arena (scratch, tokenizer work area, KV cache) carved by engine_init from engine_arena; slot_next
+// is where the next new arena starts. The singletons model_state, engine_state and the conversation
+// globals below belong to the active slot; slot_switch copies them out to slot_save and the target's
+// in (a few KB plus the 16 KB token log). KV caches never move. x21 (chat_main's position) is
+// saved in slot_pos.
+// slot_copy(x0 = save area, w1 = 0 state -> save / 1 save -> state / 2 zero the state). Clobbers x2-x6.
+slot_copy:
+    adr     x2, slot_ranges
+    mov     x3, #SLOT_NRANGES
+1:  ldp     x4, x5, [x2], #16
+2:  cbz     x5, 6f
+    cmp     w1, #1
+    b.eq    4f
+    b.hi    5f
+    ldr     w6, [x4], #4
+    str     w6, [x0], #4
+    sub     x5, x5, #4
+    b       2b
+4:  ldr     w6, [x0], #4
+    str     w6, [x4], #4
+    sub     x5, x5, #4
+    b       2b
+5:  str     wzr, [x4], #4
+    sub     x5, x5, #4
+    b       2b
+6:  subs    x3, x3, #1
+    b.ne    1b
+    ret
+// slot_save_of(x0 = slot) -> x0 = its save area.
+slot_save_of:
+    mov     x1, #SLOT_SZ
+    ldr     x2, =slot_save
+    madd    x0, x0, x1, x2
+    ret
+// slot_init(x0 = slot): model_load + engine_init + template setup into the (zeroed) singletons, with
+// engine_arena already set. -> w0 0 ok, 1 model_load failed, 2 engine_init failed (w1 = its code),
+// 3 template too long.
+slot_init:
+    stp     x29, x30, [sp, #-16]!
+    ldr     x1, =slot_tab
+    add     x1, x1, x0, lsl #5
+    ldr     x0, [x1]
+    bl      model_load
+    cbnz    w0, 1f
+    ldr     x0, =model_state
+    bl      engine_init
+    cbnz    w0, 2f
+    bl      chat_tmpl_setup
+    cbnz    w0, 3f
+    mov     w0, #0
+    b       9f
+1:  mov     w0, #1
+    b       9f
+2:  mov     w1, w0
+    mov     w0, #2
+    b       9f
+3:  mov     w0, #3
+9:  ldp     x29, x30, [sp], #16
+    ret
+// slot_switch(x0 = slot) -> w0 0 ok (x21 = the slot's position), 1 failed (the previous slot is
+// active again). Preserves x19-x20, x22-x28.
+slot_switch:
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    str     x22, [sp, #32]
+    mov     x19, x0
+    ldr     x20, =slot_active
+    ldr     x22, [x20]
+    mov     w0, #0
+    cmp     x19, x22
+    b.eq    9f
+    mov     x0, x22                 // save the active slot
+    bl      slot_save_of
+    mov     w1, #0
+    bl      slot_copy
+    ldr     x0, =slot_pos
+    str     x21, [x0, x22, lsl #3]
+    ldr     x1, =slot_tab
+    add     x1, x1, x19, lsl #5
+    ldr     x2, [x1, #SL_ARENA]
+    cbz     x2, 3f
+    ldr     x3, =engine_arena       // already initialised: copy its state in
+    str     x2, [x3]
+    mov     x0, x19
+    bl      slot_save_of
+    mov     w1, #1
+    bl      slot_copy
+#ifndef SLOT_MUTATE
+    ldr     x0, =slot_pos
+    ldr     x21, [x0, x19, lsl #3]
+#endif
+    str     x19, [x20]
+    mov     w0, #0
+    b       9f
+3:  mov     x0, #0                  // first use: zero the singletons, init from a new arena
+    mov     w1, #2
+    bl      slot_copy
+    ldr     x0, =slot_next
+    ldr     x2, [x0]
+    ldr     x3, =engine_arena
+    str     x2, [x3]
+    ldr     x1, =slot_tab
+    add     x1, x1, x19, lsl #5
+    str     x2, [x1, #SL_ARENA]
+    mov     x0, x19
+    bl      slot_init
+    cbnz    w0, 6f
+    ldr     x0, =engine_state
+    ldr     x2, [x0, #E_HEND]
+    ldr     x3, =slot_next
+    str     x2, [x3]
+    bl      chat_samp_init
+    mov     x21, #0
+    str     x19, [x20]
+    mov     w0, #0
+    b       9f
+6:  ldr     x1, =slot_tab           // failed: forget the arena, bring the previous slot back
+    add     x1, x1, x19, lsl #5
+    str     xzr, [x1, #SL_ARENA]
+    ldr     x1, =slot_tab
+    add     x1, x1, x22, lsl #5
+    ldr     x2, [x1, #SL_ARENA]
+    ldr     x3, =engine_arena
+    str     x2, [x3]
+    mov     x0, x22
+    bl      slot_save_of
+    mov     w1, #1
+    bl      slot_copy
+    mov     w0, #1
+9:  ldr     x22, [sp, #32]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #48
+    ret
+// chat_slot_name(x0 = slot): prints its name (header 192, at most 31 characters), or "model<N>" when
+// the file has none. Clobbers x0-x3 and what uart_putc clobbers.
+chat_slot_name:
+    stp     x29, x30, [sp, #-32]!
+    stp     x19, x22, [sp, #16]
+    mov     x22, x0
+    ldr     x1, =slot_tab
+    add     x1, x1, x0, lsl #5
+    ldr     x19, [x1, #SL_NAME]
+    ldrb    w2, [x19]
+    cbz     w2, 3f
+    mov     x3, #0
+1:  ldrb    w0, [x19, x3]
+    cbz     w0, 9f
+    cmp     x3, #31
+    b.hs    9f
+    add     x3, x3, #1
+    mov     x22, x3
+    bl      uart_putc
+    mov     x3, x22
+    b       1b
+3:  adr     x0, m_modelN
+    bl      uart_puts
+    mov     w0, w22
+    bl      uart_put_dec
+9:  ldp     x19, x22, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
+// chat_model_cmd(x0 = line, x1 = length) -> w0 = 1 when the line was /model (handled), else 0.
+//   /model          one line per model: "<N> <name>[ (active)] ctx=<pos>/<ctx>"
+//   /model N|NAME   switch to that model; prints "model: NAME" and the ctx line; each model keeps
+//                   its own context, sampler, system prompt and KV cache.
+// Changes x21 (the position) on a switch; preserves x20 and x22-x28.
+chat_model_cmd:
+    stp     x29, x30, [sp, #-64]!
+    stp     x19, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    mov     x19, x0
+    mov     x22, x1
+    cmp     x22, #6
+    b.lo    90f
+    adr     x2, s_model
+    mov     x3, #0
+1:  ldrb    w4, [x19, x3]
+    ldrb    w5, [x2, x3]
+    cmp     w4, w5
+    b.ne    90f
+    add     x3, x3, #1
+    cmp     x3, #6
+    b.lo    1b
+    cmp     x22, #6
+    b.eq    20f
+    ldrb    w4, [x19, #6]
+    cmp     w4, #' '
+    b.ne    90f
+    add     x19, x19, #7
+    subs    x22, x22, #7
+    b.ls    20f
+    mov     x23, #0                 // a number?
+    mov     x3, #0
+2:  ldrb    w4, [x19, x3]
+    sub     w5, w4, #'0'
+    cmp     w5, #9
+    b.hi    5f
+    cmp     x23, #1000
+    b.hs    80f
+    mov     x6, #10
+    madd    x23, x23, x6, x5
+    add     x3, x3, #1
+    cmp     x3, x22
+    b.lo    2b
+    b       6f
+5:  ldr     x24, =slot_n            // a name
+    ldr     x24, [x24]
+    mov     x23, #0
+7:  cmp     x23, x24
+    b.hs    80f
+    ldr     x1, =slot_tab
+    add     x1, x1, x23, lsl #5
+    ldr     x1, [x1, #SL_NAME]
+    mov     x3, #0
+8:  cmp     x3, x22
+    b.hs    9f
+    ldrb    w4, [x19, x3]
+    ldrb    w5, [x1, x3]
+    cmp     w4, w5
+    b.ne    10f
+    add     x3, x3, #1
+    b       8b
+9:  ldrb    w5, [x1, x3]            // the whole argument matched: the name must end here
+    cbz     w5, 6f
+10: add     x23, x23, #1
+    b       7b
+6:  ldr     x1, =slot_n
+    ldr     x1, [x1]
+    cmp     x23, x1
+    b.hs    80f
+    mov     x0, x23
+    bl      slot_switch
+    cbnz    w0, 82f
+    adr     x0, m_modelis
+    bl      uart_puts
+    ldr     x0, =slot_active
+    ldr     x0, [x0]
+    bl      chat_slot_name
+    adr     x0, m_nl
+    bl      uart_puts
+    bl      chat_status
+    b       91f
+20: ldr     x24, =slot_n            // list
+    ldr     x24, [x24]
+    mov     x23, #0
+21: cmp     x23, x24
+    b.hs    91f
+    mov     w0, w23
+    bl      uart_put_dec
+    mov     w0, #' '
+    bl      uart_putc
+    mov     x0, x23
+    bl      chat_slot_name
+    ldr     x1, =slot_active
+    ldr     x1, [x1]
+    cmp     x1, x23
+    b.ne    22f
+    adr     x0, m_active
+    bl      uart_puts
+    mov     x19, x21                // active slot: live position and context
+    ldr     x22, [x20, #E_CTX]
+    b       25f
+22: ldr     x2, =slot_tab
+    add     x2, x2, x23, lsl #5
+    ldr     x3, [x2, #SL_ARENA]
+    cbnz    x3, 23f
+    ldr     x2, [x2]                // not used yet: position 0, header context length
+    ldr     w22, [x2, #H_CTX]
+    mov     x19, #0
+    b       25f
+23: ldr     x2, =slot_pos           // saved position and engine context
+    ldr     x19, [x2, x23, lsl #3]
+    mov     x0, x23
+    bl      slot_save_of
+    ldr     x22, [x0, #(S_STATE_SZ + E_CTX)]
+25: adr     x0, m_ctxs
+    bl      uart_puts
+    mov     w0, w19
+    bl      uart_put_dec
+    mov     w0, #'/'
+    bl      uart_putc
+    mov     w0, w22
+    bl      uart_put_dec
+    adr     x0, m_nl
+    bl      uart_puts
+    add     x23, x23, #1
+    b       21b
+80: adr     x0, m_modeluse
+    bl      uart_puts
+    b       91f
+82: adr     x0, m_modelfail
+    bl      uart_puts
+91: mov     w0, #1
+    b       99f
+90: mov     w0, #0
+99: ldp     x19, x22, [sp, #16]
+    ldp     x23, x24, [sp, #32]
+    ldp     x29, x30, [sp], #64
     ret
 // chat_tmpl_setup() -> w0 = 0, or 1 when the template is too long. Reads H_CHAT, H_STOP and the
 // template blob from the model file into chat_kind, chat_stop, chat_tp, chat_tl: NUL-terminated
@@ -1268,9 +1594,16 @@ chat_status:
 m_prompt:   .asciz "> "
 m_ctx:      .asciz "ctx="
 m_nl:       .asciz "\r\n"
+m_modelN:   .asciz "model"
+m_modelis:  .asciz "model: "
+m_active:   .asciz " (active)"
+m_ctxs:     .asciz " ctx="
+m_modeluse: .asciz "usage: /model [N|NAME]\r\n"
+m_modelfail: .asciz "model switch failed\r\n"
 m_bs:       .asciz "\b \b"
 m_full:     .asciz "ctx full, reset\r\n"
 m_cleared:  .asciz "context cleared\r\n"
+s_model:    .ascii "/model"
 s_clear:    .ascii "/clear"
 s_context:  .ascii "/context"
 s_system:   .ascii "/system"
@@ -1336,3 +1669,24 @@ chat_maxgen_i: .skip 8
 chat_ctxlog:    .skip (CHAT_LOGMAX * 4)   // every token fed, index = context position
 chat_hist_n:   .skip 8              // tokens fed since the context was last emptied
 chat_hist:     .skip (CHAT_HIST * 4)
+// Per-slot state, one table of (address, length) ranges (slot_copy). Everything a conversation owns:
+// model_state, engine_state, the template/system-prompt group (chat_kind .. chat_sys), the sampler,
+// the token log and the repetition-penalty history. chat_timing, the scratch buffers and the caps are
+// shared.
+.section .rodata
+.balign 8
+slot_ranges:
+    .quad   model_state, S_STATE_SZ
+    .quad   engine_state, 656           // E_SIZE (engine.S)
+    .quad   chat_kind, CHAT_GRP_SZ
+    .quad   chat_samp, 24
+    .quad   chat_ctxlog, (CHAT_LOGMAX * 4)
+    .quad   chat_hist_n, 8
+    .quad   chat_hist, (CHAT_HIST * 4)
+.section .bss
+.balign 16
+slot_save:      .skip (MODEL_SLOTS * SLOT_SZ)
+.balign 8
+slot_pos:       .skip (MODEL_SLOTS * 8)
+slot_active:    .skip 8
+slot_next:      .skip 8

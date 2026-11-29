@@ -40,9 +40,11 @@
 //   f32 scales, rows * ceil(cols/group) of them at the per-row scale offset (T_RSCALE).
 // MODEL_BASE is 2MB aligned and sits above the kernel, .bss, stack and guard arena
 // (0x80000 to 0x600000). MODEL_MAX is the most mmu.S will map read-only there.
-// Everything above MODEL_BASE + MODEL_MAX up to RAM_END is read-write heap.
+// Several files may follow each other, each at the next 2 MiB boundary (zero padded); mmu.S maps all of
+// them read-only and the heap starts above the last. Everything above MODEL_BASE + MODEL_MAX up to
+// RAM_END is read-write heap.
 // MODEL_BASE, MODEL_MAX, RAM_BASE and RAM_END come from platform.inc (the values below are the
-// Zero 2 W ones: base 0x00800000, 464 MiB, RAM_END 496 MB).
+// Pi 5 ones: base 0x00800000, MODEL_MAX RAM_MB - 1024 MiB).
 .equ MODEL_VERSION,  2
 .equ MODEL_HDR_SIZE, 256
 .equ MODEL_MAGIC,    0x004D4C4C4E524554
@@ -169,5 +171,14 @@
 .equ HEAP_BASE,   (MODEL_BASE + MODEL_MAX)
 // Tokenizer (src/tokenizer.S, blob format in docs/model-format.md). TOK_MAXTEXT is the longest
 // text tok_encode accepts; the work area is TOK_WORK bytes (36 bytes per text byte plus slack).
+// Model slots (FEAT-003): model_scan walks files placed back to back, each starting at the next
+// 2 MiB boundary after the previous file, and fills slot_tab (model.S), MODEL_SLOTS entries of
+// SL_SIZE bytes: file base, file size, pointer to the name (header 192), arena start (0 = the
+// slot has not been initialised yet; src/chat.S fills it).
+.equ MODEL_SLOTS, 8
+.equ SL_SIZE,     32
+.equ SL_FSIZE,    8
+.equ SL_NAME,     16
+.equ SL_ARENA,    24
 .equ TOK_MAXTEXT, 4096
 .equ TOK_WORK,    (36 * TOK_MAXTEXT + 256)
