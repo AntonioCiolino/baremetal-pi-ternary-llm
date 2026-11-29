@@ -97,8 +97,10 @@ The same prompt loop with the zephyr chat template. Under QEMU virt: tokenizer 3
 (`int8_matvec_f32`). A 1.05 GiB `initramfs` file is larger than anything loaded on the Zero 2 W
 (453 MiB); use `--split 256` if the firmware refuses it.
 ### 4. Timing: `/bench` and `/time`
-`/time` prints per reply: `time: prompt P tok A ms, reply G tok B ms, T.t tok/s`. `/bench` prints
-read and kernel MB/s. Fill in:
+`/time` prints per reply: `time: prompt P tok A ms, reply G tok B ms, T.t tok/s, prompt U.u tok/s`
+(the prompt goes through the batched `engine_prefill`). `/bench` prints read MB/s and the
+`ternary sdot` and `i4 sdot` kernel rows (L1 and DRAM, 1 and 4 cores). Under QEMU these rows only
+compare the kernels with each other; the board numbers are the ones that count. Fill in:
 | model | cores | prompt tok | prompt ms | reply tok | reply ms | tok/s |
 |---|---|---|---|---|---|---|
 | Falcon-E-1B-Instruct | 4 | | | | | |

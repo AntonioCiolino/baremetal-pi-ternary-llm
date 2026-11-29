@@ -26,7 +26,7 @@ multiple of 64 bytes. The total file size is a multiple of 64.
 | 52 | u32 | ctx_len |
 | 56 | f32 | rope_theta |
 | 60 | f32 | norm_eps |
-| 64 | u32 | flags: bit0 tied embeddings (head = embedding), bit1 sub-LN norms present, bit2 gated MLP, bit3 q/k/v biases (`FLAG_QKVBIAS`, Qwen2), bit4 per-head q/k RMSNorm (`FLAG_QKNORM`, Qwen3), bit5 4-bit layers with int8 group-quantised activations (`FLAG_QACT`, engine support follows; the engine rejects such a file until then) |
+| 64 | u32 | flags: bit0 tied embeddings (head = embedding), bit1 sub-LN norms present, bit2 gated MLP, bit3 q/k/v biases (`FLAG_QKVBIAS`, Qwen2), bit4 per-head q/k RMSNorm (`FLAG_QKNORM`, Qwen3), bit5 4-bit layers with int8 group-quantised activations (`FLAG_QACT`: act_bits must be 0, every layer matmul tensor TT_INT4 with group 64 and cols a multiple of 64, otherwise `engine_init` fails with 1; see docs/model-notes.md section 14) |
 | 68 | u32 | act_bits: 8 = int8 per-token absmax activations before every ternary matmul, 0 = float activations |
 | 72 | u32 | activation kind: 0 = SiLU (gate*up when gated) |
 | 76 | u32 | tokenizer kind: 0 = SentencePiece (Llama), 1 = byte-level BPE (GPT-2 pre-tokeniser), 2 = byte-level BPE with the Falcon pre-tokeniser, 3 = byte-level BPE with the Qwen2 pre-tokeniser (Qwen2.5, Qwen3) |

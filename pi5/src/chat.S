@@ -2,7 +2,8 @@
 // model file it returns at once (the kernel then idles as before). With one it loads the
 // model, starts the engine, prints "ctx=0/<ctx_len>" and loops forever:
 //   "> " prompt, read a line (echo, backspace/DEL edit, CR or LF ends, at most CHAT_LINE-1
-//   characters kept), tok_encode (BOS only while the context is empty), engine_forward over
+//   characters kept), tok_encode (BOS only while the context is empty), engine_prefill (batched,
+//   FEAT-002; same result as engine_forward token by token) over
 //   the new tokens (the KV cache and position persist across turns), greedy generation until
 //   the model's eos id or CHAT_MAXGEN tokens (every generated token except eos is also fed
 //   back, so the next turn sees it), each token decoded and printed as it is produced, then
@@ -24,8 +25,9 @@
 //     It changes nothing.
 //   - "/clear" on its own line empties the context (KV cache, position, history) and
 //     prints "context cleared" and "ctx=0/<ctx>". Otherwise the context persists.
-//   - "/time" toggles a per-reply line "time: prompt P tok A ms, reply G tok B ms, T.t tok/s"
-//     after ctx= (ARM generic timer). Off at boot.
+//   - "/time" toggles a per-reply line "time: prompt P tok A ms, reply G tok B ms, T.t tok/s,
+//     prompt U.u tok/s" after ctx= (ARM generic timer; the prompt rate is the engine_prefill pass).
+//     Off at boot.
 //   - "/temp X" (0..2, two decimals) turns on top-k sampling at temperature X ("/temp 0", the
 //     default, is greedy and calls engine_argmax exactly as before); "/topk N" (1..64, default 40)
 //     sets k; "/seed N" restarts the xorshift64* sequence (seeded from cntvct_el0 at start), so a
@@ -145,6 +147,62 @@ chat_feed:
 9:  mov     x0, #0
 2:  ldp     x19, x22, [sp, #16]
     ldp     x29, x30, [sp], #32
+    ret
+// chat_feed_n(x0 = ids, x1 = n > 0) -> x0 = logits after the last id, 0 on error. The same
+// context, token log and history as n chat_feed calls (engine_prefill == engine_forward token by
+// token), but the tokens up to the end of the context go through engine_prefill in one call; at
+// pos == ctx it prints "ctx full, reset", re-runs engine_init and continues at position 0.
+// Uses x20 = engine_state, x21 = pos.
+chat_feed_n:
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    mov     x19, x0
+    mov     x22, x1
+1:  ldr     x1, [x20, #E_CTX]
+    cmp     x21, x1
+    b.lo    2f
+    adr     x0, m_full
+    bl      uart_puts
+    ldr     x0, =model_state
+    bl      engine_init
+    cbnz    w0, 9f
+    mov     x21, #0
+    ldr     x1, =chat_hist_n
+    str     xzr, [x1]
+    ldr     x1, [x20, #E_CTX]
+2:  sub     x1, x1, x21             // room left in the context
+    cmp     x22, x1
+    csel    x23, x22, x1, lo        // tokens in this pass
+    mov     x0, x19
+    mov     x1, x23
+    mov     x2, x21
+    bl      engine_prefill
+    cbz     x0, 9f
+    mov     x24, x0
+3:  ldr     w0, [x19], #4           // token log and history, as chat_feed
+    cmp     x21, #CHAT_LOGMAX
+    b.hs    4f
+    ldr     x5, =chat_ctxlog
+    str     w0, [x5, x21, lsl #2]
+4:  add     x21, x21, #1
+    ldr     x1, =chat_hist_n
+    ldr     x2, [x1]
+    and     x3, x2, #(CHAT_HIST - 1)
+    ldr     x4, =chat_hist
+    str     w0, [x4, x3, lsl #2]
+    add     x2, x2, #1
+    str     x2, [x1]
+    sub     x22, x22, #1
+    subs    x23, x23, #1
+    b.ne    3b
+    cbnz    x22, 1b
+    mov     x0, x24
+    b       8f
+9:  mov     x0, #0
+8:  ldp     x23, x24, [sp, #32]
+    ldp     x19, x22, [sp, #16]
+    ldp     x29, x30, [sp], #48
     ret
 // chat_cat(x0 = dst, x1 = src, x2 = len) -> x0 = dst + len. Clobbers x1-x3.
 chat_cat:
@@ -486,14 +544,10 @@ chat_main:
     adr     x0, m_nl
     bl      uart_puts
 #endif
-    mov     x25, #0
-    mov     x26, #0                 // logits
-16: ldr     w0, [x27, x25, lsl #2]
-    bl      chat_feed
+    mov     x0, x27                 // the whole turn text in batched prefill passes
+    mov     x1, x24
+    bl      chat_feed_n
     cbz     x0, 80f
-    add     x25, x25, #1
-    cmp     x25, x24
-    b.lo    16b
     bl      chat_t_mid              // /time: prompt fed
     ldr     x0, =chat_kind
     ldr     w0, [x0]
@@ -836,29 +890,45 @@ chat_t_report:
     bl      uart_put_dec
     adr     x0, m_tp4
     bl      uart_puts
+    mov     x0, x19
     sub     x1, x20, x22            // reply ticks
-    mov     x0, #0
-    cbz     x1, 1f
-    mrs     x2, cntfrq_el0
-    mov     x3, #10
-    mul     x0, x19, x3
-    mul     x0, x0, x2
-    udiv    x0, x0, x1              // tenths of tokens per second
-1:  mov     x3, #10
-    udiv    x21, x0, x3
-    msub    x22, x21, x3, x0
-    mov     w0, w21
-    bl      uart_put_dec
-    mov     w0, #'.'
-    bl      uart_putc
-    mov     w0, w22
-    bl      uart_put_dec
+    bl      chat_t_rate
+    adr     x0, m_tp6               // prompt (engine_prefill) rate
+    bl      uart_puts
+    ldr     x1, =chat_tbuf
+    ldr     w0, [x1, #16]
+    sub     x1, x22, x21
+    bl      chat_t_rate
     adr     x0, m_tp5
     bl      uart_puts
     ldp     x21, x22, [sp, #32]
     ldp     x19, x20, [sp, #16]
     ldp     x29, x30, [sp], #48
 9:  ret
+// chat_t_rate(x0 = tokens, x1 = ticks): prints tokens per second as "T.t". Clobbers x0-x5.
+chat_t_rate:
+    stp     x29, x30, [sp, #-32]!
+    stp     x19, x20, [sp, #16]
+    mov     x2, x0
+    mov     x0, #0
+    cbz     x1, 1f
+    mrs     x3, cntfrq_el0
+    mov     x4, #10
+    mul     x0, x2, x4
+    mul     x0, x0, x3
+    udiv    x0, x0, x1              // tenths of tokens per second
+1:  mov     x3, #10
+    udiv    x19, x0, x3
+    msub    x20, x19, x3, x0
+    mov     w0, w19
+    bl      uart_put_dec
+    mov     w0, #'.'
+    bl      uart_putc
+    mov     w0, w20
+    bl      uart_put_dec
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
 // chat_t_ms(x0 = ticks) -> w0 = milliseconds
 chat_t_ms:
     mov     x1, #1000
@@ -1220,6 +1290,7 @@ m_tp2:      .asciz " tok "
 m_tp3:      .asciz " ms, reply "
 m_tp4:      .asciz " ms, "
 m_tp5:      .asciz " tok/s\r\n"
+m_tp6:      .asciz " tok/s, prompt "
 m_sys:      .asciz "system: "
 m_sysnone:  .asciz "(none)"
 m_sysns:    .asciz "system prompt not supported by this model\r\n"

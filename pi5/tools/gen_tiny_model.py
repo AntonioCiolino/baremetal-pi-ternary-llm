@@ -28,6 +28,11 @@ sub-LN, gated, float activations, INT8 layer tensors, q/k/v biases (FLAG_QKVBIAS
 (Qwen pre-tokeniser, added tokens <|im_start|> <|im_end|> <|fim_prefix|>), no bos, eos 2.
 qwen3: Qwen3-like: 6 heads of head_dim 16 (q dim 96 != hidden 64), 2 kv heads, tied, per-head q/k RMSNorm
 (FLAG_QKNORM), no biases, otherwise as qwen2.
+qwen2i4 / llamai4 (FLAG_QACT, FEAT-002): INT4 group-64 layer tensors with int8 group-64 quantised
+activations, float activations otherwise (act_bits 0). qwen2i4: Qwen2-like (q/k/v biases, tokenizer kind 3),
+hidden 128, ffn 192, 4 heads of 32, 2 kv heads, untied INT4 head with group 64 (the sdot head path).
+llamai4: hidden 64, ffn 128, tied INT4 embedding/head with group 32 (the float head path), no sub-LN.
+i4bad: FLAG_QACT with hidden 80 (not a multiple of 64): the engine must reject it (ENGINE FAIL 1).
 bigctx: base with ctx 16384 (engine ctx clamp test: loaded just below RAM_END the int8 KV cache
 for 16384 tokens does not fit in the heap)."""
 import argparse, os, sys
@@ -36,7 +41,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modelfile as mf
 
 VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf", "smallctx", "bigctx", "int4", "int4odd", "falcon", "instruct", "instructsmall",
-            "llama", "llamaodd", "llamainst", "qwen2", "qwen3")
+            "llama", "llamaodd", "llamainst", "qwen2", "qwen3", "qwen2i4", "llamai4", "i4bad")
 
 
 SP_PIECES = ["\u2581", "\u2581t", "\u2581th", "\u2581the", "th", "the", "he", "\u2581a", "a", "t", "h",
@@ -90,9 +95,16 @@ def tiny_vocab(V, kind):
 def make(variant="base", seed=1):
     rng = np.random.default_rng(seed)
     conv = variant in ("llama", "llamaodd", "llamainst")
-    qw = variant in ("qwen2", "qwen3")
+    qw = variant in ("qwen2", "qwen3", "qwen2i4")
+    i4l = variant in ("qwen2i4", "llamai4", "i4bad")
     if variant in ("odd", "oddf", "llamaodd"):
         L, H, F, NH, NKV, HD, V, CTX = 3, 80, 176, 3, 1, 48, 300, 64
+    elif variant == "qwen2i4":
+        L, H, F, NH, NKV, HD, V, CTX = 2, 128, 192, 4, 2, 32, 300, 128
+    elif variant == "llamai4":
+        L, H, F, NH, NKV, HD, V, CTX = 2, 64, 128, 4, 2, 16, 300, 128
+    elif variant == "i4bad":
+        L, H, F, NH, NKV, HD, V, CTX = 1, 80, 192, 2, 1, 40, 300, 128
     elif variant == "qwen3":     # q dim 96 != hidden 64
         L, H, F, NH, NKV, HD, V, CTX = 2, 64, 128, 6, 2, 16, 300, 128
     elif variant == "int4":      # untied GQA, INT4 embedding and head, group 16 (4 groups)
@@ -109,16 +121,18 @@ def make(variant="base", seed=1):
         if variant == "bigctx":
             CTX = 16384
     flags = 0 if variant == "oddf" else mf.FLAG_GATED
-    if variant == "qwen2":
+    if variant in ("qwen2", "qwen2i4"):
         flags |= mf.FLAG_QKVBIAS
+    if i4l:
+        flags |= mf.FLAG_QACT
     if variant == "qwen3":
         flags |= mf.FLAG_QKNORM
-    if variant not in ("untied", "odd", "int4", "instruct", "instructsmall", "qwen2") and not conv:
+    if variant not in ("untied", "odd", "int4", "instruct", "instructsmall", "qwen2", "qwen2i4") and not conv:
         flags |= mf.FLAG_TIED
     inst = variant in ("instruct", "instructsmall")
-    if variant not in ("nosubln", "oddf", "int4", "int4odd", "falcon") and not inst and not conv and not qw:
+    if variant not in ("nosubln", "oddf", "int4", "int4odd", "falcon") and not inst and not conv and not qw and not i4l:
         flags |= mf.FLAG_SUBLN
-    fp = variant in ("nosubln", "oddf", "falcon") or inst or conv or qw
+    fp = variant in ("nosubln", "oddf", "falcon") or inst or conv or qw or i4l
     cfg = dict(n_layers=L, hidden=H, ffn=F, n_heads=NH, n_kv_heads=NKV, head_dim=HD, vocab=V,
                ctx_len=CTX, rope_theta=10000.0, norm_eps=1e-5, flags=flags,
                act_bits=0 if fp else 8, act_kind=0,
@@ -147,13 +161,16 @@ def make(variant="base", seed=1):
         return (rng.integers(-7, 8, size=(r, c)).astype(np.int8),
                 (0.01 + 0.01 * rng.random((r, (c + g - 1) // g))).astype(np.float32))
     def mat(l, role, r, c):
-        if conv or qw:
+        if i4l:
+            q, sc = int4(r, c, 64)
+            w.add_int4(l, role, q, sc, 64)
+        elif conv or qw:
             q = rng.integers(-127, 128, size=(r, c)).astype(np.int8)
             w.add_int8(l, role, q, (0.001 + 0.002 * rng.random(r)).astype(np.float32))
         else:
             w.add_ternary(l, role, tern(r, c), 0.02 + 0.01 * rng.random())
-    if variant in ("int4", "int4odd"):
-        g = 16 if variant == "int4" else 32
+    if variant in ("int4", "int4odd") or i4l:
+        g = {"int4": 16, "int4odd": 32, "qwen2i4": 64, "llamai4": 32, "i4bad": 16}[variant]
         q, s = int4(V, H, g)
         w.add_int4(mf.GLOBAL, mf.R_EMBD, q, s, g)
         if not flags & mf.FLAG_TIED:

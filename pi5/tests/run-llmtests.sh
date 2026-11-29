@@ -28,6 +28,10 @@
 #   against tests/ref/tokenizer-Qwen2.5-Coder.txt (HF ids, same for Qwen3) in --tok, SKIP if absent.
 #   Engine: tiny-qwen2 (q/k/v biases) and tiny-qwen3 (per-head q/k RMSNorm, q dim != hidden) against
 #   tools/ref_engine.py, mutations ENGINE_MUTATE=5 (no bias) and =6 (no qk-norm) must fail.
+#   FEAT-002: tiny-qwen2i4 and tiny-llamai4 (FLAG_QACT: INT4 group-64 layers, int8 group-64 activations,
+#   src/dotprod.S) against tools/ref_engine.py (same integer arithmetic and float order); prefill ==
+#   sequential (engine_prefill vs engine_forward, 1/7/8/9/17 tokens, 4 cores and 1 core) on six tiny
+#   models; tiny-i4bad rejected; mutations DOT_MUTATE=1 (self-test) and =2 (prefill) must fail.
 #   --chat [MODEL.bin]
 #             one chat turn (prompt line over the UART, 4 tokens) on a packed real model
 #             (default bitnet_b1_58-large) against tools/ref_engine.py. SKIP if absent.
@@ -232,7 +236,8 @@ build_all "$BD/llm|-DLLM_JOB" "$BD/llm-1c|-DLLM_JOB -DSINGLE_CORE" "$BD/llm-nowa
     "$BD/chat-t-notmpl|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOTMPL" "$BD/chat-full|-DCHAT_TRACE" \
     "$BD/chat-t-capnostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_CAPNOSTOP" \
     "$BD/chat-t-nosys|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSYS" \
-    "$BD/chat-t-sampmut|-DNO_SELFTEST -DCHAT_TRACE -DSAMP_MUTATE"
+    "$BD/chat-t-sampmut|-DNO_SELFTEST -DCHAT_TRACE -DSAMP_MUTATE" \
+    "$BD/llm-dotmut2|-DLLM_JOB -DDOT_MUTATE=2" "$BD/selftest-dotmut1|-DDOT_MUTATE=1"
 "$PY" tools/gen_tiny_model.py --all "$T" || fail "gen_tiny_model.py"
 TOK=1,17,42,99,250,3,7
 NG=8
@@ -341,6 +346,58 @@ g_mut() { # m
         fail "mutation $m was not detected"
     else
         echo "PASS mutation_$m detected"
+    fi
+}
+# FEAT-002 (pi5-qwen-coder): 4-bit layers (FLAG_QACT) and batched prefill.
+# Prefill: for prompt lengths 1, 7, 8, 9, 17 (PF_B = 8: one chunk, a full chunk, a chunk plus one,
+# three chunks) a SEQ record (engine_forward per token) and a PREFILL record (engine_prefill) must
+# give the same top-5 values, logit sum and greedy tokens, on 4 cores and on -DSINGLE_CORE.
+g_prefill() {
+    "$PY" tools/llm_test.py pf-job "$T/pf.job"
+    for v in qwen2i4 llamai4 base llama qwen3 odd; do
+        run_job $K "$T/pf.job" "$T/out-pf-$v.txt" 30 "$T/tiny-$v.bin@$MODEL_BASE"
+        run_job $K1 "$T/pf.job" "$T/out1c-pf-$v.txt" 30 "$T/tiny-$v.bin@$MODEL_BASE"
+        if "$PY" tools/llm_test.py pf-check "$T/out-pf-$v.txt" && "$PY" tools/llm_test.py pf-check "$T/out1c-pf-$v.txt" \
+            && "$PY" tools/llm_test.py same-output "$T/out-pf-$v.txt" "$T/out1c-pf-$v.txt" >/dev/null; then
+            echo "PASS prefill == sequential tiny-$v (1, 7, 8, 9, 17 tokens; 1c == 4c)"
+        else
+            fail "prefill tiny-$v"
+        fi
+    done
+}
+# A FLAG_QACT file whose hidden size is not a multiple of 64 must be rejected (ENGINE FAIL 1).
+g_i4bad() {
+    run_job $K "$T/seq.job" "$T/out-i4bad.txt" 20 "$T/tiny-i4bad.bin@$MODEL_BASE"
+    if grep -aq 'ENGINE FAIL 1' "$T/out-i4bad.txt"; then
+        echo "PASS FLAG_QACT with hidden % 64 != 0 rejected"
+    else
+        fail "FLAG_QACT with hidden % 64 != 0 not rejected"
+    fi
+}
+# Mutations: -DDOT_MUTATE=1 (ternary udot, i4 high nibbles dropped) must fail the self-test;
+# -DDOT_MUTATE=2 (prefill positions off by one) must fail the prefill comparison.
+g_dotmut() {
+    out=$T/out-dotmut1.txt
+    rm -f "$out"
+    qemu-system-aarch64 $QEMU_MACHINE -kernel $BD/selftest-dotmut1/kernel8.$KEXT -serial "file:$out" -display none -monitor none >/dev/null 2>&1 &
+    pid=$!
+    i=0
+    while [ "$i" -lt 300 ]; do
+        grep -aq 'SELFTEST \(PASS\|FAIL\)' "$out" 2>/dev/null && break
+        sleep 0.1; i=$((i + 1))
+    done
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    if grep -aq 'SELFTEST FAIL' "$out" && grep -aq 'FAIL i4_dot_g64' "$out" && grep -aq 'FAIL all_minus1 packed' "$out"; then
+        echo "PASS DOT_MUTATE=1 detected by the self-test (ternary and i4 kernels)"
+    else
+        fail "DOT_MUTATE=1 not detected by the self-test"
+    fi
+    "$PY" tools/llm_test.py pf-job "$T/pf-mut.job"
+    run_job $BD/llm-dotmut2/kernel8.$KEXT "$T/pf-mut.job" "$T/out-dotmut2.txt" 30 "$T/tiny-qwen2i4.bin@$MODEL_BASE"
+    if "$PY" tools/llm_test.py pf-check "$T/out-dotmut2.txt" >/dev/null; then
+        fail "DOT_MUTATE=2 (prefill position) not detected"
+    else
+        echo "PASS DOT_MUTATE=2 detected (prefill != sequential)"
     fi
 }
 # Chat loop (FEAT-006): tools/chat_test.py drives the UART prompt loop on QEMU's stdio serial and
@@ -503,12 +560,15 @@ g_nomodel() {
         fail "chat without a model"
     fi
 }
-GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd engine-llama engine-llamaodd engine-qwen2 engine-qwen3 switch smpmut clamp tok-base tok-nosubln tok-falcon tok-qwen mut1 mut2 mut3 mut4 mut5 mut6 chat-base chat-llama chat-nosubln chat-smallctx chat-odd chat-instruct chat-llamainst chat-system chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
+GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd engine-llama engine-llamaodd engine-qwen2 engine-qwen3 engine-qwen2i4 engine-llamai4 prefill i4bad dotmut switch smpmut clamp tok-base tok-nosubln tok-falcon tok-qwen mut1 mut2 mut3 mut4 mut5 mut6 chat-base chat-llama chat-nosubln chat-smallctx chat-odd chat-instruct chat-llamainst chat-system chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
 pids=""
 for g in $GROUPS_ORDER; do
     case $g in
         engine-*) f="g_engine ${g#engine-}" ;;
         switch) f=g_switch ;;
+        prefill) f=g_prefill ;;
+        i4bad) f=g_i4bad ;;
+        dotmut) f=g_dotmut ;;
         smpmut) f=g_smpmut ;;
         clamp) f=g_clamp ;;
         tok-base) f="g_tok base $PROMPTS" ;;

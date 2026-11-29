@@ -5,7 +5,10 @@
 //                                   stay in L1 (compute ceiling of the kernel)
 //   ternary DRAM 1 core / 4 cores   ternary_dot_packed2 streaming the model file as 2048-weight
 //                                   rows (what a matvec over the whole model can reach)
-// MB/s counts packed weight bytes (2 bits per weight) for the ternary lines. A token reads roughly
+//   i4 sdot L1 / DRAM 1 core / 4 cores   i4_dot_g64 (FEAT-002, INT4 group 64 x int8 activations)
+//                                   on the same buffers as 2048-weight rows of 1024 bytes
+// The ternary lines run ternary_dot_packed2, which is the tbl + sdot kernel on the Pi 5 (FEAT-002).
+// MB/s counts packed weight bytes (2 bits per weight) for the ternary lines, 4 bits for the i4 lines. A token reads roughly
 // the whole model once, so tok/s is at most (ternary DRAM 4 cores MB/s) / (model MB). Timing uses
 // cntvct_el0 / cntfrq_el0. Needs a valid model (the prompt loop only runs with one). Results are
 // not checked; the numbers are for comparison on the real board (QEMU numbers mean nothing).
@@ -82,6 +85,38 @@ bench_run:
     mov     x2, x23
     bl      smp_run
     adr     x0, m_d4
+    lsl     x1, x23, #2
+    bl      bench_rate
+    // 7./8. i4 sdot, L1, 1 core / 4 cores
+    mrs     x21, cntvct_el0
+    mov     x0, #0
+    mov     x1, #(L1_REPS / 2)
+    bl      bench_il1
+    adr     x0, m_i1
+    ldr     x1, =(L1_REPS / 2 * L1_ROWS * BW_ROW)
+    bl      bench_rate
+    mrs     x21, cntvct_el0
+    adr     x0, bench_il1
+    mov     x1, #(L1_REPS / 2)
+    bl      smp_run
+    adr     x0, m_i4
+    ldr     x1, =(4 * L1_REPS / 2 * L1_ROWS * BW_ROW)
+    bl      bench_rate
+    // 9./10. i4 sdot, DRAM, 1 core / 4 cores
+    mrs     x21, cntvct_el0
+    mov     x0, #0
+    mov     x1, x19
+    mov     x2, x20
+    bl      bench_idram
+    adr     x0, m_e1
+    mov     x1, x20
+    bl      bench_rate
+    mrs     x21, cntvct_el0
+    adr     x0, bench_idram
+    mov     x1, x19
+    mov     x2, x23
+    bl      smp_run
+    adr     x0, m_e4
     lsl     x1, x23, #2
     bl      bench_rate
     adr     x0, m_done
@@ -164,15 +199,56 @@ bench_tdram:
     b.lo    1b
     ldp     x29, x30, [sp], #16
     ret
+// bench_il1(x0 = share, x1 = reps): reps passes of i4_dot_g64 over this share's 16 KB buffer as
+// 16 rows of 1024 bytes (2048 weights, 32 groups).
+bench_il1:
+    stp     x29, x30, [sp, #-16]!
+    ldr     x6, =bench_w
+    add     x6, x6, x0, lsl #14
+    mov     x7, x1
+1:  mov     x8, #0
+2:  add     x0, x6, x8, lsl #10
+    ldr     x1, =bench_act
+    ldr     x2, =bench_sc
+    mov     x3, x2
+    mov     x4, #32
+    bl      i4_dot_g64              // clobbers x0-x4, v0-v7, v16-v31
+    add     x8, x8, #1
+    cmp     x8, #(L1_ROWS / 2)
+    b.lo    2b
+    subs    x7, x7, #1
+    b.ne    1b
+    ldp     x29, x30, [sp], #16
+    ret
+// bench_idram(x0 = share, x1 = base, x2 = chunk): i4_dot_g64 over 1024-byte rows of the model file.
+bench_idram:
+    stp     x29, x30, [sp, #-16]!
+    madd    x6, x0, x2, x1
+    add     x7, x6, x2
+1:  mov     x0, x6
+    ldr     x1, =bench_act
+    ldr     x2, =bench_sc
+    mov     x3, x2
+    mov     x4, #32
+    bl      i4_dot_g64
+    add     x6, x6, #1024
+    cmp     x6, x7
+    b.lo    1b
+    ldp     x29, x30, [sp], #16
+    ret
 .section .rodata
 m_b0:      .asciz "bench: model "
 m_b1:      .asciz " bytes\r\n"
-m_r1:      .asciz "read          1 core   "
-m_r4:      .asciz "read          4 cores  "
-m_t1:      .asciz "ternary L1    1 core   "
-m_t4:      .asciz "ternary L1    4 cores  "
-m_d1:      .asciz "ternary DRAM  1 core   "
-m_d4:      .asciz "ternary DRAM  4 cores  "
+m_r1:      .asciz "read               1 core   "
+m_r4:      .asciz "read               4 cores  "
+m_t1:      .asciz "ternary sdot L1    1 core   "
+m_t4:      .asciz "ternary sdot L1    4 cores  "
+m_d1:      .asciz "ternary sdot DRAM  1 core   "
+m_d4:      .asciz "ternary sdot DRAM  4 cores  "
+m_i1:      .asciz "i4 sdot L1         1 core   "
+m_i4:      .asciz "i4 sdot L1         4 cores  "
+m_e1:      .asciz "i4 sdot DRAM       1 core   "
+m_e4:      .asciz "i4 sdot DRAM       4 cores  "
 m_mbs:     .asciz " MB/s\r\n"
 m_done:    .asciz "bench: done\r\n"
 m_nomodel: .asciz "bench: no model loaded\r\n"
@@ -180,3 +256,4 @@ m_nomodel: .asciz "bench: no model loaded\r\n"
 .balign 64
 bench_w:   .skip (4 * L1_ROWS * BW_ROW)   // 16 KB of zero packed weights per core
 bench_act: .skip 2048
+bench_sc:  .skip 128                       // 32 zero group scales (i4 lines)

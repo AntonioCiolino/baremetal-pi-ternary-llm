@@ -1,11 +1,12 @@
-// Ternary dot-product kernels for AArch64 NEON (Cortex-A53, no dot-product extension).
+// Ternary dot-product kernels for AArch64 NEON with the dot-product extension (Cortex-A76,
+// FEAT-002 of pi5-qwen-coder: `sdot` replaces the earlier mask-and-widen code of the Cortex-A53).
 //
-// Both kernels return sum(act[i] * w[i]) as int32 in w0, with w[i] in {-1, 0, +1}.
-// No multiply instructions are used: activations are selected by weight masks and
-// summed with widening pairwise adds. Registers: v0-v7 and v16-v31 and x0-x3 are
-// clobbered (v8-v15 are callee-saved under AAPCS64 and untouched). Per 16 activations
-// the sums widen 8 -> 16 -> 32 bits, so the int8 value -128 with weight -1 correctly
-// gives +128 and the 16-bit stage (at most 2 * 128 per lane) cannot overflow.
+// Both kernels return sum(act[i] * w[i]) as int32 in w0, with w[i] in {-1, 0, +1}, and the
+// integers are identical to the previous implementation (every product and sum is exact in
+// int32). The weight codes are expanded to int8 {-1, 0, +1} (cmgt/cmlt for the int8 form, `tbl`
+// through the table {0, +1, 0, -1} for the 2-bit form) and multiplied with `sdot`, so
+// -128 * -1 = +128 stays exact. Registers: v0-v7 and v16-v31 and x0-x3 are clobbered (v8-v15 are
+// callee-saved under AAPCS64 and untouched, no other x register is used).
 //
 // int32_t ternary_dot_i8(const int8_t *act /*x0*/, const int8_t *w /*x1*/,
 //                        uint64_t nblocks /*x2, elements / 16*/);
@@ -30,66 +31,58 @@
 // into Normal memory. 16-byte alignment is recommended and 64 gives whole cache lines
 // per group. Pointers must not point into Device memory: unaligned accesses to Device
 // memory fault regardless of SCTLR_EL1.A.
-
+// -DDOT_MUTATE=1 (tests only): udot instead of sdot (negative activations come out wrong).
 .global ternary_dot_i8
 .global ternary_dot_packed2
-
 .section .text
-
-// Accumulate one 16-byte block. pos/neg are byte masks, act the activations.
-.macro ACCUM_MASKED act, pos, neg
-    and     v4.16b, \pos, \act
-    and     v5.16b, \neg, \act
-    saddlp  v6.8h, v4.16b
-    saddlp  v7.8h, v5.16b
-    sadalp  v0.4s, v6.8h
-    sadalp  v1.4s, v7.8h
+.macro DOT acc, a, b
+#if defined(DOT_MUTATE) && DOT_MUTATE == 1
+    udot    \acc, \a, \b
+#else
+    sdot    \acc, \a, \b
+#endif
 .endm
-
-// Same, deriving masks from 2-bit codes in \code (v21 = all 1, v22 = all 3).
-.macro ACCUM_CODE act, code
-    cmeq    v2.16b, \code, v21.16b
-    cmeq    v3.16b, \code, v22.16b
-    ACCUM_MASKED \act, v2.16b, v3.16b
-.endm
-
 ternary_dot_i8:
-    movi    v0.16b, #0              // positive-sum accumulators (4 x s32)
-    movi    v1.16b, #0              // negative-sum accumulators
+    movi    v0.16b, #0
     cbz     x2, 2f
 1:  ldr     q16, [x0], #16
     ldr     q17, [x1], #16
-    cmgt    v2.16b, v17.16b, #0     // +1 mask
-    cmlt    v3.16b, v17.16b, #0     // -1 mask
-    ACCUM_MASKED v16.16b, v2.16b, v3.16b
+    cmgt    v2.16b, v17.16b, #0     // 0xFF (= -1) where the weight is positive
+    cmlt    v3.16b, v17.16b, #0     // 0xFF (= -1) where it is negative
+    sub     v2.16b, v3.16b, v2.16b  // -1 negative, +1 positive, 0 zero
+    DOT     v0.4s, v16.16b, v2.16b
     subs    x2, x2, #1
     b.ne    1b
-2:  sub     v0.4s, v0.4s, v1.4s
-    addv    s0, v0.4s
+2:  addv    s0, v0.4s
     fmov    w0, s0
     ret
-
 ternary_dot_packed2:
     movi    v0.16b, #0
     movi    v1.16b, #0
     cbz     x2, 2f                      // nblocks == 0: no loads at all
-    movi    v21.16b, #1
+    movz    w3, #0x0100                 // tbl table {0, +1, 0, -1}: code 10 stays 0
+    movk    w3, #0xFF00, lsl #16
+    fmov    s21, w3
     movi    v22.16b, #3
     lsr     x3, x2, #2                  // full groups of 4 blocks
     and     x2, x2, #3                  // tail blocks (0..3)
     cbz     x3, 3f
 1:  ld1     {v16.16b, v17.16b, v18.16b, v19.16b}, [x0], #64
     ldr     q20, [x1], #16
-    and     v23.16b, v20.16b, v22.16b           // block 0: bits 1:0
-    ACCUM_CODE v16.16b, v23.16b
-    ushr    v23.16b, v20.16b, #2
-    and     v23.16b, v23.16b, v22.16b           // block 1: bits 3:2
-    ACCUM_CODE v17.16b, v23.16b
-    ushr    v23.16b, v20.16b, #4
-    and     v23.16b, v23.16b, v22.16b           // block 2: bits 5:4
-    ACCUM_CODE v18.16b, v23.16b
-    ushr    v23.16b, v20.16b, #6                // block 3: bits 7:6
-    ACCUM_CODE v19.16b, v23.16b
+    and     v23.16b, v20.16b, v22.16b   // block 0: bits 1:0
+    ushr    v24.16b, v20.16b, #2
+    ushr    v25.16b, v20.16b, #4
+    ushr    v26.16b, v20.16b, #6        // block 3: bits 7:6
+    and     v24.16b, v24.16b, v22.16b   // block 1
+    and     v25.16b, v25.16b, v22.16b   // block 2
+    tbl     v23.16b, {v21.16b}, v23.16b
+    tbl     v24.16b, {v21.16b}, v24.16b
+    tbl     v25.16b, {v21.16b}, v25.16b
+    tbl     v26.16b, {v21.16b}, v26.16b
+    DOT     v0.4s, v16.16b, v23.16b
+    DOT     v1.4s, v17.16b, v24.16b
+    DOT     v0.4s, v18.16b, v25.16b
+    DOT     v1.4s, v19.16b, v26.16b
     subs    x3, x3, #1
     b.ne    1b
 3:  cbz     x2, 2f
@@ -97,20 +90,23 @@ ternary_dot_packed2:
     ldr     q20, [x1]
     ldr     q16, [x0], #16
     and     v23.16b, v20.16b, v22.16b           // block 0
-    ACCUM_CODE v16.16b, v23.16b
+    tbl     v23.16b, {v21.16b}, v23.16b
+    DOT     v0.4s, v16.16b, v23.16b
     cmp     x2, #1
     b.eq    2f
     ldr     q17, [x0], #16
-    ushr    v23.16b, v20.16b, #2
-    and     v23.16b, v23.16b, v22.16b           // block 1
-    ACCUM_CODE v17.16b, v23.16b
+    ushr    v24.16b, v20.16b, #2
+    and     v24.16b, v24.16b, v22.16b           // block 1
+    tbl     v24.16b, {v21.16b}, v24.16b
+    DOT     v1.4s, v17.16b, v24.16b
     cmp     x2, #2
     b.eq    2f
     ldr     q18, [x0]
-    ushr    v23.16b, v20.16b, #4
-    and     v23.16b, v23.16b, v22.16b           // block 2
-    ACCUM_CODE v18.16b, v23.16b
-2:  sub     v0.4s, v0.4s, v1.4s
+    ushr    v25.16b, v20.16b, #4
+    and     v25.16b, v25.16b, v22.16b           // block 2
+    tbl     v25.16b, {v21.16b}, v25.16b
+    DOT     v0.4s, v18.16b, v25.16b
+2:  add     v0.4s, v0.4s, v1.4s
     addv    s0, v0.4s
     fmov    w0, s0
     ret

@@ -12,6 +12,9 @@ Prints the last-position logits summary and the greedy continuation. Rules (docs
  - RoPE NEOX split halves from the file's cos/sin table (or computed if absent).
  - INT8 layer tensors (act_bits 0, conventional models): out = row_scale * (w_int8 . x), float
    activations, no activation quantisation.
+ - FLAG_QACT (4-bit layers, act_bits 0): INT4 group-64 weights x int8 group-64 quantised activations,
+   quant_g64 / i4_dot_g64 below (the integer sdot lane sums and the fixed float accumulation order of
+   src/dotprod.S); the INT4 head uses it too when its group is 64.
  - int8 embedding/head: row * per-row f32 scale. Tied head reuses the embedding.
    int4 embedding/head (TT_INT4): row = nibble code * f32 scale of its group (group along the row).
  - Attention scores / sqrt(head_dim), softmax in fp32, GQA by head grouping.
@@ -100,7 +103,43 @@ def rha(x):  # round half away from zero
     return np.sign(x) * np.floor(np.abs(x) + np.float32(0.5))
 
 
+def quant_g64(x):
+    """FLAG_QACT activation quantiser (src/dotprod.S quantize_act_g64): per group of 64,
+    amax = max(max|x|, 1e-20), inv = 127/amax, q = clip(rint(x * inv), -128, 127) (round half even),
+    scale = amax/127. Returns (q int32 (ng, 64), scales f32 (ng,))."""
+    x = np.asarray(x, np.float32)
+    g = x.reshape(-1, 64)
+    amax = np.maximum(np.max(np.abs(g), 1), np.float32(1e-20)).astype(np.float32)
+    inv = (np.float32(127.0) / amax).astype(np.float32)
+    y = (g * inv[:, None]).astype(np.float32)
+    q = np.clip(np.rint(y), -128, 127).astype(np.int32)
+    return q, (amax / np.float32(127.0)).astype(np.float32)
+def i4_dot_g64(codes, wsc, q, asc, rows_per=2048):
+    """Rows of INT4 codes (R, ng*64, int8) with group scales wsc (R, ng) against a quantised vector
+    (q (ng, 64), asc (ng,)), in the exact order of i4_dot_g64: lane j of an int32x4 sums, over the two
+    32-element chunks of a group, 8 consecutive elements; per group acc[j] += f32(lane) * f32(as * ws)
+    (separate multiply and add); result (acc0 + acc1) + (acc2 + acc3). Returns f32 (R,)."""
+    R, ng = wsc.shape
+    out = np.empty(R, np.float32)
+    Q = q.reshape(1, ng, 2, 4, 8)
+    for r0 in range(0, R, rows_per):
+        r1 = min(R, r0 + rows_per)
+        W = codes[r0:r1].reshape(r1 - r0, ng, 2, 4, 8).astype(np.int32)
+        isum = (W * Q).sum(axis=(2, 4), dtype=np.int32)             # (r, ng, 4)
+        t = (asc[None, :] * wsc[r0:r1]).astype(np.float32)          # (r, ng)
+        acc = np.zeros((r1 - r0, 4), np.float32)
+        for g in range(ng):
+            p = (isum[:, g, :].astype(np.float32) * t[:, g, None]).astype(np.float32)
+            acc = (acc + p).astype(np.float32)
+        out[r0:r1] = ((acc[:, 0] + acc[:, 1]).astype(np.float32) + (acc[:, 2] + acc[:, 3]).astype(np.float32)).astype(np.float32)
+    return out
 def bitlinear(m, layer, role, x):
+    if m.t[(layer, role)]["type"] == mf.TT_INT4:
+        assert m.cfg["flags"] & mf.FLAG_QACT and m.cfg["act_bits"] == 0, "INT4 layer tensors need FLAG_QACT"
+        codes, wsc, g = m._i4(layer, role)
+        assert g == 64 and codes.shape[1] % 64 == 0
+        q, asc = quant_g64(x)
+        return i4_dot_g64(codes, wsc, q, asc)
     if m.t[(layer, role)]["type"] == mf.TT_INT8:
         assert m.cfg["act_bits"] == 0, "INT8 layer tensors need float activations"
         q, rs = m.i8mat(layer, role)
@@ -212,6 +251,11 @@ class Session:
         h = rms(x, m.f32(mf.GLOBAL, mf.R_FNORM), c["norm_eps"])
         role = mf.R_EMBD if c["flags"] & mf.FLAG_TIED else mf.R_OUTPUT
         if m.t[(mf.GLOBAL, role)]["type"] == mf.TT_INT4:
+            if c["flags"] & mf.FLAG_QACT:       # engine E_HQ: group 64 head and hidden % 64 == 0
+                codes, wsc, g = m._i4(mf.GLOBAL, role)
+                if g == 64 and codes.shape[1] % 64 == 0:
+                    q, asc = quant_g64(h)
+                    return i4_dot_g64(codes, wsc, q, asc)
             return (m.head_matrix(mf.GLOBAL, role) @ h).astype(np.float32)
         hq, hs = m.i8rows(mf.GLOBAL, role)
         return (hq.astype(np.float32) @ h) * hs

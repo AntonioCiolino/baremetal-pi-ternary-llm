@@ -88,11 +88,12 @@ field that holds the core number.
  src/mmu.S         identity map over up to 8 GB (one L2 table per GB), caches, W^X, guard pages
  src/vectors.S     exception vectors with ESR, FAR, ELR reports
  src/smp.S         four-core dispatch (ldaxr + wfe/sev)
- src/ternary.S     ternary dot-product kernels (NEON, no multiply)
+ src/ternary.S     ternary dot-product kernels (tbl + sdot, Cortex-A76 dot product)
+ src/dotprod.S     4-bit layers: group-64 activation quantiser, INT4 x int8 sdot kernels, batched jobs
  src/matvec.S      ternary, int8 and int4 matrix-vector kernels, int8 x float matvec
  src/fmath.S       expf, softmax, SiLU, RMSNorm (no libm)
  src/model.S       model header and tensor table validation (format v2)
- src/engine.S      transformer forward pass, int8 KV cache, RoPE, attention
+ src/engine.S      transformer forward pass, batched prefill, int8 KV cache, RoPE, attention
  src/tokenizer.S   SentencePiece, byte-level BPE, Falcon pre-tokenizer
  src/chat.S        prompt loop and sampling
  src/helper.S      console commands (/help, /bench, /reboot = PSCI SYSTEM_RESET)
@@ -120,11 +121,11 @@ is documented in `../zero2w`.
 
 ```
 brew install qemu llvm lld
-make                 # build-pi5/kernel8.img (43,324 bytes), the SD-card kernel
-make test            # QEMU virt self-test: 221 PASS lines + SELFTEST PASS
+make                 # build-pi5/kernel8.img (48,316 bytes), the SD-card kernel
+make test            # QEMU virt self-test: 236 PASS lines + SELFTEST PASS
 make test-faults     # 10 PASS: forbidden accesses must fault
-make test-model      # 51 PASS: model file validation
-make test-llm        # 61 PASS: engine, tokenizer, prompt loop on tiny models
+make test-model      # 66 PASS: model file validation
+make test-llm        # 82 PASS: engine, tokenizer, prompt loop on tiny models
 make test-llm-real   # slow tier: the real packed models (about 25 minutes)
 make test-virt       # all four suites
 ```

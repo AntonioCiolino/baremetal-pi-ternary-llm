@@ -7,6 +7,8 @@
 //            -> feeds the prompt from position 0, prints top-5 and the sum of the
 //               logits after the prompt, then n_gen greedy tokens and the time
 //   3 UNLOAD u32 kind -> model_unload
+//   5 PREFILL same fields as SEQ, but the prompt is fed with one engine_prefill call (FEAT-002);
+//            the output lines are those of SEQ ('LLM time' fwd= counts the prompt as one call)
 //   4 TOK    u32 kind, u32 n_bytes, text[n_bytes] (padded to 4) -> tok_encode (BOS on), then
 //            tok_decode_seq of the ids
 // Output lines (parsed by tools/llm_test.py):
@@ -67,6 +69,8 @@ llm_job:
     b.eq    60f
     cmp     w0, #4
     b.eq    40f
+    cmp     w0, #5
+    b.eq    50f
     adr     x0, m_badrec
     bl      uart_puts
     add     x28, x28, #1
@@ -125,8 +129,11 @@ llm_job:
     bl      uart_puts
     add     x28, x28, #1
     b       10b
-    // SEQ
-30: ldp     w21, w22, [x19], #8     // n_prompt, n_gen
+    // SEQ / PREFILL (x27 = 1 for PREFILL)
+30: mov     x27, #0
+    b       35f
+50: mov     x27, #1
+35: ldp     w21, w22, [x19], #8     // n_prompt, n_gen
     ldr     w0, [x19], #4
     bl      engine_debug
     mov     x23, x19                // tokens
@@ -135,6 +142,14 @@ llm_job:
     isb
     mrs     x25, cntvct_el0
     mov     x24, #0                 // pos
+    cbz     x27, 31f
+    mov     x0, x23
+    mov     x1, x21
+    mov     x2, #0
+    bl      engine_prefill
+    cbz     x0, 39f
+    mov     x24, x21
+    b       37f
 31: ldr     w0, [x23, x24, lsl #2]
     mov     w1, w24
     bl      engine_forward
@@ -142,7 +157,7 @@ llm_job:
     add     x24, x24, #1
     cmp     x24, x21
     b.lo    31b
-    mov     w0, #0                  // debug output for the prompt only
+37: mov     w0, #0                  // debug output for the prompt only
     bl      engine_debug
     bl      top5
     adr     x0, m_gen

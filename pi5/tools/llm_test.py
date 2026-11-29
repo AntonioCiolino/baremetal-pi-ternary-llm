@@ -10,6 +10,7 @@ and checks the UART output of the QEMU run.
         compare: every greedy token exact; top-5 ids must have reference logits within
         tol * max|ref logits| of the engine value (so a near tie may swap ranks), the top-1
         id must equal the reference argmax; logit sum within tol * sum|ref logits|.
+  llm_test.py pf-job OUT.job / pf-check UART.txt   prefill == sequential engine_forward (lengths 1, 7, 8, 9, 17)
   llm_test.py real-job OUT.job REF.txt [--n N] [--prompts K] [--dbg D]
   llm_test.py real-check REF.txt UART.txt [--prompts K] [--n N]
         greedy tokens vs tests/ref/<model>-greedy.txt (gen_ids), per prompt.
@@ -33,6 +34,9 @@ def write_job(path, recs):
         elif r[0] == "seq":
             toks, ngen, dbg = r[1], r[2], r[3]
             body += struct.pack("<IIII", 2, len(toks), ngen, dbg) + struct.pack(f"<{len(toks)}I", *toks)
+        elif r[0] == "pf":     # FEAT-002: same fields as seq, prompt fed with engine_prefill
+            toks, ngen, dbg = r[1], r[2], r[3]
+            body += struct.pack("<IIII", 5, len(toks), ngen, dbg) + struct.pack(f"<{len(toks)}I", *toks)
         elif r[0] == "unload":
             body += struct.pack("<I", 3)
         elif r[0] == "tok":
@@ -51,9 +55,37 @@ def parse_spec(spec):
         elif f[0] == "seq":
             recs.append(("seq", [int(t) for t in f[1].split(",")], int(f[2]),
                          int(f[3]) if len(f) > 3 else 0))
+        elif f[0] == "pf":
+            recs.append(("pf", [int(t) for t in f[1].split(",")], int(f[2]),
+                         int(f[3]) if len(f) > 3 else 0))
         elif f[0] == "unload":
             recs.append(("unload",))
     return recs
+PF_LENGTHS = (1, 7, 8, 9, 17)
+def cmd_pf_job(out, vocab=290):
+    """Prefill test job: for each prompt length 1, 7, 8, 9, 17 a SEQ record (engine_forward per token)
+    followed by a PREFILL record (one engine_prefill call) on the same tokens, 3 greedy tokens each."""
+    recs = [("load", 0)]
+    for n in PF_LENGTHS:
+        toks = [(i * 37 + 11 * n + 5) % vocab + 1 for i in range(n)]
+        recs += [("seq", toks, 3, 0), ("pf", toks, 3, 0)]
+    recs.append(("unload",))
+    write_job(out, recs)
+def cmd_pf_check(uart):
+    """prefill == sequential engine_forward, byte for byte: every PREFILL run has the same top-5
+    ids and values, logit sum and greedy tokens as the SEQ run before it."""
+    runs, status = parse_uart(uart)
+    ok = any(s == "LLMJOB END" for s in status) and not any("FAIL" in s for s in status)
+    if len(runs) != 2 * len(PF_LENGTHS):
+        print(f"FAIL {len(runs)} runs, want {2 * len(PF_LENGTHS)}")
+        return 1
+    for i, n in enumerate(PF_LENGTHS):
+        a, b = runs[2 * i], runs[2 * i + 1]
+        if a.get("top5") != b.get("top5") or a.get("sum") != b.get("sum") or a.get("gen") != b.get("gen") or not a.get("gen"):
+            print(f"FAIL prefill != sequential for {n} tokens: seq {a.get('top5')} {a.get('sum')} {a.get('gen')}"
+                  f" / prefill {b.get('top5')} {b.get('sum')} {b.get('gen')}")
+            ok = False
+    return 0 if ok else 1
 def f32(h):
     return struct.unpack("<f", struct.pack("<I", int(h, 16)))[0]
 def parse_uart(path):
@@ -310,6 +342,10 @@ if __name__ == "__main__":
         sys.exit(cmd_tok_check(a[0], a[1]))
     elif cmd == "clamp-check":
         sys.exit(cmd_clamp_check(a[0], int(a[1]), int(a[2]), int(a[3], 0)))
+    elif cmd == "pf-job":
+        cmd_pf_job(a[0])
+    elif cmd == "pf-check":
+        sys.exit(cmd_pf_check(a[0]))
     elif cmd == "same-output":
         sys.exit(cmd_same_output(a[0], a[1]))
     elif cmd == "smp-check":

@@ -32,6 +32,12 @@
 //                    calls it). Clobbers x3-x5 only.
 //   engine_forward(w0 = token, w1 = pos) -> x0 = logits (vocab floats), 0 on error
 //                    (not ready, pos >= ctx, token >= vocab). Sets model_state.S_POS.
+//   engine_prefill(x0 = u32 tokens, x1 = n, x2 = pos0) -> x0 = logits of the last token, 0 on
+//                    error. Batches of PF_B tokens through the *_mm kernels; bit-identical to n
+//                    engine_forward calls (FEAT-002). Sets model_state.S_POS = pos0 + n.
+//   FLAG_QACT (4-bit layers): INT4 group-64 layer tensors with int8 group-64 activations
+//                    (quantize_act_g64 / i4mv_job in dotprod.S); the INT4 head uses i4_dot_g64
+//                    when its group is 64 (E_HQ).
 //   engine_argmax()  -> x0 = greedy token (first maximum, ties to the lowest id)
 //   engine_debug(w0) bit0: print x statistics after layer 0, bit1: after every layer
 //   engine_info()    -> x0 = engine_state (read-only use: E_* below)
@@ -44,6 +50,7 @@
 //                     row scale is wrong, so the result no longer matches the reference)
 //   -DENGINE_MUTATE=5 skip the q/k/v bias add (Qwen2)
 //   -DENGINE_MUTATE=6 skip the per-head q/k RMSNorm (Qwen3)
+//   -DDOT_MUTATE=2    engine_prefill uses position pos + 1 for every token (RoPE, KV row, attention)
 #include "model.inc"
 .equ E_READY,   0
 .equ E_L,       8
@@ -96,10 +103,29 @@
 .equ E_EMB4,    448             // 1 when the embedding is INT4 (else INT8)
 .equ E_HEAD4,   456             // 1 when the head is INT4
 .equ E_SYM,     464
-.equ E_SIZE,    520
+.equ E_AS,      520             // f32 scales of the group-64 quantised activations (FLAG_QACT)
+.equ E_HQ,      528             // 1: the head runs the INT4 group-64 sdot path
+.equ E_PM,      536             // M = max(hidden, q dim, ffn): stride (elements) of batch vectors
+.equ E_PSAS,    544             // scale floats per batch vector (ceil(M / 64))
+.equ E_PX,      552             // batch buffers of engine_prefill, PF_B vectors each
+.equ E_PXB,     560
+.equ E_PQ,      568
+.equ E_PK,      576
+.equ E_PV,      584
+.equ E_PATT,    592
+.equ E_PTMP,    600
+.equ E_PHB,     608
+.equ E_PHB2,    616
+.equ E_PXQ,     624
+.equ E_PAS,     632
+.equ E_SAVQ,    640              // E_Q / E_ATT while prefill points them into the batch buffers
+.equ E_SAVATT,  648
+.equ E_SIZE,    656
+.equ PF_B,      8
 .global engine_init
 .global engine_reset
 .global engine_forward
+.global engine_prefill
 .global engine_argmax
 .global engine_debug
 .global engine_info
@@ -230,13 +256,15 @@ engine_init:
     str     x0, [x20, #E_HCTX]
     ldr     w0, [x19, #S_FLAGS]
     str     x0, [x20, #E_FLAGS]
-    tbnz    x0, #5, 91f             // FLAG_QACT (4-bit layers, int8 activations): not run before FEAT-002
     ldr     w0, [x19, #S_ACTBITS]
     str     x0, [x20, #E_ACTB]
     cmp     w0, #8
     b.eq    1f
     cbnz    w0, 91f
-1:  ldr     w0, [x19, #S_EPS]
+1:  ldr     x1, [x20, #E_FLAGS]
+    tbz     x1, #5, 11f             // FLAG_QACT: 4-bit layers need float activations (act_bits 0)
+    cbnz    x0, 91f
+11: ldr     w0, [x19, #S_EPS]
     str     w0, [x20, #E_EPS]
     ldr     x0, [x19, #S_BASE]
     str     x0, [x20, #E_MBASE]
@@ -298,6 +326,19 @@ engine_init:
     bl      chk
     cbnz    w0, 91f
 2:  str     x8, [x20, #E_HEAD]
+    ldr     x0, [x20, #E_FLAGS]     // INT4 sdot head: FLAG_QACT, INT4 head with group 64, hidden % 64 == 0
+    tbz     x0, #5, 21f
+    ldr     x0, [x20, #E_HEAD4]
+    cbz     x0, 21f
+    ldr     w0, [x8, #T_GROUP]
+    cmp     w0, #64
+    b.ne    21f
+    ldr     x0, [x20, #E_H]
+    tst     x0, #63
+    b.ne    21f
+    mov     x0, #1
+    str     x0, [x20, #E_HQ]
+21:
     ldr     x8, [x19, #S_FNORM]
     cbz     x8, 91f
     mov     w1, #TT_F32
@@ -381,7 +422,19 @@ engine_init:
     add     x5, x25, x22, lsl #5
     ldr     x8, [x0, x5, lsl #3]
     cbz     x8, 91f
-    cmp     w1, #TT_TERN2           // act_bits 0: a layer matmul tensor may be INT8
+    cmp     w1, #TT_TERN2
+    b.ne    12f
+    ldr     x0, [x20, #E_FLAGS]
+    tbz     x0, #5, 12f             // FLAG_QACT: matmul tensors are INT4, group 64, cols % 64 == 0
+    ldr     w0, [x8, #T_GROUP]
+    cmp     w0, #64
+    b.ne    91f
+    ldr     w0, [x8, #T_COLS]
+    tst     w0, #63
+    b.ne    91f
+    mov     w1, #TT_INT4
+    b       10f
+12: cmp     w1, #TT_TERN2           // act_bits 0: a layer matmul tensor may be INT8
     b.ne    10f
     ldr     x0, [x20, #E_ACTB]
     cbnz    x0, 10f
@@ -448,6 +501,56 @@ engine_init:
     ldr     x0, [x20, #E_V]
     lsl     x0, x0, #2
     ALLOC   E_LOG
+    str     x22, [x20, #E_PM]       // batch buffers (engine_prefill) and the group-64 activation scales
+    add     x0, x22, #63
+    lsr     x0, x0, #6
+    str     x0, [x20, #E_PSAS]
+    lsl     x0, x0, #2
+    ALLOC   E_AS
+    mov     x0, #(PF_B * 4)
+    ldr     x1, [x20, #E_H]
+    mul     x0, x0, x1
+    ALLOC   E_PX
+    mov     x0, #(PF_B * 4)
+    ldr     x1, [x20, #E_PM]
+    mul     x0, x0, x1
+    ALLOC   E_PXB
+    mov     x0, #(PF_B * 4)
+    ldr     x1, [x20, #E_QD]
+    mul     x0, x0, x1
+    ALLOC   E_PQ
+    mov     x0, #(PF_B * 4)
+    ldr     x1, [x20, #E_QD]
+    mul     x0, x0, x1
+    ALLOC   E_PATT
+    mov     x0, #(PF_B * 4)
+    ldr     x1, [x20, #E_KVD]
+    mul     x0, x0, x1
+    ALLOC   E_PK
+    mov     x0, #(PF_B * 4)
+    ldr     x1, [x20, #E_KVD]
+    mul     x0, x0, x1
+    ALLOC   E_PV
+    mov     x0, #(PF_B * 4)
+    ldr     x1, [x20, #E_H]
+    mul     x0, x0, x1
+    ALLOC   E_PTMP
+    mov     x0, #(PF_B * 4)
+    ldr     x1, [x20, #E_F]
+    mul     x0, x0, x1
+    ALLOC   E_PHB
+    mov     x0, #(PF_B * 4)
+    ldr     x1, [x20, #E_F]
+    mul     x0, x0, x1
+    ALLOC   E_PHB2
+    mov     x0, #PF_B
+    ldr     x1, [x20, #E_PM]
+    mul     x0, x0, x1
+    ALLOC   E_PXQ
+    mov     x0, #(PF_B * 4)
+    ldr     x1, [x20, #E_PSAS]
+    mul     x0, x0, x1
+    ALLOC   E_PAS
     ldr     x0, =TOK_WORK
     ALLOC   E_TOKW
     // KV cache: per token n_layers * (2 * kv_dim bytes + 2 * n_kv_heads * 4 bytes).
@@ -524,7 +627,16 @@ engine_init:
 // prep_act(x0 = float input, x1 = n): act_bits 8 quantises into E_XQ and keeps the scale,
 // act_bits 0 keeps the float pointer. x19 = engine_state.
 prep_act:
-    ldr     x2, [x19, #E_ACTB]
+    ldr     x2, [x19, #E_FLAGS]
+    tbz     x2, #5, 2f
+    stp     x29, x30, [sp, #-16]!   // FLAG_QACT: int8 per group of 64, scales into E_AS
+    mov     x2, x1
+    ldr     x1, [x19, #E_XQ]
+    ldr     x3, [x19, #E_AS]
+    bl      quantize_act_g64
+    ldp     x29, x30, [sp], #16
+    ret
+2:  ldr     x2, [x19, #E_ACTB]
     cbnz    x2, 1f
     str     x0, [x19, #E_AIN]
     ret
@@ -540,6 +652,8 @@ bitlin:
     stp     x29, x30, [sp, #-16]!
     ldr     w4, [x0, #T_ROWS]
     ldr     w5, [x0, #T_TYPE]
+    cmp     w5, #TT_INT4
+    b.eq    4f
     cmp     w5, #TT_INT8
     b.ne    3f
     ldr     w5, [x0, #T_COLS]       // INT8 (act_bits 0 only, checked in engine_init)
@@ -554,6 +668,28 @@ bitlin:
     add     x1, x7, x8
     ldr     x2, [x19, #E_AIN]
     adr     x0, i8mvf_job
+    b       2f
+4:  ldr     x8, [x19, #E_MBASE]     // INT4 group 64: i4mv_job over mm_args (one vector)
+    ldr     x9, =mm_args
+    ldr     x6, [x0, #T_OFF]
+    add     x6, x6, x8
+    str     x6, [x9]
+    ldr     x6, [x0, #T_RSCALE]
+    add     x6, x6, x8
+    str     x6, [x9, #8]
+    ldr     x6, [x19, #E_XQ]
+    ldr     x7, [x19, #E_AS]
+    stp     x6, x7, [x9, #16]
+    str     x1, [x9, #32]
+    ldr     w6, [x0, #T_COLS]
+    lsr     x6, x6, #6
+    stp     x4, x6, [x9, #40]       // rows, groups
+    ldr     w6, [x0, #T_STRIDE]
+    str     x6, [x9, #56]
+    mov     x6, #1
+    str     x6, [x9, #64]
+    adr     x0, i4mv_job
+    mov     x1, x9
     b       2f
 3:
     ldr     w5, [x0, #T_COLS]
@@ -726,6 +862,48 @@ pr_stat:
     ldp     x21, x22, [sp, #16]
     ldp     x29, x30, [sp], #32
     ret
+// embed_into(x0 = dst floats, w1 = token): dst = embedding row (INT8 * row scale, or INT4 *
+// group scales). x19 = engine_state. Preserves x19-x28.
+embed_into:
+    stp     x29, x30, [sp, #-32]!
+    stp     x21, x22, [sp, #16]
+    mov     x22, x0
+    uxtw    x21, w1
+    mov     x0, x22
+    ldr     x1, [x19, #E_H]
+    bl      zero_f32
+    ldr     x9, [x19, #E_EMB]
+    TDATA   x1, x9, x10
+    ldr     w2, [x9, #T_STRIDE]
+    madd    x1, x21, x2, x1
+    ldr     x3, [x9, #T_RSCALE]
+    ldr     x4, [x19, #E_MBASE]
+    add     x3, x3, x4
+    ldr     x2, [x19, #E_EMB4]
+    cbnz    x2, 12f
+    ldr     s0, [x3, x21, lsl #2]
+    mov     x0, x22
+    ldr     x2, [x19, #E_H]
+    bl      axpy_i8
+    b       13f
+12: ldr     w5, [x9, #T_GROUP]      // INT4: this row's scales start at row * ceil(H/group)
+    ldr     x2, [x19, #E_H]
+    add     x6, x2, x5
+    sub     x6, x6, #1
+    udiv    x6, x6, x5
+    madd    x4, x21, x6, xzr
+    add     x4, x3, x4, lsl #2
+#if defined(ENGINE_MUTATE) && ENGINE_MUTATE == 3
+    add     x4, x4, #4              // mutant: scales shifted by one group
+#endif
+    mov     x3, x5
+    fmov    s0, #1.0
+    mov     x0, x22
+    bl      axpy_i4
+13:
+    ldp     x21, x22, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
 engine_forward:
     stp     x29, x30, [sp, #-96]!
     stp     x19, x20, [sp, #16]
@@ -744,39 +922,9 @@ engine_forward:
     ldr     x1, [x19, #E_V]
     cmp     x21, x1
     b.hs    90f
-    // x = embedding row * row scale.
     ldr     x0, [x19, #E_X]
-    ldr     x1, [x19, #E_H]
-    bl      zero_f32
-    ldr     x9, [x19, #E_EMB]
-    TDATA   x1, x9, x10
-    ldr     w2, [x9, #T_STRIDE]
-    madd    x1, x21, x2, x1
-    ldr     x3, [x9, #T_RSCALE]
-    ldr     x4, [x19, #E_MBASE]
-    add     x3, x3, x4
-    ldr     x2, [x19, #E_EMB4]
-    cbnz    x2, 12f
-    ldr     s0, [x3, x21, lsl #2]
-    ldr     x0, [x19, #E_X]
-    ldr     x2, [x19, #E_H]
-    bl      axpy_i8
-    b       13f
-12: ldr     w5, [x9, #T_GROUP]      // INT4: this row's scales start at row * ceil(H/group)
-    ldr     x2, [x19, #E_H]
-    add     x6, x2, x5
-    sub     x6, x6, #1
-    udiv    x6, x6, x5
-    madd    x4, x21, x6, xzr
-    add     x4, x3, x4, lsl #2
-#if defined(ENGINE_MUTATE) && ENGINE_MUTATE == 3
-    add     x4, x4, #4              // mutant: scales shifted by one group
-#endif
-    mov     x3, x5
-    fmov    s0, #1.0
-    ldr     x0, [x19, #E_X]
-    bl      axpy_i4
-13:
+    mov     w1, w21
+    bl      embed_into
     mov     x21, #0                 // layer
 20: ldr     x22, [x19, #E_LTAB]
     add     x22, x22, x21, lsl #8   // this layer's 32 entry pointers
@@ -937,6 +1085,7 @@ engine_forward:
     ldr     x2, [x19, #E_XB]
     ldr     x3, [x19, #E_H]
     bl      norm
+    bl      head_prep
     adr     x0, head_job
     bl      smp_run
 
@@ -952,6 +1101,410 @@ engine_forward:
     ldp     x25, x26, [sp, #64]
     ldp     x27, x28, [sp, #80]
     ldp     x29, x30, [sp], #96
+    ret
+// ---- Batched prefill (FEAT-002) ----
+// prep_mm(x0 = float vectors, x1 = vector stride in bytes, x2 = length, x3 = nb): prepares nb
+// activation vectors for bitlin_mm: FLAG_QACT quantises per group of 64 into E_PXQ / E_PAS, act_bits 8
+// quantises per vector (one scale per vector in E_PAS), float activations need nothing.
+// x19 = engine_state.
+prep_mm:
+    stp     x29, x30, [sp, #-64]!
+    stp     x20, x21, [sp, #16]
+    stp     x22, x23, [sp, #32]
+    stp     x24, x25, [sp, #48]
+    mov     x20, x0
+    mov     x21, x1
+    mov     x22, x2
+    mov     x23, x3
+    mov     x24, #0
+    ldr     x0, [x19, #E_FLAGS]
+    tbnz    x0, #5, 1f
+    ldr     x0, [x19, #E_ACTB]
+    cbz     x0, 9f
+1:  cmp     x24, x23
+    b.hs    9f
+    madd    x0, x24, x21, x20       // input vector
+    ldr     x1, [x19, #E_PM]
+    ldr     x4, [x19, #E_PXQ]
+    madd    x1, x24, x1, x4         // int8 vector
+    ldr     x5, [x19, #E_PSAS]
+    lsl     x5, x5, #2
+    ldr     x6, [x19, #E_PAS]
+    madd    x3, x24, x5, x6         // scales of this vector
+    mov     x2, x22
+    ldr     x4, [x19, #E_FLAGS]
+    tbz     x4, #5, 2f
+    bl      quantize_act_g64
+    b       3f
+2:  mov     x25, x3
+    bl      quantize_act
+    str     s0, [x25]
+3:  add     x24, x24, #1
+    b       1b
+9:  ldp     x20, x21, [sp, #16]
+    ldp     x22, x23, [sp, #32]
+    ldp     x24, x25, [sp, #48]
+    ldp     x29, x30, [sp], #64
+    ret
+// bitlin_mm(x0 = tensor entry, x1 = out base, x2 = out vector stride bytes, x3 = float input base,
+// x4 = input vector stride bytes, x5 = nb): out[b] = W . act[b] for nb <= PF_B vectors prepared by
+// prep_mm. INT4 (FLAG_QACT) and ternary act_bits 8 weights go through i4mm_job / tmm_job (weights
+// read once for all vectors); float-activation models run bitlin once per vector. x19 = engine_state.
+bitlin_mm:
+    stp     x29, x30, [sp, #-64]!
+    stp     x20, x21, [sp, #16]
+    stp     x22, x23, [sp, #32]
+    stp     x24, x25, [sp, #48]
+    mov     x20, x0
+    mov     x21, x1
+    mov     x22, x2
+    mov     x23, x3
+    mov     x24, x4
+    mov     x25, x5
+    ldr     w6, [x20, #T_TYPE]
+    cmp     w6, #TT_INT4
+    b.eq    1f
+    ldr     x6, [x19, #E_ACTB]
+    cbz     x6, 5f
+1:  ldr     x9, =mm_args
+    ldr     x8, [x19, #E_MBASE]
+    ldr     x6, [x20, #T_OFF]
+    add     x6, x6, x8
+    str     x6, [x9]
+    ldr     w6, [x20, #T_TYPE]
+    cmp     w6, #TT_INT4
+    b.ne    3f
+    ldr     x6, [x20, #T_RSCALE]
+    add     x6, x6, x8
+    str     x6, [x9, #8]
+    ldr     w6, [x20, #T_COLS]
+    lsr     x6, x6, #6              // groups
+    str     x6, [x9, #48]
+    adr     x7, i4mm_job
+    b       4f
+3:  ldr     w6, [x20, #T_SCALE]     // f32 wscale bits
+    str     x6, [x9, #8]
+    ldr     w6, [x20, #T_COLS]
+    lsr     x6, x6, #4              // blocks
+    str     x6, [x9, #48]
+    adr     x7, tmm_job
+4:  ldr     x6, [x19, #E_PXQ]
+    ldr     x8, [x19, #E_PAS]
+    stp     x6, x8, [x9, #16]
+    str     x21, [x9, #32]
+    ldr     w6, [x20, #T_ROWS]
+    str     x6, [x9, #40]
+    ldr     w6, [x20, #T_STRIDE]
+    str     x6, [x9, #56]
+    str     x25, [x9, #64]
+    ldr     x6, [x19, #E_PM]
+    ldr     x8, [x19, #E_PSAS]
+    lsl     x8, x8, #2
+    stp     x6, x8, [x9, #72]
+    str     x22, [x9, #88]
+    mov     x0, x7
+    mov     x1, x9
+    bl      smp_run
+    b       9f
+5:  cbz     x25, 9f
+6:  str     x23, [x19, #E_AIN]
+    mov     x0, x20
+    mov     x1, x21
+    bl      bitlin
+    add     x23, x23, x24
+    add     x21, x21, x22
+    subs    x25, x25, #1
+    b.ne    6b
+9:  ldp     x20, x21, [sp, #16]
+    ldp     x22, x23, [sp, #32]
+    ldp     x24, x25, [sp, #48]
+    ldp     x29, x30, [sp], #64
+    ret
+// BPTR xd, base field, dim field, temp: xd = [base] + x24 * 4 * [dim]  (vector x24 of a batch buffer)
+.macro BPTR xd, basef, dimf, xt
+    ldr     \xd, [x19, #\dimf]
+    lsl     \xd, \xd, #2
+    ldr     \xt, [x19, #\basef]
+    madd    \xd, x24, \xd, \xt
+.endm
+// BMM role, out field, out dim field, in field, in dim field: batched matmul of layer tensor \role.
+.macro BMM role, outf, outd, inf, ind
+    ldr     x0, [x22, #(\role * 8)]
+    ldr     x1, [x19, #\outf]
+    ldr     x2, [x19, #\outd]
+    lsl     x2, x2, #2
+    ldr     x3, [x19, #\inf]
+    ldr     x4, [x19, #\ind]
+    lsl     x4, x4, #2
+    mov     x5, x23
+    bl      bitlin_mm
+.endm
+// PREP in field, in dim field, length field
+.macro PREP inf, ind, lenf
+    ldr     x0, [x19, #\inf]
+    ldr     x1, [x19, #\ind]
+    lsl     x1, x1, #2
+    ldr     x2, [x19, #\lenf]
+    mov     x3, x23
+    bl      prep_mm
+.endm
+// engine_prefill(x0 = tokens (u32 ids), x1 = n, x2 = pos0) -> x0 = logits of the last token (the
+// E_LOG buffer), 0 on error (not ready, n == 0, pos0 + n > ctx, token >= vocab). The tokens occupy
+// positions pos0 .. pos0+n-1; the result equals n calls of engine_forward (bit for bit). Works in
+// chunks of PF_B tokens: weights are read once per chunk by the *_mm kernels, then RoPE, KV store and
+// attention run per token in order. Sets model_state.S_POS = pos0 + n.
+engine_prefill:
+    stp     x29, x30, [sp, #-96]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    stp     x27, x28, [sp, #80]
+    ldr     x19, =engine_state
+    ldr     x3, [x19, #E_READY]
+    cbz     x3, 90f
+    cbz     x1, 90f
+    add     x3, x2, x1
+    ldr     x4, [x19, #E_CTX]
+    cmp     x3, x4
+    b.hi    90f
+    ldr     x4, [x19, #E_V]
+    mov     x5, #0
+1:  ldr     w6, [x0, x5, lsl #2]
+    cmp     x6, x4
+    b.hs    90f
+    add     x5, x5, #1
+    cmp     x5, x1
+    b.lo    1b
+    mov     x24, x0                 // tokens
+    mov     x25, x1                 // tokens left
+    mov     x26, x2                 // position of the next chunk
+2:  mov     x1, #PF_B
+    cmp     x25, x1
+    csel    x28, x25, x1, lo        // m = min(left, PF_B)
+    sub     x27, x25, x28           // left after this chunk
+    mov     x0, x24
+    mov     x1, x28
+    mov     x2, x26
+    cmp     x27, #0
+    cset    x3, eq                  // logits only after the last chunk
+    bl      pf_chunk
+    add     x24, x24, x28, lsl #2
+    add     x26, x26, x28
+    mov     x25, x27
+    cbnz    x25, 2b
+    ldr     x0, =model_state
+    str     x26, [x0, #S_POS]
+    ldr     x0, [x19, #E_LOG]
+    b       99f
+90: mov     x0, #0
+99: ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x25, x26, [sp, #64]
+    ldp     x27, x28, [sp, #80]
+    ldp     x29, x30, [sp], #96
+    ret
+// pf_chunk(x0 = tokens, x1 = m <= PF_B, x2 = pos0, x3 = want logits)
+pf_chunk:
+    stp     x29, x30, [sp, #-112]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    stp     x27, x28, [sp, #80]
+    str     x3, [sp, #96]
+    ldr     x19, =engine_state
+    mov     x27, x0
+    mov     x23, x1
+    mov     x26, x2
+    ldr     x0, [x19, #E_Q]
+    str     x0, [x19, #E_SAVQ]
+    ldr     x0, [x19, #E_ATT]
+    str     x0, [x19, #E_SAVATT]
+    mov     x24, #0
+1:  BPTR    x0, E_PX, E_H, x9
+    ldr     w1, [x27, x24, lsl #2]
+    bl      embed_into
+    add     x24, x24, #1
+    cmp     x24, x23
+    b.lo    1b
+    mov     x21, #0                 // layer
+20: ldr     x22, [x19, #E_LTAB]
+    add     x22, x22, x21, lsl #8
+    // attention block: norms, q/k/v for the whole chunk
+    mov     x24, #0
+21: BPTR    x0, E_PX, E_H, x9
+    ldr     x1, [x22, #(R_ANORM * 8)]
+    BPTR    x2, E_PXB, E_PM, x9
+    ldr     x3, [x19, #E_H]
+    bl      norm
+    add     x24, x24, #1
+    cmp     x24, x23
+    b.lo    21b
+    PREP    E_PXB, E_PM, E_H
+    BMM     R_Q, E_PQ, E_QD, E_PXB, E_PM
+    BMM     R_K, E_PK, E_KVD, E_PXB, E_PM
+    BMM     R_V, E_PV, E_KVD, E_PXB, E_PM
+    // per token: bias, q/k norm, RoPE, KV store, attention (in order, causal over the cache)
+    mov     x24, #0
+22: add     x20, x26, x24           // position of token b
+#if defined(DOT_MUTATE) && DOT_MUTATE == 2
+    add     x20, x20, #1            // mutant: every position off by one
+#endif
+    ldr     x0, [x19, #E_FLAGS]
+    tbz     x0, #3, 23f             // FLAG_QKVBIAS
+    BPTR    x0, E_PQ, E_QD, x9
+    ldr     x1, [x22, #(R_QBIAS * 8)]
+    ldr     x2, [x19, #E_QD]
+    bl      addbias
+    BPTR    x0, E_PK, E_KVD, x9
+    ldr     x1, [x22, #(R_KBIAS * 8)]
+    ldr     x2, [x19, #E_KVD]
+    bl      addbias
+    BPTR    x0, E_PV, E_KVD, x9
+    ldr     x1, [x22, #(R_VBIAS * 8)]
+    ldr     x2, [x19, #E_KVD]
+    bl      addbias
+23: ldr     x0, [x19, #E_FLAGS]
+    tbz     x0, #4, 24f             // FLAG_QKNORM
+    BPTR    x0, E_PQ, E_QD, x9
+    ldr     x1, [x19, #E_NH]
+    ldr     x2, [x22, #(R_QNORM * 8)]
+    bl      headnorm
+    BPTR    x0, E_PK, E_KVD, x9
+    ldr     x1, [x19, #E_NKV]
+    ldr     x2, [x22, #(R_KNORM * 8)]
+    bl      headnorm
+24: BPTR    x0, E_PQ, E_QD, x9
+    ldr     x1, [x19, #E_NH]
+    bl      rope
+    BPTR    x0, E_PK, E_KVD, x9
+    ldr     x1, [x19, #E_NKV]
+    bl      rope
+    ldr     x0, [x19, #E_CTX]
+    madd    x25, x21, x0, x20       // KV row = layer * ctx + pos
+    BPTR    x0, E_PK, E_KVD, x9
+    ldr     x1, [x19, #E_KQ]
+    ldr     x2, [x19, #E_KS]
+    bl      kv_store
+    BPTR    x0, E_PV, E_KVD, x9
+    ldr     x1, [x19, #E_VQ]
+    ldr     x2, [x19, #E_VS]
+    bl      kv_store
+    BPTR    x0, E_PQ, E_QD, x9      // attn_job reads q from E_Q and writes E_ATT
+    str     x0, [x19, #E_Q]
+    BPTR    x0, E_PATT, E_QD, x9
+    str     x0, [x19, #E_ATT]
+    adr     x0, attn_job
+    mov     x1, x21
+    mov     x2, x20
+    bl      smp_run
+    add     x24, x24, #1
+    cmp     x24, x23
+    b.lo    22b
+    ldr     x0, [x19, #E_SAVQ]
+    str     x0, [x19, #E_Q]
+    ldr     x0, [x19, #E_SAVATT]
+    str     x0, [x19, #E_ATT]
+    ldr     x0, [x19, #E_FLAGS]
+    tbz     x0, #1, 26f             // sub-LN before o
+    mov     x24, #0
+25: BPTR    x0, E_PATT, E_QD, x9
+    ldr     x1, [x22, #(R_ASUBNORM * 8)]
+    mov     x2, x0
+    ldr     x3, [x19, #E_QD]
+    bl      norm
+    add     x24, x24, #1
+    cmp     x24, x23
+    b.lo    25b
+26: PREP    E_PATT, E_QD, E_QD
+    BMM     R_O, E_PTMP, E_H, E_PATT, E_QD
+    mov     x24, #0
+27: BPTR    x0, E_PX, E_H, x9
+    BPTR    x1, E_PTMP, E_H, x9
+    mov     x2, x0
+    ldr     x3, [x19, #E_H]
+    bl      vec_add
+    add     x24, x24, #1
+    cmp     x24, x23
+    b.lo    27b
+    // MLP block
+    mov     x24, #0
+28: BPTR    x0, E_PX, E_H, x9
+    ldr     x1, [x22, #(R_FFNNORM * 8)]
+    BPTR    x2, E_PXB, E_PM, x9
+    ldr     x3, [x19, #E_H]
+    bl      norm
+    add     x24, x24, #1
+    cmp     x24, x23
+    b.lo    28b
+    PREP    E_PXB, E_PM, E_H
+    BMM     R_UP, E_PHB2, E_F, E_PXB, E_PM
+    ldr     x0, [x19, #E_FLAGS]
+    tbz     x0, #2, 29f
+    BMM     R_GATE, E_PHB, E_F, E_PXB, E_PM
+29: mov     x24, #0
+30: BPTR    x27, E_PHB2, E_F, x9    // silu source: up, or gate when gated
+    ldr     x0, [x19, #E_FLAGS]
+    tbz     x0, #2, 31f
+    BPTR    x27, E_PHB, E_F, x9
+31: BPTR    x28, E_PHB, E_F, x9
+    ldr     x25, [x19, #E_F]
+32: ldr     s0, [x27], #4
+    bl      silu
+    str     s0, [x28], #4
+    subs    x25, x25, #1
+    b.ne    32b
+    ldr     x0, [x19, #E_FLAGS]
+    tbz     x0, #2, 33f
+    BPTR    x0, E_PHB, E_F, x9
+    BPTR    x1, E_PHB2, E_F, x9
+    mov     x2, x0
+    ldr     x3, [x19, #E_F]
+    bl      vec_mul                 // silu(gate) * up
+33: ldr     x0, [x19, #E_FLAGS]
+    tbz     x0, #1, 34f             // sub-LN before down
+    BPTR    x0, E_PHB, E_F, x9
+    ldr     x1, [x22, #(R_FSUBNORM * 8)]
+    mov     x2, x0
+    ldr     x3, [x19, #E_F]
+    bl      norm
+34: add     x24, x24, #1
+    cmp     x24, x23
+    b.lo    30b
+    PREP    E_PHB, E_F, E_F
+    BMM     R_DOWN, E_PTMP, E_H, E_PHB, E_F
+    mov     x24, #0
+35: BPTR    x0, E_PX, E_H, x9
+    BPTR    x1, E_PTMP, E_H, x9
+    mov     x2, x0
+    ldr     x3, [x19, #E_H]
+    bl      vec_add
+    add     x24, x24, #1
+    cmp     x24, x23
+    b.lo    35b
+    add     x21, x21, #1
+    ldr     x0, [x19, #E_L]
+    cmp     x21, x0
+    b.lo    20b
+    ldr     x0, [sp, #96]
+    cbz     x0, 39f
+    sub     x24, x23, #1            // final norm and head for the last token of the chunk
+    BPTR    x0, E_PX, E_H, x9
+    ldr     x1, [x19, #E_FNORM]
+    ldr     x2, [x19, #E_XB]
+    ldr     x3, [x19, #E_H]
+    bl      norm
+    bl      head_prep
+    adr     x0, head_job
+    bl      smp_run
+39: ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x25, x26, [sp, #64]
+    ldp     x27, x28, [sp, #80]
+    ldp     x29, x30, [sp], #112
     ret
 // attn_job(x0 = core, x1 = layer, x2 = pos): attention for this core's contiguous range of
 // heads. Each head reads the shared K/V cache and q, writes only its own slice of E_ATT and
@@ -1102,7 +1655,9 @@ head_job:
     cmp     x23, x20
     b.lo    50b
     b       59f
-55: ldr     w24, [x9, #T_GROUP]     // INT4 head: scales of row r start at r * ceil(H/group)
+55: ldr     x0, [x19, #E_HQ]
+    cbnz    x0, 60f
+    ldr     w24, [x9, #T_GROUP]     // INT4 head: scales of row r start at r * ceil(H/group)
     ldr     x2, [x19, #E_H]
     add     x22, x2, x24
     sub     x22, x22, #1
@@ -1121,6 +1676,23 @@ head_job:
     add     x23, x23, #1
     cmp     x23, x20
     b.lo    56b
+    b       59f
+60: ldr     x22, [x19, #E_H]        // FLAG_QACT head: i4_dot_g64 against the quantised final x
+    lsr     x22, x22, #6            // groups per row
+    lsl     x0, x22, #2
+    madd    x27, x23, x0, x27       // scales of the first row
+61: mov     x0, x25
+    ldr     x1, [x19, #E_XQ]
+    ldr     x2, [x19, #E_AS]
+    mov     x3, x27
+    mov     x4, x22
+    bl      i4_dot_g64
+    str     s0, [x28, x23, lsl #2]
+    add     x25, x25, x26
+    add     x27, x27, x22, lsl #2
+    add     x23, x23, #1
+    cmp     x23, x20
+    b.lo    61b
 59: ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
     ldp     x23, x24, [sp, #48]
@@ -1128,6 +1700,18 @@ head_job:
     ldp     x27, x28, [sp, #80]
     ldp     x29, x30, [sp], #96
     ret
+// head_prep: FLAG_QACT head input: quantise the final-normed x (E_XB) per group of 64.
+head_prep:
+    ldr     x0, [x19, #E_HQ]
+    cbz     x0, 1f
+    stp     x29, x30, [sp, #-16]!
+    ldr     x0, [x19, #E_XB]
+    ldr     x1, [x19, #E_XQ]
+    ldr     x2, [x19, #E_H]
+    ldr     x3, [x19, #E_AS]
+    bl      quantize_act_g64
+    ldp     x29, x30, [sp], #16
+1:  ret
 #if defined(ENGINE_MUTATE) && ENGINE_MUTATE == 2
 zero_f32_h:
     ldr     x1, [x19, #E_H]

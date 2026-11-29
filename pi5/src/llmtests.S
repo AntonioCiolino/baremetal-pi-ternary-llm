@@ -58,6 +58,8 @@ llm_tests:
     add     x21, x21, x0
     bl      t_smp
     add     x21, x21, x0
+    bl      t_dotprod
+    add     x21, x21, x0
     mov     x0, x21
     ldr     x21, [sp, #32]
     ldp     x19, x20, [sp, #16]
@@ -690,6 +692,478 @@ i4_refaxpy:
 9:  ldr     s18, [x1, x2, lsl #2]
     str     s18, [x5, x2, lsl #2]
     ret
+// t_dotprod (FEAT-002): quantize_act_g64, i4_dot_g64 and the batched kernels against scalar
+// references, bit for bit. Quantiser cases: random, round-half-even ties (amax 127 so inv = 1),
+// zero group and extremes, input ending at the guard page; sentinels after the int8 output and
+// the scales must stay. i4 dot cases: random nibbles (-8..7) and activations, extremes (nibbles
+// -7 / 7 with activations -128 / 127), 1 to 5 groups, weights or activations ending at the guard
+// page, ngroups 0 with every pointer on the guard page. mm cases: i4_matvec_mm and
+// ternary_matvec_mm (the i4mm_job / tmm_job shares run serially) equal nb single-vector calls.
+.equ DP_NGMAX, 5
+t_dotprod:
+    stp     x29, x30, [sp, #-96]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    stp     x27, x28, [sp, #80]
+    mov     x28, #0
+    // ---- quantiser ----
+    adr     x19, dpq_cases
+    adr     x20, dpq_cases_end
+1:  cmp     x19, x20
+    b.hs    10f
+    ldp     x21, x22, [x19, #8]     // n, mode
+    ldr     x0, =dp_f
+    mov     x1, x21
+    mov     x2, x22
+    bl      dp_fill_f
+    ldr     x0, =dp_q1
+    mov     x1, #400
+    bl      llt_fill55
+    ldr     x0, =dp_q2
+    mov     x1, #400
+    bl      llt_fill55
+    ldr     x0, =dp_s1
+    mov     x1, #64
+    bl      llt_fill55
+    ldr     x0, =dp_s2
+    mov     x1, #64
+    bl      llt_fill55
+    ldr     x0, =dp_f
+    ldr     x1, =dp_q1
+    mov     x2, x21
+    ldr     x3, =dp_s1
+    bl      dp_ref_quant
+    ldr     x23, =dp_f              // kernel input (guard mode: a copy ending at the guard page)
+    cmp     x22, #3
+    b.ne    2f
+    ldr     x23, =__guard_end
+    sub     x23, x23, #4096
+    sub     x23, x23, x21, lsl #2
+    mov     x0, x23
+    ldr     x1, =dp_f
+    lsl     x2, x21, #2
+    bl      llt_copy
+2:  mov     x0, x23
+    ldr     x1, =dp_q2
+    mov     x2, x21
+    ldr     x3, =dp_s2
+    bl      quantize_act_g64
+    ldr     x0, =dp_q2
+    ldr     x1, =dp_q1
+    add     x2, x21, #1             // + sentinel byte
+    bl      dp_bcmp
+    cbnz    x0, 3f
+    ldr     x0, =dp_s2
+    ldr     x1, =dp_s1
+    lsr     x2, x21, #6
+    add     x2, x2, #1              // + sentinel word
+    bl      dp_wcmp
+    cbz     x0, 3f
+    add     x0, x0, #1000           // index > 1000: the scales differ
+3:  ldr     x1, [x19]
+    bl      llt_result
+    add     x28, x28, x0
+    add     x19, x19, #24
+    b       1b
+    // ---- i4 dot ----
+10: adr     x19, dpi_cases
+    adr     x20, dpi_cases_end
+11: cmp     x19, x20
+    b.hs    20f
+    ldp     x21, x22, [x19, #8]     // ngroups, mode
+    mov     x0, x22
+    bl      dp_fill_i4              // dp_w, dp_a, dp_as, dp_ws (8 rows / vectors of DP_NGMAX groups)
+    ldr     x0, =dp_w
+    ldr     x1, =dp_a
+    ldr     x2, =dp_as
+    ldr     x3, =dp_ws
+    mov     x4, x21
+    bl      dp_ref_dot
+    ldr     x9, =dp_want
+    str     s0, [x9]
+    ldr     x23, =dp_w
+    ldr     x24, =dp_a
+    ldr     x25, =__guard_end
+    sub     x25, x25, #4096         // first unmapped byte
+    cmp     x22, #2
+    b.ne    12f
+    sub     x23, x25, x21, lsl #5   // weights end at the guard page
+    mov     x0, x23
+    ldr     x1, =dp_w
+    lsl     x2, x21, #5
+    bl      llt_copy
+12: cmp     x22, #3
+    b.ne    13f
+    sub     x24, x25, x21, lsl #6   // activations end at the guard page
+    mov     x0, x24
+    ldr     x1, =dp_a
+    lsl     x2, x21, #6
+    bl      llt_copy
+13: mov     x0, x23
+    mov     x1, x24
+    ldr     x2, =dp_as
+    ldr     x3, =dp_ws
+    cmp     x22, #4                 // ngroups 0: every pointer on the guard page
+    b.ne    14f
+    mov     x0, x25
+    mov     x1, x25
+    mov     x2, x25
+    mov     x3, x25
+14: mov     x4, x21
+    bl      i4_dot_g64
+    ldr     x9, =dp_got
+    str     s0, [x9]
+    ldr     x0, =dp_got
+    ldr     x1, =dp_want
+    mov     x2, #1
+    bl      dp_wcmp
+    ldr     x1, [x19]
+    bl      llt_result
+    add     x28, x28, x0
+    add     x19, x19, #24
+    b       11b
+    // ---- batched i4 (i4_matvec_mm): rows 5, 3 groups, weight stride 128 bytes ----
+20: adr     x19, dpm_cases
+    adr     x20, dpm_cases_end
+21: cmp     x19, x20
+    b.hs    30f
+    ldr     x21, [x19, #8]          // nb
+    mov     x0, #0
+    bl      dp_fill_i4
+    ldr     x9, =mm_args
+    ldr     x0, =dp_w
+    ldr     x1, =dp_ws
+    stp     x0, x1, [x9]
+    ldr     x0, =dp_a
+    ldr     x1, =dp_as
+    stp     x0, x1, [x9, #16]
+    ldr     x0, =dp_out1
+    mov     x1, #5
+    stp     x0, x1, [x9, #32]
+    mov     x0, #3
+    mov     x1, #128
+    stp     x0, x1, [x9, #48]
+    mov     x0, #(DP_NGMAX * 64)    // activation vector stride
+    stp     x21, x0, [x9, #64]
+    mov     x0, #(DP_NGMAX * 4)     // scale vector stride
+    mov     x1, #20                 // out vector stride (5 rows)
+    stp     x0, x1, [x9, #80]
+    mov     x0, x9
+    bl      i4_matvec_mm
+    mov     x22, #0                 // vector b
+22: mov     x23, #0                 // row r
+23: ldr     x0, =dp_w
+    add     x0, x0, x23, lsl #7
+    ldr     x1, =dp_a
+    mov     x9, #(DP_NGMAX * 64)
+    madd    x1, x22, x9, x1
+    ldr     x2, =dp_as
+    mov     x9, #(DP_NGMAX * 4)
+    madd    x2, x22, x9, x2
+    ldr     x3, =dp_ws
+    mov     x9, #12
+    madd    x3, x23, x9, x3         // row scales: 3 per row, contiguous
+    mov     x4, #3
+    bl      i4_dot_g64
+    mov     x9, #5
+    madd    x9, x22, x9, x23
+    ldr     x10, =dp_out2
+    str     s0, [x10, x9, lsl #2]
+    add     x23, x23, #1
+    cmp     x23, #5
+    b.lo    23b
+    add     x22, x22, #1
+    cmp     x22, x21
+    b.lo    22b
+    ldr     x0, =dp_out1
+    ldr     x1, =dp_out2
+    mov     x2, #5
+    mul     x2, x2, x21
+    bl      dp_wcmp
+    ldr     x1, [x19]
+    bl      llt_result
+    add     x28, x28, x0
+    add     x19, x19, #16
+    b       21b
+    // ---- batched ternary (ternary_matvec_mm): rows 5, 7 blocks (row stride 64), nb 3 ----
+30: mov     x0, #0
+    bl      dp_fill_i4              // random bytes serve as 2-bit codes (reserved 10 included)
+    ldr     x9, =mm_args
+    ldr     x0, =dp_w
+    adr     x1, dp_wscale
+    ldr     w1, [x1]
+    stp     x0, x1, [x9]
+    ldr     x0, =dp_a
+    adr     x1, dp_ascales
+    stp     x0, x1, [x9, #16]
+    ldr     x0, =dp_out1
+    mov     x1, #5
+    stp     x0, x1, [x9, #32]
+    mov     x0, #7
+    mov     x1, #64
+    stp     x0, x1, [x9, #48]
+    mov     x0, #3
+    mov     x1, #112                // activation vector stride (7 blocks)
+    stp     x0, x1, [x9, #64]
+    mov     x0, #4
+    mov     x1, #20
+    stp     x0, x1, [x9, #80]
+    mov     x0, x9
+    bl      ternary_matvec_mm
+    mov     x22, #0
+31: ldr     x0, =dp_w
+    ldr     x1, =dp_a
+    mov     x9, #112
+    madd    x1, x22, x9, x1
+    ldr     x2, =dp_out2
+    mov     x9, #20
+    madd    x2, x22, x9, x2
+    mov     x3, #5
+    mov     x4, #7
+    adr     x9, dp_wscale
+    ldr     s0, [x9]
+    adr     x9, dp_ascales
+    ldr     s1, [x9, x22, lsl #2]
+    bl      ternary_matvec
+    add     x22, x22, #1
+    cmp     x22, #3
+    b.lo    31b
+    ldr     x0, =dp_out1
+    ldr     x1, =dp_out2
+    mov     x2, #15
+    bl      dp_wcmp
+    adr     x1, n_dp_tmm
+    bl      llt_result
+    add     x28, x28, x0
+    mov     x0, x28
+    ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x25, x26, [sp, #64]
+    ldp     x27, x28, [sp, #80]
+    ldp     x29, x30, [sp], #96
+    ret
+// dp_bcmp(x0 = got, x1 = want, x2 = bytes) -> x0 = 0 or index + 1 (llt_bad = got, want)
+dp_bcmp:
+    mov     x3, #0
+1:  cmp     x3, x2
+    b.hs    8f
+    ldrb    w4, [x0, x3]
+    ldrb    w5, [x1, x3]
+    cmp     w4, w5
+    b.ne    2f
+    add     x3, x3, #1
+    b       1b
+2:  ldr     x6, =llt_bad
+    stp     w4, w5, [x6]
+    add     x0, x3, #1
+    ret
+8:  mov     x0, #0
+    ret
+// dp_wcmp(x0 = got, x1 = want, x2 = words): bitwise, as dp_bcmp
+dp_wcmp:
+    mov     x3, #0
+1:  cmp     x3, x2
+    b.hs    8f
+    ldr     w4, [x0, x3, lsl #2]
+    ldr     w5, [x1, x3, lsl #2]
+    cmp     w4, w5
+    b.ne    2f
+    add     x3, x3, #1
+    b       1b
+2:  ldr     x6, =llt_bad
+    stp     w4, w5, [x6]
+    add     x0, x3, #1
+    ret
+8:  mov     x0, #0
+    ret
+// dp_fill_f(x0 = dst, x1 = n, x2 = mode): mode 0 / 3 random floats in [-128, 128) with 8
+// fraction bits; 1 round-half-even ties: per group element 0 = 127, others k + 0.5 for
+// k = -31..31 (amax 127, so x * inv = x exactly); 2 group 0 all zero, group 1 one value 3e4
+// and the rest 1e-3 * i, later groups random.
+dp_fill_f:
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    mov     x19, x0
+    mov     x20, x1
+    mov     x21, x2
+    mov     x22, #0
+1:  cmp     x22, x20
+    b.hs    9f
+    and     x3, x22, #63
+    cmp     x21, #1
+    b.ne    3f
+    fmov    s0, #0.5
+    cbnz    x3, 2f
+    mov     w4, #127
+    scvtf   s0, w4
+    b       7f
+2:  sub     w4, w3, #32             // -31..31
+    scvtf   s1, w4
+    fadd    s0, s1, s0
+    b       7f
+3:  cmp     x21, #2
+    b.ne    5f
+    lsr     x4, x22, #6
+    cmp     x4, #1
+    b.hi    5f
+    movi    d0, #0
+    cbz     x4, 7f                  // group 0: zeros
+    adr     x5, dp_c
+    ldr     s0, [x5]                // 3e4
+    cbz     x3, 7f
+    ldr     s1, [x5, #4]            // 1e-3
+    scvtf   s0, w3
+    fmul    s0, s0, s1
+    b       7f
+5:  bl      llt_rand
+    lsr     x0, x0, #48             // 16 random bits
+    sub     w0, w0, #32768
+    scvtf   s0, w0, #8              // / 256
+7:  str     s0, [x19, x22, lsl #2]
+    add     x22, x22, #1
+    b       1b
+9:  ldp     x21, x22, [sp, #32]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #48
+    ret
+// dp_ref_quant(x0 = in, x1 = q, x2 = n, x3 = scales): scalar quantize_act_g64 with frintn
+dp_ref_quant:
+    adr     x9, dp_c
+    ldr     s16, [x9, #8]           // 1e-20
+    ldr     s17, [x9, #12]          // 127
+    lsr     x2, x2, #6
+    cbz     x2, 9f
+1:  movi    d0, #0
+    mov     x4, #0
+2:  ldr     s1, [x0, x4, lsl #2]
+    fabs    s1, s1
+    fmax    s0, s0, s1
+    add     x4, x4, #1
+    cmp     x4, #64
+    b.lo    2b
+    fmax    s0, s0, s16
+    fdiv    s2, s17, s0             // inv
+    fdiv    s3, s0, s17             // scale
+    str     s3, [x3], #4
+    mov     x4, #0
+    mov     w6, #127
+    mov     w7, #-128
+3:  ldr     s1, [x0, x4, lsl #2]
+    fmul    s1, s1, s2
+    frintn  s1, s1
+    fcvtzs  w5, s1
+    cmp     w5, w6
+    csel    w5, w5, w6, lt
+    cmp     w5, w7
+    csel    w5, w5, w7, gt
+    strb    w5, [x1, x4]
+    add     x4, x4, #1
+    cmp     x4, #64
+    b.lo    3b
+    add     x0, x0, #256
+    add     x1, x1, #64
+    subs    x2, x2, #1
+    b.ne    1b
+9:  ret
+// dp_fill_i4(x0 = mode): 8 rows of DP_NGMAX groups (dp_w 8 * 160 bytes, dp_ws 8 * 5 scales) and 8
+// activation vectors (dp_a 8 * 320 bytes, dp_as 8 * 5 scales). Mode 1: nibbles alternate 7 / -7
+// and activations -128 / 127 (|products| at the maximum); otherwise random. Scales k / 64,
+// k = 1..64 random.
+dp_fill_i4:
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    str     x21, [sp, #32]
+    mov     x21, x0
+    ldr     x19, =dp_w
+    mov     x20, #(8 * DP_NGMAX * 32)
+1:  bl      llt_rand
+    lsr     x0, x0, #24
+    cmp     x21, #1
+    mov     w1, #0x97               // low nibble 7, high nibble -7
+    csel    w0, w1, w0, eq
+    strb    w0, [x19], #1
+    subs    x20, x20, #1
+    b.ne    1b
+    ldr     x19, =dp_a
+    mov     x20, #(8 * DP_NGMAX * 64)
+2:  bl      llt_rand
+    lsr     x0, x0, #24
+    cmp     x21, #1
+    b.ne    3f
+    tst     x20, #1
+    mov     w0, #0x80
+    mov     w1, #0x7F
+    csel    w0, w0, w1, eq
+3:  strb    w0, [x19], #1
+    subs    x20, x20, #1
+    b.ne    2b
+    ldr     x19, =dp_ws             // dp_ws and dp_as are adjacent (2 * 8 * DP_NGMAX floats)
+    mov     x20, #(2 * 8 * DP_NGMAX)
+4:  bl      llt_rand
+    lsr     x0, x0, #58             // 0..63
+    add     w0, w0, #1
+    scvtf   s0, w0, #6
+    str     s0, [x19], #4
+    subs    x20, x20, #1
+    b.ne    4b
+    ldr     x21, [sp, #32]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #48
+    ret
+// dp_ref_dot(x0 = w, x1 = aq, x2 = as, x3 = ws, x4 = ngroups) -> s0: one element at a time in the
+// order documented in dotprod.S (lane j = elements 32c + 8j .. + 7 of both chunks c).
+dp_ref_dot:
+    movi    v20.4s, #0
+    ldr     x15, =dp_acc
+    str     q20, [x15]
+    mov     x5, #0                  // g
+1:  cmp     x5, x4
+    b.hs    8f
+    ldr     s1, [x2, x5, lsl #2]
+    ldr     s2, [x3, x5, lsl #2]
+    fmul    s1, s1, s2              // t
+    mov     x6, #0                  // j
+2:  mov     w7, #0                  // isum
+    mov     x8, #0                  // c
+3:  mov     x9, #0                  // e
+4:  lsl     x10, x5, #6
+    add     x10, x10, x8, lsl #5
+    add     x10, x10, x6, lsl #3
+    add     x10, x10, x9            // element index in the row
+    lsr     x11, x10, #1
+    ldrb    w12, [x0, x11]
+    tst     x10, #1
+    lsr     w13, w12, #4
+    csel    w12, w12, w13, eq
+    sbfx    w12, w12, #0, #4
+    ldrsb   w13, [x1, x10]
+    madd    w7, w12, w13, w7
+    add     x9, x9, #1
+    cmp     x9, #8
+    b.lo    4b
+    add     x8, x8, #1
+    cmp     x8, #2
+    b.lo    3b
+    scvtf   s3, w7
+    fmul    s3, s3, s1
+    ldr     s4, [x15, x6, lsl #2]
+    fadd    s4, s4, s3
+    str     s4, [x15, x6, lsl #2]
+    add     x6, x6, #1
+    cmp     x6, #4
+    b.lo    2b
+    add     x5, x5, #1
+    b       1b
+8:  ldp     s0, s1, [x15]
+    ldp     s2, s3, [x15, #8]
+    fadd    s0, s0, s1
+    fadd    s2, s2, s3
+    fadd    s0, s0, s2
+    ret
 // t_fmath -> x0 failures.
 .macro CMPF got, want, n, tol, name
     ldr     x0, =\got
@@ -1144,6 +1618,46 @@ llt_zero:
     ret
 
 .section .rodata
+// t_dotprod cases (FEAT-002)
+.balign 8
+dpq_cases:                          // name, n, mode
+    .quad n_dpq_r64, 64, 0
+    .quad n_dpq_r320, 320, 0
+    .quad n_dpq_ties, 128, 1
+    .quad n_dpq_zero, 192, 2
+    .quad n_dpq_guard, 192, 3
+dpq_cases_end:
+dpi_cases:                          // name, ngroups, mode (0 random, 1 extremes, 2 / 3 guard, 4 ng 0)
+    .quad n_dpi_r1, 1, 0
+    .quad n_dpi_r5, 5, 0
+    .quad n_dpi_x3, 3, 1
+    .quad n_dpi_gw, 3, 2
+    .quad n_dpi_ga, 2, 3
+    .quad n_dpi_n0, 0, 4
+dpi_cases_end:
+dpm_cases:                          // name, nb
+    .quad n_dpm_1, 1
+    .quad n_dpm_3, 3
+    .quad n_dpm_8, 8
+dpm_cases_end:
+dp_c:       .float 3.0e4, 1.0e-3, 1.0e-20, 127.0
+dp_wscale:  .float 0.03125
+dp_ascales: .float 2.0, 0.375, 96.0
+n_dpq_r64:   .asciz "qact_g64_random_64"
+n_dpq_r320:  .asciz "qact_g64_random_320"
+n_dpq_ties:  .asciz "qact_g64_round_half_even"
+n_dpq_zero:  .asciz "qact_g64_zero_group_extremes"
+n_dpq_guard: .asciz "qact_g64_guard_input"
+n_dpi_r1:    .asciz "i4_dot_g64_random_1"
+n_dpi_r5:    .asciz "i4_dot_g64_random_5"
+n_dpi_x3:    .asciz "i4_dot_g64_extremes_3"
+n_dpi_gw:    .asciz "i4_dot_g64_guard_weights"
+n_dpi_ga:    .asciz "i4_dot_g64_guard_act"
+n_dpi_n0:    .asciz "i4_dot_g64_ngroups_0_no_access"
+n_dpm_1:     .asciz "i4_mm_nb1_equals_single"
+n_dpm_3:     .asciz "i4_mm_nb3_equals_single"
+n_dpm_8:     .asciz "i4_mm_nb8_equals_single"
+n_dp_tmm:    .asciz "ternary_mm_nb3_equals_matvec"
 .balign 8
 // name, rows, nblocks, wkind, akind, mode
 mv_cases:
@@ -1360,6 +1874,21 @@ n_i4d16: .asciz "int4_dot_guard_act_64"
 n_i4a16: .asciz "int4_axpy_guard_act_64"
 #include "fmath_vectors.inc"
 .section .bss
+.balign 16
+dp_f:    .skip 320 * 4
+dp_q1:   .skip 400
+dp_q2:   .skip 400
+dp_s1:   .skip 64
+dp_s2:   .skip 64
+dp_w:    .skip 8 * DP_NGMAX * 32
+dp_a:    .skip 8 * DP_NGMAX * 64
+dp_ws:   .skip 8 * DP_NGMAX * 4
+dp_as:   .skip 8 * DP_NGMAX * 4
+dp_out1: .skip 64 * 4
+dp_out2: .skip 64 * 4
+dp_acc:  .skip 16
+dp_got:  .skip 4
+dp_want: .skip 4
 .balign 64
 mv_w8:   .skip MV_W8_SZ
 mv_pk:   .skip MV_PK_SZ
