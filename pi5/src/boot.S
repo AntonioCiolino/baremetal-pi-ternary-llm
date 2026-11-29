@@ -78,6 +78,10 @@ _start:
     str     xzr, [x0], #8
     b       1b
 2:
+#ifdef LED_DIAG
+    mov     x0, #1
+    bl      led_stage
+#endif
 #if !defined(SINGLE_CORE) && !defined(SMP_NOWAKE) && defined(PLAT_PSCI)
     // Wake cores 1-3 with PSCI CPU_ON (0xC4000003): x1 = target MPIDR, x2 = entry address
     // (physical, the MMU is off), x3 = context. Return codes are ignored: a core that does not
@@ -109,6 +113,10 @@ _start:
     isb
     smpen
     bl      mmu_init            // MMU, I/D caches on; the UART is mapped as Device
+#ifdef LED_DIAG
+    mov     x0, #2
+    bl      led_stage
+#endif
 #ifndef SINGLE_CORE
     // Release the secondaries, which wait with caches off: push the flag to memory.
     ldr     x0, =smp_go
@@ -123,6 +131,11 @@ _start:
     bl      hdr_init            // header UART (hdruart.S): second console, off if RP1 is unusable
 #endif
     bl      main
+#ifdef LED_DIAG
+    mov     x0, #7
+    bl      led_stage
+    b       led_forever
+#endif
 // Cores 1-3 (entered from the spin table at EL2 or EL1, MMU and caches off). Same EL drop,
 // NEON and vectors as core 0, own stack, then wait for core 0 to finish building the page
 // tables (smp_go) and turn the MMU on with the same tables.

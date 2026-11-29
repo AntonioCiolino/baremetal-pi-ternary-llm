@@ -107,6 +107,14 @@ Not verified (to report back): whether the first check, the read of the PCIe roo
 
 Tests (QEMU virt, `make test-hdr`, `tests/run-hdrtests.sh`): header console = QEMU's second PL011 (`-DHDR_TEST`): identical output on both, input from either, a null-read fault reported on both, RP1-absent paths (`-DHDR_TEST_BAD` real translation fault the stub recovers from, `-DHDR_TEST_ZERO`, `-DHDR_TEST_DOWN`; with `-DHDR_TEST` and no second serial QEMU returns 0 for the unassigned address, no abort), `tools/pi5_client.py` over the second console, the register table check and mutations `-DHDR_MUTATE=1..5`.
 
+## LED stage diagnostic (no console needed)
+`scripts/prep-sd-pi5.sh /Volumes/BOOT --no-model --led-diag` builds with `-DLED_DIAG` (`src/leddiag.S`): the
+green ACT LED (GPIO 9 of the BCM2712 always-on GPIO block, not behind PCIe) goes off for 1 s, then blinks
+a count at each boot stage, with 1 s gaps: 1 kernel entered, 2 MMU on, 3 about to read the PCIe link
+status, 4 link up, 5 RP1 chip id read returned, 6 header UART programmed, 7 self-test done, then a fast
+continuous blink. Link down or unusable RP1 skips to 7 (1 2 3 7, or 1 2 3 4 5 7). A hang shows its last
+count and then nothing. Pi 5 only (QEMU virt has no such GPIO). Unverified on hardware.
+
 ## Preparing the card
 ```
 FD=/Volumes/FastDisk/ai/bitnet-baremetal

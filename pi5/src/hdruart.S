@@ -305,6 +305,10 @@ hdr_stage_c:
 // Entry point, called from _start with nothing live.
 hdr_init:
     mov     x28, x30
+#ifdef LED_DIAG
+    mov     x0, #3
+    bl      led_stage
+#endif
     mov     x26, #0                 // x26 = 1: the chip id check failed without an abort
 #if defined(PLAT_PI5) || defined(HDR_TEST_DOWN)
     // Stage A: PCIe link up (PHYLINKUP | DL_ACTIVE) before anything is read from the RP1 window.
@@ -328,6 +332,10 @@ hdr_init:
     b       hdr_done
 2:
 #endif
+#ifdef LED_DIAG
+    mov     x0, #4
+    bl      led_stage
+#endif
     // Stage B: chip id.
 #if defined(PLAT_PI5)
     ldr     x0, =HDR_SYSINFO
@@ -341,7 +349,11 @@ hdr_init:
     bl      hdr_rd32
     mov     w20, w0                 // chip id
     mov     w25, w1                 // aborted
-    cbnz    w1, 3f
+#ifdef LED_DIAG
+    mov     x0, #5
+    bl      led_stage
+#endif
+    cbnz    w25, 3f
     cbz     w20, 4f
     cmn     w20, #1
     b.ne    5f
@@ -356,6 +368,10 @@ hdr_init:
     mov     w23, w2                 // assumed
     mov     w24, w3                 // clk_uart enabled by the kernel
     cbnz    w21, 6f
+#ifdef LED_DIAG
+    mov     x0, #6
+    bl      led_stage
+#endif
     ldr     x0, =hdr_base
     ldr     x1, =HDR_UART0_BASE
     dsb     sy

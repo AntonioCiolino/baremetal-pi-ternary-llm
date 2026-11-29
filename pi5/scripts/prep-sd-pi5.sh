@@ -22,6 +22,7 @@
 #                --no-model: banner and self-test only (bring-up stage 1).
 # --split MB     write the model as m0, m1, ... of at most MB megabytes and list them in one
 #                initramfs line (the firmware concatenates them). The line must stay under 80 characters.
+# --led-diag     blink the green ACT LED at each boot stage (src/leddiag.S): bring-up without a console.
 # --ram-mb N     RAM the kernel uses, rebuilt with -DRAM_MB_SET=N (default 8128: an 8 GB board minus 64 MB; use 3072 on a 4 GB board).
 # --single-core  build with -DSINGLE_CORE (timing comparison only).
 # --no-hdr-uart  no header UART console (pins 8/10): builds with -DHDR_OFF and leaves pciex4_reset=0 out of
@@ -39,7 +40,8 @@ while [ $# -gt 0 ]; do
         --no-model) NOMODEL=1; shift ;;
         --split) SPLIT=$2; shift 2 ;;
         --ram-mb) RAM=$2; shift 2 ;;
-        --single-core) CFLAGS="-DSINGLE_CORE"; shift ;;
+        --single-core) CFLAGS="$CFLAGS -DSINGLE_CORE"; shift ;;
+        --led-diag) CFLAGS="$CFLAGS -DLED_DIAG"; shift ;;
         --no-hdr-uart) HDR=0; shift ;;
         --dry-run) DRY=1; shift ;;
         -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
