@@ -46,9 +46,10 @@ Expected on the serial terminal within a few seconds of power-on:
 ```
 Hello from bare-metal Pi Zero 2 W
 NEON OK
+RESET rsts=0x........
 SMP cores=4
 MODEL invalid
-PASS ... (210 lines)
+PASS ... (211 lines)
 SELFTEST PASS
 ```
 - `MODEL invalid` is normal here: real RAM is not zeroed, so the bytes at 0x00800000 are garbage
@@ -134,3 +135,18 @@ behind `/reboot`, and every speed figure.
   same 70-token reply finished. Measured draw: about 0.5 A while the prompt is fed, 0.3 A while
   generating, 0.1 A idle at the prompt (cores in `wfi`). Run long tests from USB power, or a
   charged battery. Woodchuck prompt on USB: `prompt 65 tok 33362 ms, reply 70 tok 52890 ms, 1.3 tok/s`.
+
+## Hardware checks added after the first runs
+- `RESET rsts=0x........` (after `NEON OK`): the raw BCM2835 PM_RSTS reset status, read at boot.
+  Calibrate once: note the value after a cold power-on, then type `/reboot` and note the value
+  after the watchdog reset. A later unexplained reboot that shows the cold-power-on value was a
+  power loss or brownout, not the watchdog. (QEMU prints 0x00001000.) The bit meanings have not
+  been checked against hardware, so compare values rather than decoding bits.
+- Keyboard echo latency: with the Pi idle at `> ` and screen closed, run
+  `tools/hw_echo_test.py` (standard library only). It types `abcdef` one key at a time, times each
+  echo, erases the line with backspace, and passes if every echo is under 250 ms. The RXIM-only
+  bug gave tens of seconds. Under QEMU, `make test` checks the register instead
+  (`PASS uart_imsc_rxim_rtim`; building with `-DUART_MUTATE_RTIM` makes it fail).
+- Fewer cores on battery (future, not built): only 4 cores or `-DSINGLE_CORE` exist today; a
+  2-core mode would need a change in `smp.S`. Measure the current draw first: fewer cores also
+  means a longer reply, so it may not save energy per answer.

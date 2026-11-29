@@ -114,8 +114,8 @@ expected output and fallbacks: [docs/hardware-bringup.md](docs/hardware-bringup.
 | [docs/debugging.md](docs/debugging.md) | QEMU and GDB |
 
 ## Numbers
-- Kernel: 37,812 bytes (`build/kernel8.img`, includes the 210-case self-test), about 8,000 lines of assembly.
-- Tests: `make test` 210 PASS lines, `make test-faults` 11, `make test-model` 51, `make test-llm` 49 checks
+- Kernel: 37,844 bytes (`build/kernel8.img`, includes the 211-case self-test), about 8,000 lines of assembly.
+- Tests: `make test` 211 PASS lines, `make test-faults` 11, `make test-model` 51, `make test-llm` 49 checks
   in about 5 s, `make test-llm-real` all four real models in about 6 minutes.
 
 ## Related work and credits

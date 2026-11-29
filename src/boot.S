@@ -200,7 +200,11 @@ uart_init:
     // idle bit periods with data in the FIFO) wakes wfi for every keystroke. QEMU raises RXIM
     // per byte, which hid the bug.
     ldr     x1, =UART0_IMSC
+#ifdef UART_MUTATE_RTIM
+    mov     w2, #(1 << 4)               // mutation check: RXIM only (the hardware bug)
+#else
     mov     w2, #((1 << 4) | (1 << 6))  // RXIM | RTIM
+#endif
     str     w2, [x1]
     ldr     x1, =(PERI_BASE + 0xB214)
     mov     w2, #(1 << 25)
