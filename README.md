@@ -64,6 +64,13 @@ Limits, stated plainly:
 - Two hardware experiments are still pending: the `/bench` speed numbers and the `/reboot 2` partition
   test. See [docs/hardware-bringup.md](docs/hardware-bringup.md).
 
+## Raspberry Pi 5 (branch `raspi5`, not yet run on a Pi 5)
+The same kernel has a second target for the Raspberry Pi 5 (4x Cortex-A76, 4 GB or more). It adds a
+conventional int8 model (TinyLlama-1.1B-Chat) next to the ternary ones. It has run only under an
+emulator: QEMU has no Pi 5 machine, so `make test-virt` runs the Pi 5 code on QEMU's generic `virt`
+machine with a Cortex-A76. **Nothing has run on a real Pi 5.** Build with `make PLATFORM=pi5`, prepare
+a card with `scripts/prep-sd-pi5.sh`, and follow [docs/hardware-bringup-pi5.md](docs/hardware-bringup-pi5.md)
+(console on the 3-pin debug header; the unverified assumptions are listed there).
 ## How to try it
 
 You need a Pi Zero 2 W with the header soldered, a micro SD card, a 5 V supply, and a 3.3 V USB-to-UART
@@ -132,6 +139,7 @@ Details: [docs/commands.md](docs/commands.md).
 | Memory budgets and kernel size | [docs/size-report.md](docs/size-report.md) |
 | Tests | [docs/testing-notes.md](docs/testing-notes.md) |
 | Hardware bring-up and findings | [docs/hardware-bringup.md](docs/hardware-bringup.md) |
+| Pi 5 bring-up (unverified) | [docs/hardware-bringup-pi5.md](docs/hardware-bringup-pi5.md) |
 | Measured results | [docs/results.md](docs/results.md) |
 | QEMU and GDB | [docs/debugging.md](docs/debugging.md) |
 
@@ -160,6 +168,8 @@ make test-faults     # 11 PASS: forbidden accesses must fault, gpu_mem matches R
 make test-model      # 51 PASS: model file validation
 make test-llm        # 61 PASS in about 10 s: engine, tokenizer, prompt loop on tiny models
 make test-llm-real   # slow tier: the real packed models (minutes)
+make test-virt       # the Pi 5 code on QEMU virt + cortex-a76: 343 PASS lines over the four suites
+make PLATFORM=pi5    # build-pi5/kernel8.img for a real Pi 5 (unverified on hardware)
 ```
 
 ## Related work and credits

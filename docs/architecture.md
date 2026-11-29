@@ -7,11 +7,13 @@ Detailed description of every part of the kernel, its memory map, model file, en
 - `tests/run-selftest.sh` QEMU self-test, run with `make test`; `tests/run-llmtests.sh` engine tests, `make test-llm`
 - `linker/link.ld` linker script, load address 0x80000
 - `boot/config.txt` Pi boot partition config
-- `scripts/` `run-qemu.sh`, `debug-gdb.sh`, `run-chat.sh` (interactive prompt loop under QEMU), `prep-sd.sh` (SD card for the real board)
+- `scripts/` `run-qemu.sh`, `debug-gdb.sh`, `run-chat.sh` (interactive prompt loop under QEMU), `prep-sd.sh` (SD card for the real board), `prep-sd-pi5.sh` and `run-qemu-pi5.sh` (Pi 5)
 - `hardware/esp32c6-uart-bridge/` USB-to-UART bridge sketch for the serial console
 - `docs/debugging.md` emulation, debug, and SD boot notes
 - `build/` outputs (`kernel8.img`, ignored by git)
 
+## Platforms
+`PLATFORM=zero2w` (default), `pi5` and `virt` (the Pi 5 code on QEMU virt) are chosen in the Makefile; constants live in `src/platform.inc`. Differences on pi5/virt: RAM starts at 0 (pi5) or 0x40000000 (virt), `RAM_MB` 3072, `MODEL_MAX` 1.5 GiB; the console is the debug PL011 at 0x107d001000 (pi5, unverified) or 0x09000000 (virt), with no GPIO setup and no baud divisors written; secondary cores start by PSCI `CPU_ON` (smc), not the spin table; SMP waits use `ldaxr` + `wfe`/`sev` instead of the BCM2836 mailboxes and `wfi`; UART reads poll with `yield` (no interrupt); no `CPUECTLR_EL1` access (A53 only); no `RESET rsts` line and no UART IMSC check; the MMU uses one L2 table per GB and a 40-bit physical range for the peripheral block; `/reboot` is a PSCI `SYSTEM_RESET` and ignores N. Pi 5 hardware behaviour is unverified: [hardware-bringup-pi5.md](hardware-bringup-pi5.md).
 ## Build and run
 `./build.sh` (or `make`) builds `build/kernel8.img`. On macOS run `brew install qemu llvm lld` first; `build.sh` adds the keg-only llvm and lld to PATH. The toolchain is aarch64-none-elf-gcc if present, else clang + ld.lld. `make run` and `make debug` need QEMU and gdb-multiarch, see `docs/debugging.md`.
 
