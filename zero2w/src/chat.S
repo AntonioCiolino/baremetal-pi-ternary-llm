@@ -477,7 +477,10 @@ chat_main:
     ldr     x27, =chat_ids_buf
     ldr     x28, =chat_gen_buf
     bl      chat_samp_init
-10: adr     x0, m_prompt
+10: bl      model_name              // "falcon> " etc. for the four known models, "> " otherwise
+    cbz     x0, 101f
+    bl      uart_puts
+101: adr    x0, m_prompt
     bl      uart_puts
     // read a line
     ldr     x23, =chat_line

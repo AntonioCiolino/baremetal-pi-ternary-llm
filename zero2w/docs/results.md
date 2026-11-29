@@ -76,7 +76,10 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     19 new self-test cases (`packed x4`, incl. the 1024-block -128 x -1 overflow case; widening
     every 64 instead of 32 groups fails it). In the prompt loop: `chat_feed4` (chunks of 4 unless
     the context would fill inside one or the system-turn snapshot point falls inside it;
-    `-DCHAT_NOPREFILL` turns it off). Board figure pending (Falcon prompt was 3.7 tok/s).
+    `-DCHAT_NOPREFILL` turns it off). Board (serial-loaded): Falcon first turn `prompt 53 tok 10802 ms`
+    (was 14351, 1.33x; 4.9 tok/s), head 1282 ms for 62 heads = 21 ms (was 28 ms, the int4 head
+    kernel), reply 3.6-3.7 tok/s with sampling on. The batch saves the weight decode and memory
+    reads but every token still needs its own smlal, so the A53's compute bounds the gain.
   - Final card check (2026-11-29, all four partitions, core 400, sampling temp 0.70 / top-k 40 by
     default): Falcon-E-1B 3.6 tok/s ("The capital of France is Paris."), BitNet 7.2 tok/s (" the city
     of Paris."), TriLM 560M (int8 activations) 10.1 tok/s, TriLM 830M (int8 activations) 6.3-6.4 tok/s.

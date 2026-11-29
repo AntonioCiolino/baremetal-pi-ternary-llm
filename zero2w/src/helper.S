@@ -195,6 +195,15 @@ cli_model:
     cbnz    x1, 1f
     adr     x0, m_models
     bl      uart_puts
+    bl      model_name              // "active: NAME" when the loaded model is one of the four
+    cbz     x0, 8f
+    str     x0, [sp, #-16]!
+    adr     x0, m_active
+    bl      uart_puts
+    ldr     x0, [sp], #16
+    bl      uart_puts
+    adr     x0, m_crlf_h
+    bl      uart_puts
     b       8f
 1:  adr     x2, model_tab
 2:  ldr     x3, [x2]                // name, 0 ends the table
@@ -220,6 +229,28 @@ cli_model:
 8:  ldp     x29, x30, [sp], #16
     mov     w0, #1
     ret
+// model_name -> x0 = the name of the loaded model ("falcon", "bitnet", "trilm560", "trilm830"),
+// recognised by vocab and n_heads in its header (mid_tab), or 0 for any other model (the tiny test
+// models). Clobbers x1-x6.
+.global model_name
+model_name:
+    ldr     x1, =model_state
+    ldr     x1, [x1]                // S_BASE: header of the loaded model file
+    cbz     x1, 8f
+    ldr     w2, [x1, #48]           // H_VOCAB
+    ldr     w3, [x1, #36]           // H_HEADS
+    adr     x4, mid_tab
+1:  ldr     x0, [x4, #8]
+    cbz     x0, 9f
+    ldp     w5, w6, [x4]
+    add     x4, x4, #16
+    cmp     w5, w2
+    b.ne    1b
+    cmp     w6, w3
+    b.ne    1b
+    ret
+8:  mov     x0, #0
+9:  ret
 // /reboot [N]: N = 0..62 decimal (no argument: 0, a plain reset)
 cli_reboot:
     stp     x29, x30, [sp, #-16]!
@@ -296,6 +327,18 @@ model_tab:  .quad   mn_falcon, 0
             .quad   mn_tri560, 3
             .quad   mn_tri830, 5        // 4th volume: diskutil makes it logical partition 5 (slot 4 = extended)
             .quad   0, 0
+.balign 8
+mid_tab:    .word   32768, 16           // vocab, n_heads -> name (model_name)
+            .quad   mn_falcon
+            .word   32002, 16
+            .quad   mn_bitnet
+            .word   50304, 20
+            .quad   mn_tri560
+            .word   50304, 24
+            .quad   mn_tri830
+            .quad   0, 0
+m_active:   .asciz "active: "
+m_crlf_h:   .asciz "\r\n"
 mn_falcon:  .asciz "falcon"
 mn_bitnet:  .asciz "bitnet"
 mn_tri560:  .asciz "trilm560"

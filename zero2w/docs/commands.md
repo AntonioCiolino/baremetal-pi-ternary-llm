@@ -19,6 +19,7 @@ matched exactly; trailing spaces are stripped.
 | `/bench` | MB/s for reads and for the ternary kernels (default v3, v2, v1), 1 and 4 cores; `dispatch` (us per four-core job) and `matvec up` (the engine's real matvec path); results in docs/results.md |
 | `/clock` | ARM clock and its maximum, SoC temperature and the firmware's throttle flags (mailbox property interface): shows thermal or under-voltage throttling |
 | `/reboot [N]` | reset through the BCM2835 watchdog; N (0..62) is written to the PM_RSTS partition field first, and the Zero 2 W firmware then boots partition N of the card |
+| prompt | `falcon> `, `bitnet> `, `trilm560> `, `trilm830> ` show the loaded model (recognised by vocab and head count in the header, `model_name` in helper.S); other models get `> ` |
 | `/model [NAME]` | list the models of a multi-partition card; `/model bitnet` reboots into that model's partition (`scripts/prep-sd-multi.sh`) |
 New stateless commands go in `cli_table` in `helper.S`.
 ## Prompt loop
