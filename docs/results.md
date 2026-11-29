@@ -47,6 +47,33 @@ Four cores, `gpu_mem=16`, serial console at 115200.
 | Falcon-E-1B-Instruct | 3/6 (near ties) | 0.94 tok/s |
 Tokenizer: equal to the Hugging Face ids on every prompt (39/39 for the first two models, Falcon 74/74).
 
+## Pi 5 code under QEMU virt (Mac, 2026-11-29)
+The Pi 5 build (`PLATFORM=virt`: QEMU `virt`, Cortex-A76, 4 cores, 4 GB) ran every real model with
+`PLATFORM=virt tests/run-llmtests.sh --slow`. All checks passed. Pi 5 hardware behaviour and timing are
+unverified: these are emulation numbers on an M2 Mac and say nothing about the board.
+| Model | Kind | File | Greedy vs fp32 reference | Tokenizer | Chat (2 turns) | QEMU speed |
+|---|---|---|---|---|---|---|
+| bitnet_b1_58-large | ternary, int8 embedding | 221 MB | 6/6 | 39/39 | PASS | about 4.5 tok/s |
+| TriLM 560M | ternary | 242 MB | 5/6 | 39/39 | PASS | about 0.65 tok/s |
+| TriLM 830M | ternary | 328 MB | 5/6 | 39/39 | PASS | about 0.45 tok/s |
+| Falcon-E-1B-Instruct | ternary, INT4 embedding, GQA | 453 MiB | 3/6 | 74/74 | PASS | about 1.55 tok/s |
+| TinyLlama-1.1B-Chat | conventional, int8 weights, float activations | 1052 MiB | 3/6 | 39/39 | PASS | 0.56 tok/s alone |
+| Falcon-E-3B-Instruct | ternary, INT4 embedding, GQA | 771 MiB | 4/6 | 74/74 | PASS | 2.2 tok/s alone |
+- Speeds come from the greedy runs. Except where marked "alone", three QEMUs ran at once, so they are
+  lower than one QEMU on its own. QEMU speed does not track the model size: TCG emulates some
+  instruction mixes much faster than others.
+- Every greedy miss is a near tie. TinyLlama: on 'The capital of France is' and 'Once upon a time'
+  `tools/ref_engine.py` on the packed int8 file gives the same ids as the engine, so int8 weight
+  rounding moved the token. On 'def fib(n):' ref_engine has 5277 at 18.7662 and 529 at 18.7626
+  (margin 0.0036) and the engine takes 529. Falcon-E-3B: the two misses are ref_engine near ties with
+  margins 0.013 and 0.018 where the engine takes the runner-up.
+- Memory after load (boot log `ENGINE ok`, heap ends at RAM_END 0x100000000, no `ENGINE ctx clamped`
+  line): Falcon-E-1B KV 24.75 MiB, heap at 0x5CE00000; TinyLlama KV 23.4 MiB, heap at 0x82600000;
+  Falcon-E-3B KV 33 MiB, heap at 0x70C00000; bitnet KV 150 MiB, heap at 0x4DC00000. All at ctx 2048.
+- Falcon-E-3B-Instruct (tiiuae/Falcon-E-3B-Instruct, 32 layers, hidden 2048, MLP 13312) does not fit
+  on the Zero 2 W (MODEL_MAX 464 MiB). It is the larger ternary model the Pi 5 can hold. Packed with
+  `tools/pack_model.py --quant falcon --instruct chatml --ctx 2048` (no bf16 cross-check: the bf16
+  revision was not downloaded). License: TII Falcon LLM License; weights not in git.
 ## Size
 - `build/kernel8.img` 38,548 bytes (text 38,424), about 8,400 lines of assembly. The default build has no
   model inside.

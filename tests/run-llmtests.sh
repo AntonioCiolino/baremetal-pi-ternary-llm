@@ -39,7 +39,9 @@
 #   --slow    (make test-llm-real) the real models that are present (up to 3 at a time): ONE LLM_JOB
 #             boot per model with the tokenizer records and the greedy sequences, then the real
 #             chat turns (one boot per chat). Greedy minimum matches per model are listed below
-#             (documented near ties); a lower count fails. SKIP when a model file is absent.
+#             (documented near ties); a lower count fails. SKIP when a model file is absent or
+#             larger than MODEL_MAX of the platform (TinyLlama-1.1B-Chat and Falcon-E-3B-Instruct
+#             only run with PLATFORM=virt; the Zero 2 W holds at most 464 MiB).
 #   The chat kernels are built with -DNO_SELFTEST -DCHAT_TRACE (no self-test before the prompt);
 #   the generation caps come from a CHATCFG1 block at run time (tools/chat_test.py), so one kernel
 #   (build/chat-t) serves every cap; only the mutation kernels are separate builds.
@@ -100,9 +102,11 @@ tok_run() { # kernel model.bin ref name [prompts] -> runs the tokenizer job and 
 if [ "$1" = "--tok" ]; then
     shift
     build_all "$BD/llm|-DLLM_JOB"
-    if [ $# -ge 2 ]; then set -- "$1" "$2"; else set -- "$FD/bitnet_b1_58-large.bin" tests/ref/tokenizer-bitnet_b1_58-large.txt "$FD/TriLM_560M.bin" tests/ref/tokenizer-TriLM_560M.txt "$FD/TriLM_830M.bin" tests/ref/tokenizer-TriLM_830M.txt "$FD/Falcon-E-1B-Instruct.bin" tests/ref/tokenizer-Falcon-E-1B-Instruct.txt; fi
+    if [ $# -ge 2 ]; then set -- "$1" "$2"; else set -- "$FD/bitnet_b1_58-large.bin" tests/ref/tokenizer-bitnet_b1_58-large.txt "$FD/TriLM_560M.bin" tests/ref/tokenizer-TriLM_560M.txt "$FD/TriLM_830M.bin" tests/ref/tokenizer-TriLM_830M.txt "$FD/Falcon-E-1B-Instruct.bin" tests/ref/tokenizer-Falcon-E-1B-Instruct.txt "$FD/TinyLlama-1.1B-Chat.bin" tests/ref/tokenizer-TinyLlama-1.1B-Chat.txt "$FD/Falcon-E-3B-Instruct.bin" tests/ref/tokenizer-Falcon-E-3B-Instruct.txt; fi
     while [ $# -ge 2 ]; do
-        if [ -f "$1" ]; then
+        if [ -f "$1" ] && [ "$(wc -c <"$1")" -gt $((MODEL_MAX)) ]; then
+            echo "SKIP: $1 larger than MODEL_MAX $MODEL_MAX on this platform"
+        elif [ -f "$1" ]; then
             n=$(basename "$1" .bin)
             pr=$PROMPTS
             case "$n" in Falcon*) pr=$FPROMPTS ;; esac
@@ -150,6 +154,7 @@ real_chat() { # MODEL.bin -> prints PASS/FAIL lines; returns non-zero on failure
 if [ "$1" = "--chat" ]; then
     MODEL=${2:-$FD/bitnet_b1_58-large.bin}
     if [ ! -f "$MODEL" ]; then echo "SKIP: $MODEL not found"; exit 0; fi
+    if [ "$(wc -c <"$MODEL")" -gt $((MODEL_MAX)) ]; then echo "SKIP: $MODEL larger than MODEL_MAX $MODEL_MAX on this platform"; exit 0; fi
     build_all "$BD/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "$BD/chat-t-nostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSTOP"
     real_chat "$MODEL" || rc=1
     exit $rc
@@ -185,6 +190,8 @@ if [ "$1" = "--slow" ]; then
     slow_model() { # name minimum-greedy-matches prompts-file
         m=$1; minm=$2; pr=$3
         if [ ! -f "$FD/$m.bin" ]; then echo "SKIP $m: $FD/$m.bin not found"; return 0; fi
+        sz=$(wc -c <"$FD/$m.bin")
+        if [ "$sz" -gt $((MODEL_MAX)) ]; then echo "SKIP $m: $sz bytes > MODEL_MAX $MODEL_MAX on this platform"; return 0; fi
         "$PY" tools/llm_test.py slow-job "$T/slow-$m.job" "$pr" "tests/ref/$m-greedy.txt" --n 16 --prompts 0 --dbg 1 || return 1
         out=$FD/logs/slow-$m.txt
         run_job $K "$T/slow-$m.job" "$out" ${REAL_TIMEOUT:-14400} "$FD/$m.bin@$MODEL_BASE"
@@ -196,7 +203,7 @@ if [ "$1" = "--slow" ]; then
         if real_chat "$FD/$m.bin"; then echo "PASS chat $m"; else echo "FAIL: chat $m"; fi
     }
     pids=""
-    for spec in "TriLM_830M 5 $PROMPTS" "Falcon-E-1B-Instruct 3 $FPROMPTS" "TriLM_560M 5 $PROMPTS" "bitnet_b1_58-large 6 $PROMPTS"; do
+    for spec in "TriLM_830M 5 $PROMPTS" "Falcon-E-1B-Instruct 3 $FPROMPTS" "TriLM_560M 5 $PROMPTS" "bitnet_b1_58-large 6 $PROMPTS" "TinyLlama-1.1B-Chat 3 $PROMPTS" "Falcon-E-3B-Instruct 4 $FPROMPTS"; do
         set -- $spec
         case "$SEL" in "  ") ;; *" $1 "*) ;; *) continue ;; esac
         while [ "$(for p in $pids; do kill -0 "$p" 2>/dev/null && echo x; done | wc -l)" -ge 3 ]; do sleep 1; done
@@ -204,7 +211,7 @@ if [ "$1" = "--slow" ]; then
         pids="$pids $!"
     done
     for p in $pids; do wait "$p"; done
-    for m in bitnet_b1_58-large TriLM_560M TriLM_830M Falcon-E-1B-Instruct; do [ -f "$T/slow-res-$m.txt" ] && cat "$T/slow-res-$m.txt"; done
+    for m in bitnet_b1_58-large TriLM_560M TriLM_830M Falcon-E-1B-Instruct TinyLlama-1.1B-Chat Falcon-E-3B-Instruct; do [ -f "$T/slow-res-$m.txt" ] && cat "$T/slow-res-$m.txt"; done
     cat "$T"/slow-res-*.txt | grep -aq '^FAIL' && rc=1
     exit $rc
 fi
