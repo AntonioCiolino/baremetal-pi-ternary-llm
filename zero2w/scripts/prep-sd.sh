@@ -2,7 +2,7 @@
 # Prepare the FAT boot partition of a micro SD card for the Pi Zero 2 W.
 #
 #   scripts/prep-sd.sh TARGET [--model FILE | --no-model] [--split MB] [--gpu-mem 16|32]
-#                             [--single-core] [--debug-fw] [--dry-run]
+#                             [--single-core] [--no-serial-boot] [--kernel-only] [--debug-fw] [--dry-run]
 #
 # TARGET is the mounted FAT boot partition (e.g. /Volumes/BOOT on macOS) or any empty folder
 # (to stage the files and copy them yourself). The card must already have one FAT32 partition;
@@ -24,6 +24,10 @@
 # --gpu-mem N    16 (default, RAM_END 496 MB) or 32 (fallback if the board does not boot with 16).
 #                The kernel is rebuilt with the matching GPU_MEM_MB.
 # --single-core  build with -DSINGLE_CORE (timing comparison only; 4 cores is the default).
+# --no-serial-boot  leave out the serial boot stub (src/sboot.S). By default the card kernel
+#                listens 1.5 s at boot for a kernel sent by scripts/pi-run.sh, then boots itself.
+# --kernel-only  copy only kernel8.img (the card already has firmware, config.txt and the model),
+#                e.g. to install the serial boot stub on each partition of an existing card.
 # --debug-fw     add uart_2ndstage=1: the firmware logs its boot (files loaded, initramfs) on the
 #                same UART before our kernel starts. Use it when the board prints nothing.
 # --dry-run      print what would be written.
@@ -32,14 +36,16 @@ cd "$(dirname "$0")/.." || exit 1
 ROOT=$(pwd)
 FD=/Volumes/FastDisk/ai/bitnet-baremetal
 MODEL=$FD/Falcon-E-1B-Instruct.bin
-SPLIT=0; GPU=16; CFLAGS=""; DRY=0; TARGET=""; DBG=0
+SPLIT=0; GPU=16; CFLAGS=""; DRY=0; TARGET=""; DBG=0; SB="-DSERIAL_BOOT"; KONLY=0
 while [ $# -gt 0 ]; do
     case $1 in
         --model) MODEL=$2; shift 2 ;;
         --no-model) MODEL=""; shift ;;
         --split) SPLIT=$2; shift 2 ;;
         --gpu-mem) GPU=$2; shift 2 ;;
-        --single-core) CFLAGS="-DSINGLE_CORE"; shift ;;
+        --single-core) CFLAGS="$CFLAGS -DSINGLE_CORE"; shift ;;
+        --no-serial-boot) SB=""; shift ;;
+        --kernel-only) KONLY=1; shift ;;
         --debug-fw) DBG=1; shift ;;
         --dry-run) DRY=1; shift ;;
         -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
@@ -76,9 +82,17 @@ done
 export PATH="/opt/homebrew/bin:$(brew --prefix llvm 2>/dev/null)/bin:$PATH"
 B=build/sd
 rm -rf "$B"
-make BUILD=$B EXTRA_CFLAGS="-DGPU_MEM_MB_SET=$GPU $CFLAGS" >/dev/null
-echo "kernel8.img: $(wc -c < $B/kernel8.img | tr -d ' ') bytes, gpu_mem=$GPU, ${CFLAGS:-4 cores}"
+make BUILD=$B EXTRA_CFLAGS="-DGPU_MEM_MB_SET=$GPU $SB $CFLAGS" >/dev/null
+echo "kernel8.img: $(wc -c < $B/kernel8.img | tr -d ' ') bytes, gpu_mem=$GPU, ${CFLAGS:-4 cores}${SB:+, serial boot}"
 
+if [ $KONLY = 1 ]; then
+    [ -f "$TARGET/config.txt" ] || { echo "$TARGET has no config.txt: not a prepared boot partition" >&2; exit 1; }
+    grep -q "^gpu_mem=$GPU" "$TARGET/config.txt" || { echo "$TARGET/config.txt does not say gpu_mem=$GPU; pass the matching --gpu-mem" >&2; exit 1; }
+    run cp "$B/kernel8.img" "$TARGET/kernel8.img"
+    [ $DRY = 1 ] || sync
+    echo "kernel8.img copied to $TARGET"
+    exit 0
+fi
 # 3. config.txt (from boot/config.txt, with gpu_mem and the initramfs line set)
 NAMES=""
 if [ -n "$MODEL" ]; then

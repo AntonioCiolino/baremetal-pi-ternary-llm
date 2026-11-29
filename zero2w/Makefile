@@ -42,6 +42,8 @@ test: all
 	tests/run-selftest.sh
 test-faults:
 	tests/run-faulttests.sh
+test-sboot:
+	tests/run-sboottests.sh
 test-model:
 	tests/run-modeltests.sh
 test-llm:
@@ -58,4 +60,4 @@ debug: all
 clean:
 	rm -f $(BUILD)/*.o $(BUILD)/*.elf $(BUILD)/*.img $(BUILD)/*.map
 
-.PHONY: all run debug test test-faults test-model test-llm test-llm-real clean
+.PHONY: all run debug test test-faults test-model test-llm test-llm-real clean test-sboot

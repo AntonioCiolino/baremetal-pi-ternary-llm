@@ -37,6 +37,10 @@ main:
     bl      uart_put_hex32
     adr     x0, nl
     bl      uart_puts
+#ifdef KERNEL_TAG_B
+    adr     x0, m_tag_b             // tests/run-sboottests.sh: marks the kernel sent over serial
+    bl      uart_puts
+#endif
     bl      smp_settle              // SMP cores=N (falls back to core 0 alone)
     bl      model_report
 #ifdef LLM_JOB
@@ -556,6 +560,9 @@ gp1: .asciz "guard_w_"
 gp2: .asciz "guard_act_unal_"
 gp3: .asciz "guard_w_unal_"
 banner:  .asciz "Hello from bare-metal Pi Zero 2 W\r\n"
+#ifdef KERNEL_TAG_B
+m_tag_b: .asciz "KERNEL B\r\n"
+#endif
 neon_ok: .asciz "NEON OK\r\n"
 rsts_s:  .asciz "RESET rsts=0x"
 imsc_name: .asciz "uart_imsc_rxim_rtim"

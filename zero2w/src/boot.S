@@ -72,6 +72,18 @@ _start:
     mrs     x0, mpidr_el1
     and     x0, x0, #3
     cbnz    x0, park
+#ifdef SERIAL_BOOT
+    // Serial boot (src/sboot.S): listen for a kernel from the Mac unless this kernel was just
+    // started by the stub, which passes x5 = SBOOT_MAGIC ("SBOOTEK1").
+    movz    x6, #0x4B31
+    movk    x6, #0x5445, lsl #16
+    movk    x6, #0x4F4F, lsl #32
+    movk    x6, #0x5342, lsl #48
+    cmp     x5, x6
+    b.eq    1f
+    bl      sboot_enter             // returns here (br x20) when nothing was sent
+1:
+#endif
     drop_el1
     el1_setup
     ldr     x0, =__stack_top

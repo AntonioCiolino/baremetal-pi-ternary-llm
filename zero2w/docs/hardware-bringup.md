@@ -41,6 +41,26 @@ It copies both firmware pairs, because `gpu_mem=16` makes the firmware use the c
 `start_cd.elf` / `fixup_cd.dat` (Raspberry Pi config.txt documentation, `start_file`). Options:
 `--split 128` (model in 128 MB pieces), `--gpu-mem 32`, `--single-core`, `--debug-fw`, `--dry-run`.
 
+## Development loop: serial boot (no card swaps)
+Card kernels from `prep-sd.sh` contain a small boot stub (`src/sboot.S`, leave it out with
+`--no-serial-boot`). At power-on or `/reboot` it prints `SBOOT?` and listens on the UART for 1.5 s.
+If nothing arrives (`SBOOT none`), the card kernel boots as usual, so the board runs alone. If the
+Mac sends a kernel, the stub writes it over the card kernel in RAM, checks its CRC-32, prints
+`SBOOT OK` and starts it. The card is not changed, and the models stay on the card (the firmware
+loads them before any kernel runs).
+```
+scripts/pi-run.sh                      # build, /reboot, send, then terminal (quit: Ctrl-])
+scripts/pi-run.sh --partition 2        # multi-model card: reboot into partition 2 (bitnet)
+scripts/pi-run.sh -- -DSINGLE_CORE     # extra build flags after --
+```
+One-time install of the stub on an existing card, without rewriting the models: mount each boot
+partition and run `scripts/prep-sd.sh /Volumes/<PARTITION> --kernel-only` (copies only
+`kernel8.img`, 43 KB). Timing: the reboot reloads the model file first (14 s for bitnet, 27 s for
+Falcon), then the transfer takes about 4 s at 115200 baud. A bad CRC or a gap of 2 s inside the
+transfer prints `SBOOT bad crc` / `SBOOT timeout` and resets the board, which listens again.
+`make test-sboot` checks all four cases under QEMU. Real-hardware behaviour of the stub is
+unverified (it uses the same UART, timer and watchdog code that already works on the board).
+
 ## Stages
 ### 1. Banner only (`--no-model`)
 Expected on the serial terminal within a few seconds of power-on:

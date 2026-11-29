@@ -83,6 +83,9 @@ scripts/run-chat.sh MODEL.bin      # talk to a packed model (quit: Ctrl-A then X
 scripts/prep-sd.sh /Volumes/BOOT --no-model     # first: banner and self-test only
 scripts/prep-sd.sh /Volumes/BOOT                # Falcon-E-1B-Instruct (default model)
 ```
+Development without swapping the card: `scripts/pi-run.sh` builds the kernel, reboots the board and
+sends the kernel over the serial cable (the card kernel listens 1.5 s at boot, then boots itself if
+nothing comes), then stays connected as the terminal.
 
 Model files are not in the repository. Build them from the Hugging Face checkpoints with
 `tools/pack_model.py` ([docs/model-notes.md](docs/model-notes.md)). Each model keeps its own license
@@ -160,6 +163,7 @@ make test-faults     # 11 PASS: forbidden accesses must fault, gpu_mem matches R
 make test-model      # 51 PASS: model file validation
 make test-llm        # 53 PASS in about 5 s: engine, tokenizer, prompt loop on tiny models
 make test-llm-real   # slow tier: the real packed models (minutes)
+make test-sboot      # serial boot stub under QEMU (seconds)
 ```
 
 ## Related work and credits
