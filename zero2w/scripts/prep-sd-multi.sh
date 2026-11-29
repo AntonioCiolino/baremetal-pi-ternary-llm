@@ -5,7 +5,9 @@
 #   partition 1  PI1FALCON  Falcon-E-1B-Instruct   (default: cold boot and /model falcon)
 #   partition 2  PI2BITNET  bitnet_b1_58-large     (/model bitnet = /reboot 2)
 #   partition 3  PI3TRI560  TriLM_560M             (/model trilm560)
-#   partition 4  PI4TRI830  TriLM_830M             (/model trilm830, rest of the card)
+#   partition 5  PI4TRI830  TriLM_830M             (/model trilm830 = /reboot 5, rest of the card)
+#   diskutil puts the 4th volume in an extended partition (MBR slot 4) as logical partition 5
+#   (macOS shows it as diskNs5); /reboot 4 boots the empty extended slot and the LED blinks.
 # /reboot N writes N into PM_RSTS; the Zero 2 W firmware then boots partition N of the card (the
 # [partition=N] config.txt filter is not honoured there; a missing partition N hangs with the LED
 # blinking until power-off). The partition table must match model_tab in src/helper.S.

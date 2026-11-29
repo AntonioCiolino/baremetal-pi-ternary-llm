@@ -128,7 +128,7 @@ say nothing about the Pi.
 ## Verified and pending
 Verified on hardware: boot path (EL2 to EL1, MMU, caches, W^X), cores 1-3, `gpu_mem=16`, a 453 MiB
 `initramfs` file, UART TX and RX, the watchdog reset behind `/reboot` (plain), timing for two models.
-Also verified: `/bench` (kernel-bound), `/reboot N` boots partition N of the card. Pending: `/model` into partitions 2-4, TriLM models on the board, sampling with `/temp`.
+Also verified: `/bench` (kernel-bound), `/reboot N` boots partition N of the card. `/model bitnet` (partition 2) works. The fourth volume of a `prep-sd-multi.sh` card is logical partition 5 (diskutil makes MBR slot 4 an extended partition; macOS shows it as diskNs5), so `/model trilm830` is `/reboot 5`; `/reboot 4` boots the empty extended slot and the LED blinks (found 2026-11-29). Pending: TriLM models on the board, sampling with `/temp`.
 
 ## Findings from the first hardware runs (2026-11-28)
 - Serial bridge: XIAO ESP32-S3 Sense with CircuitPython, files in `tools/esp32s3-bridge/`

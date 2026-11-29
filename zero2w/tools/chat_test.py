@@ -96,7 +96,7 @@ class SysState:
         if t.startswith("/reboot "):
             return False, b"usage: /reboot [0..62]"
         if t == "/model":
-            return False, b"models: falcon (partition 1, default), bitnet (2), trilm560 (3), trilm830 (4); /model NAME reboots into it"
+            return False, b"models: falcon (partition 1, default), bitnet (2), trilm560 (3), trilm830 (5); /model NAME reboots into it"
         if t.startswith("/model "):
             return False, b"unknown model; /model lists them"
         for c in ("/temp", "/topk", "/seed"):

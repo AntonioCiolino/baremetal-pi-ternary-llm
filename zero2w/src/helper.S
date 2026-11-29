@@ -294,13 +294,13 @@ n_model:    .asciz "/model"
 model_tab:  .quad   mn_falcon, 0
             .quad   mn_bitnet, 2
             .quad   mn_tri560, 3
-            .quad   mn_tri830, 4
+            .quad   mn_tri830, 5        // 4th volume: diskutil makes it logical partition 5 (slot 4 = extended)
             .quad   0, 0
 mn_falcon:  .asciz "falcon"
 mn_bitnet:  .asciz "bitnet"
 mn_tri560:  .asciz "trilm560"
 mn_tri830:  .asciz "trilm830"
-m_models:   .asciz "models: falcon (partition 1, default), bitnet (2), trilm560 (3), trilm830 (4); /model NAME reboots into it\r\n"
+m_models:   .asciz "models: falcon (partition 1, default), bitnet (2), trilm560 (3), trilm830 (5); /model NAME reboots into it\r\n"
 m_nomodel_h: .asciz "unknown model; /model lists them\r\n"
 m_help:     .ascii "Commands (a line that is not one of these is sent to the model):\r\n"
             .ascii "  /help      this list\r\n"
