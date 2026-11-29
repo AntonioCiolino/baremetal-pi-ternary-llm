@@ -57,6 +57,10 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     start earlier in the same reply, the reply ends as at the cap (Falcon looped a 60-70 token
     paragraph that the 64-token penalty window could not see). Esc ends a reply. Since TriLM 560M
     copied a repeated prompt to the 64-token cap (2026-11-29), the guard also ends continuation replies.
+  - Final card check (2026-11-29, all four partitions, core 400, sampling temp 0.70 / top-k 40 by
+    default): Falcon-E-1B 3.6 tok/s ("The capital of France is Paris."), BitNet 7.2 tok/s (" the city
+    of Paris."), TriLM 560M (int8 activations) 10.1 tok/s, TriLM 830M (int8 activations) 6.3-6.4 tok/s.
+    Start of the session: Falcon 1.3, BitNet 2.4, TriLM 830M 1.7 tok/s.
   - slow tier after v4 + system-turn cache (2026-11-29): bitnet 6/6, TriLM 560M 5/6, TriLM 830M 5/6,
     Falcon 3/6, tokenizers and chat all PASS (unchanged).
   - 1200 MHz (`--overclock 1200`, firmware voltage 1250 mV, core 250 MHz, SDRAM 400 MHz): `/bench`
