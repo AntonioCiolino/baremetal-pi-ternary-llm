@@ -1,0 +1,8 @@
+tokenizer: 45/45 prompts match ids and round trip
+PASS tokenizer Qwen2.5-Coder-1.5B
+tokenizer: 45/45 prompts match ids and round trip
+PASS tokenizer Qwen2.5-Coder-0.5B
+tokenizer: 45/45 prompts match ids and round trip
+PASS tokenizer Qwen3-1.7B
+tokenizer: 74/74 prompts match ids and round trip
+PASS tokenizer Falcon-Coder-3B

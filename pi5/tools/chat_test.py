@@ -30,6 +30,7 @@ ids include the stop id. Kernels built with -DCHAT_NOTMPL must not match."""
 import os, re, subprocess, sys, time, threading, queue
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import qemu_load
 import modelfile as mf, ref_engine as re_, ref_tokenizer as rt
 def decode_tok(bt, i):
     ty = bt.types[i]
@@ -416,8 +417,7 @@ def main():
     # defaults are the Zero 2 W values.
     qemu_args = os.environ.get("TERN_QEMU_ARGS", "-M virt,virtualization=on -cpu cortex-a76 -smp 4 -m 8G").split()
     cfg_addr = os.environ.get("TERN_CFG_ADDR", "0x1EFF0000")
-    p = subprocess.Popen(["qemu-system-aarch64", *qemu_args, "-kernel", kernel, "-device",
-                          f"loader,file={model},addr={addr},force-raw=on", "-device",
+    p = subprocess.Popen(["qemu-system-aarch64", *qemu_args, "-kernel", kernel, *qemu_load.loader_args(model, int(addr, 0)), "-device",
                           f"loader,file={cfg.name},addr={cfg_addr},force-raw=on", "-serial", "stdio",
                           "-display", "none", "-monitor", "none"],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)

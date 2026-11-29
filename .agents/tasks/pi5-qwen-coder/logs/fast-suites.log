@@ -1,0 +1,9 @@
+PASS i4_mm_nb8_equals_single
+PASS ternary_mm_nb3_equals_matvec
+SELFTEST PASS
+10
+66
+PASS prep-sd-pi5 --dry-run with two models (one initramfs line, padding), single form unchanged
+PASS chat tie-margin replay selftest
+PASS chat skipped without a model
+PASS smp start-up fallback (cores 1-3 missing -> core 0 alone, same output)

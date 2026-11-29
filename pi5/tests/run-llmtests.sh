@@ -34,6 +34,10 @@
 #   models; tiny-i4bad rejected; mutations DOT_MUTATE=1 (self-test) and =2 (prefill) must fail.
 #   FEAT-004 (pi5-qwen-coder): group fim, tiny-fim (H_CHAT 2) FIM completion over /fim ... /end blocks against the host
 #   reference, the stop-id and /fimmax rules, tools/pi5_client.py over socket://, -DFIM_MUTATE must fail (see g_fim).
+#   --multi-real [CODER.bin CHAT.bin]   (FEAT-005 of pi5-qwen-coder) the real 7B coder + 4B chat resident together:
+#             greedy of both from the chain equal tests/ref/<model>-greedy.txt (ref_engine on the packed files), /model list and
+#             switch, a chat turn equal to the single-model simulation. --fim-real [MODEL.bin]: one FIM completion through
+#             tools/pi5_client.py equal to ref_engine. Both SKIP when the files are absent.
 #   --chat [MODEL.bin]
 #             one chat turn (prompt line over the UART, 4 tokens) on a packed real model
 #             (default bitnet_b1_58-large) against tools/ref_engine.py. SKIP if absent.
@@ -73,7 +77,13 @@ mkdir -p "$T"
 run_job() { # kernel job out timeout_s loader-file@addr...
     k=$1; job=$2; out=$3; secs=$4; shift 4
     dev=""
-    for f in "$@"; do dev="$dev -device loader,file=${f%@*},addr=${f#*@},force-raw=on"; done
+    for f in "$@"; do
+        if [ "$(wc -c <"${f%@*}")" -gt 1073741824 ]; then      # macOS read() limit: load in pieces (tools/qemu_load.py)
+            for d in $("$PY" tools/qemu_load.py "${f%@*}" "${f#*@}"); do dev="$dev -device $d"; done
+        else
+            dev="$dev -device loader,file=${f%@*},addr=${f#*@},force-raw=on"
+        fi
+    done
     rm -f "$out"
     # shellcheck disable=SC2086
     qemu-system-aarch64 $QEMU_MACHINE -kernel "$k" $dev \
@@ -163,6 +173,51 @@ real_chat() { # MODEL.bin -> prints PASS/FAIL lines; returns non-zero on failure
     fi
     return $r
 }
+if [ "$1" = "--multi-real" ]; then
+    # FEAT-005 of pi5-qwen-coder: the real coder (default Qwen2.5-Coder-7B) and chat (Qwen3-4B-Instruct-2507)
+    # files resident together as one chain at MODEL_BASE (needs RAM for both: PLATFORM=virt, 8 GB).
+    # (1) greedy tokens of each model, loaded from the chain, equal tests/ref/<model>-greedy.txt (tools/ref_engine.py
+    # on the same packed file); (2) /model list and switch over the UART loop: tools/multi_test.py, the chat model's
+    # turn equals its single-model simulation. SKIP when a file or reference is absent.
+    shift
+    CODER=${1:-$FD/Qwen2.5-Coder-7B.bin}; CHATM=${2:-$FD/Qwen3-4B-Instruct-2507.bin}
+    cn=$(basename "$CODER" .bin); hn=$(basename "$CHATM" .bin)
+    for f in "$CODER" "$CHATM" "tests/ref/$cn-greedy.txt" "tests/ref/$hn-greedy.txt"; do
+        if [ ! -f "$f" ]; then echo "SKIP: $f not found"; exit 0; fi
+    done
+    s1=$(wc -c <"$CODER"); s2=$(wc -c <"$CHATM")
+    if [ $((s1 % 2097152)) -ne 0 ] || [ $((s2 % 2097152)) -ne 0 ]; then echo "SKIP: files are not padded to 2 MiB (pack with --pad-2mb)"; exit 0; fi
+    if [ $((s1 + s2)) -gt $((MODEL_MAX)) ]; then echo "SKIP: $((s1 + s2)) bytes > MODEL_MAX $MODEL_MAX"; exit 0; fi
+    build_all "$BD/llm|-DLLM_JOB" "$BD/chat-t|-DNO_SELFTEST -DCHAT_TRACE"
+    mkdir -p "$FD/logs"
+    "$PY" tools/llm_test.py multi-job "$T/multi-real.job" "tests/ref/$cn-greedy.txt@$MODEL_BASE" "tests/ref/$hn-greedy.txt@$((MODEL_BASE + s1))" --dbg 1 || exit 1
+    cat "tests/ref/$cn-greedy.txt" "tests/ref/$hn-greedy.txt" >"$T/multi-real.ref"
+    out=$FD/logs/multi-real.txt
+    run_job $K "$T/multi-real.job" "$out" ${REAL_TIMEOUT:-14400} "$CODER@$MODEL_BASE" "$CHATM@$(hexadd $MODEL_BASE $s1)"
+    "$PY" tools/llm_test.py real-check "$T/multi-real.ref" "$out" --prompts 0 --n 99 || rc=1
+    grep -a '^LLM \(load\|l=\|engine\)' "$out" | head
+    if "$PY" tools/multi_test.py $CK --models "$CODER,$CHATM" --names , --maxgen 3 --maxgen-i 3 --timeout ${CHAT_T_TIMEOUT:-3600} \
+        --script "/model|/model chat|What is the capital of France?|/model coder|/model|/model chat|/model 0|/model"; then
+        echo "PASS multi-real: $cn + $hn resident, /model list and switch, chat turn equals the simulation"
+    else
+        fail "multi-real /model session"
+    fi
+    exit $rc
+fi
+if [ "$1" = "--fim-real" ]; then
+    # One FIM completion end to end through tools/pi5_client.py over socket:// against a real FIM model file
+    # (default Qwen2.5-Coder-7B); equals tools/ref_engine.py on the packed file. FIM_REAL_MAX tokens (default 8).
+    shift
+    MODEL=${1:-$FD/Qwen2.5-Coder-7B.bin}
+    if [ ! -f "$MODEL" ]; then echo "SKIP: $MODEL not found"; exit 0; fi
+    build_all "$BD/chat-t|-DNO_SELFTEST -DCHAT_TRACE"
+    if CHAT_T_TIMEOUT=${CHAT_T_TIMEOUT:-3600} "$PY" tools/fim_test.py $CK "$MODEL" --real-client; then
+        echo "PASS fim-real $(basename "$MODEL" .bin)"
+    else
+        fail "fim-real"
+    fi
+    exit $rc
+fi
 if [ "$1" = "--chat" ]; then
     MODEL=${2:-$FD/bitnet_b1_58-large.bin}
     if [ ! -f "$MODEL" ]; then echo "SKIP: $MODEL not found"; exit 0; fi
@@ -199,31 +254,34 @@ if [ "$1" = "--slow" ]; then
     build_all "$BD/llm|-DLLM_JOB" "$BD/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "$BD/chat-t-nostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSTOP"
     mkdir -p "$FD/logs"
     rm -f "$T"/slow-res-*.txt
-    slow_model() { # name minimum-greedy-matches prompts-file
-        m=$1; minm=$2; pr=$3
+    slow_model() { # name minimum-greedy-matches prompts-file [tokenizer-ref [nochat]]
+        m=$1; minm=$2; pr=$3; tokref=${4:-tests/ref/tokenizer-$m.txt}; nochat=$5
         if [ ! -f "$FD/$m.bin" ]; then echo "SKIP $m: $FD/$m.bin not found"; return 0; fi
+        if [ ! -f "tests/ref/$m-greedy.txt" ]; then echo "SKIP $m: tests/ref/$m-greedy.txt not found"; return 0; fi
         sz=$(wc -c <"$FD/$m.bin")
         if [ "$sz" -gt $((MODEL_MAX)) ]; then echo "SKIP $m: $sz bytes > MODEL_MAX $MODEL_MAX on this platform"; return 0; fi
-        "$PY" tools/llm_test.py slow-job "$T/slow-$m.job" "$pr" "tests/ref/$m-greedy.txt" --n 16 --prompts 0 --dbg 1 || return 1
+        gn=$("$PY" tools/llm_test.py ref-n "tests/ref/$m-greedy.txt")   # generated tokens per prompt in the reference
+        "$PY" tools/llm_test.py slow-job "$T/slow-$m.job" "$pr" "tests/ref/$m-greedy.txt" --n "$gn" --prompts 0 --dbg 1 || return 1
         out=$FD/logs/slow-$m.txt
         run_job $K "$T/slow-$m.job" "$out" ${REAL_TIMEOUT:-14400} "$FD/$m.bin@$MODEL_BASE"
-        if "$PY" tools/llm_test.py tok-check "tests/ref/tokenizer-$m.txt" "$out"; then echo "PASS tokenizer $m"; else echo "FAIL: tokenizer $m"; fi
-        g=$("$PY" tools/llm_test.py real-check "tests/ref/$m-greedy.txt" "$out" --prompts 0 --n 16)
+        if "$PY" tools/llm_test.py tok-check "$tokref" "$out"; then echo "PASS tokenizer $m"; else echo "FAIL: tokenizer $m"; fi
+        g=$("$PY" tools/llm_test.py real-check "tests/ref/$m-greedy.txt" "$out" --prompts 0 --n "$gn")
         echo "$g" | grep -a '^\(PASS\|FAIL\)' | sed 's/^/  greedy: /'
         k=$(echo "$g" | grep -ac '^PASS')
         if [ "$k" -ge "$minm" ]; then echo "PASS greedy $m: $k matches (documented minimum $minm)"; else echo "FAIL: greedy $m: $k matches, documented minimum $minm"; fi
-        if real_chat "$FD/$m.bin"; then echo "PASS chat $m"; else echo "FAIL: chat $m"; fi
+        if [ -n "$nochat" ]; then echo "SKIP chat $m: FIM base model (see --fim-real)"
+        elif real_chat "$FD/$m.bin"; then echo "PASS chat $m"; else echo "FAIL: chat $m"; fi
     }
     pids=""
-    for spec in "TriLM_830M 5 $PROMPTS" "Falcon-E-1B-Instruct 3 $FPROMPTS" "TriLM_560M 5 $PROMPTS" "bitnet_b1_58-large 6 $PROMPTS" "TinyLlama-1.1B-Chat 3 $PROMPTS" "Falcon-E-3B-Instruct 4 $FPROMPTS"; do
+    for spec in "TriLM_830M 5 $PROMPTS" "Falcon-E-1B-Instruct 3 $FPROMPTS" "TriLM_560M 5 $PROMPTS" "bitnet_b1_58-large 6 $PROMPTS" "TinyLlama-1.1B-Chat 3 $PROMPTS" "Falcon-E-3B-Instruct 4 $FPROMPTS" "Qwen2.5-Coder-7B 5 $QPROMPTS tests/ref/tokenizer-Qwen2.5-Coder.txt nochat" "Qwen3-4B-Instruct-2507 5 $QPROMPTS tests/ref/tokenizer-Qwen3.txt" "Qwen2.5-Coder-1.5B 5 $QPROMPTS tests/ref/tokenizer-Qwen2.5-Coder.txt nochat" "Qwen3-1.7B 5 $QPROMPTS tests/ref/tokenizer-Qwen3.txt" "Qwen2.5-Coder-0.5B 6 $QPROMPTS tests/ref/tokenizer-Qwen2.5-Coder.txt nochat"; do
         set -- $spec
         case "$SEL" in "  ") ;; *" $1 "*) ;; *) continue ;; esac
         while [ "$(for p in $pids; do kill -0 "$p" 2>/dev/null && echo x; done | wc -l)" -ge 3 ]; do sleep 1; done
-        slow_model "$1" "$2" "$3" >"$T/slow-res-$1.txt" 2>&1 &
+        slow_model "$1" "$2" "$3" "$4" "$5" >"$T/slow-res-$1.txt" 2>&1 &
         pids="$pids $!"
     done
     for p in $pids; do wait "$p"; done
-    for m in bitnet_b1_58-large TriLM_560M TriLM_830M Falcon-E-1B-Instruct TinyLlama-1.1B-Chat Falcon-E-3B-Instruct; do [ -f "$T/slow-res-$m.txt" ] && cat "$T/slow-res-$m.txt"; done
+    for m in bitnet_b1_58-large TriLM_560M TriLM_830M Falcon-E-1B-Instruct TinyLlama-1.1B-Chat Falcon-E-3B-Instruct Qwen2.5-Coder-7B Qwen3-4B-Instruct-2507 Qwen2.5-Coder-1.5B Qwen3-1.7B Qwen2.5-Coder-0.5B; do [ -f "$T/slow-res-$m.txt" ] && cat "$T/slow-res-$m.txt"; done
     cat "$T"/slow-res-*.txt | grep -aq '^FAIL' && rc=1
     exit $rc
 fi

@@ -53,7 +53,7 @@ Roles 14..18 (`R_QBIAS`, `R_KBIAS`, `R_VBIAS`: F32 vectors of the q / kv dimensi
 
 Fields 144..167 were reserved zero in the first v2 files, so an old file reads as a continuation model and stays valid (the version stays 2).
 ## Chat template block
-Three NUL-terminated strings in this order: user prefix, user suffix (which ends with the assistant prefix), separator. The prompt loop (`src/chat.S`) builds each instruct turn as `[separator when the context is not empty] + prefix + line + suffix`. Falcon-E-1B-Instruct: prefix `<|im_start|>user\n`, suffix `<|im_end|>\n<|im_start|>assistant\n`, separator `\n`; the chat template renders no BOS (header bos -1), eos 11, stop id 228 (`<|im_end|>`). `model_check` requires the block inside the file with at least 3 NULs, `H_CHAT` 0 or 1, and a stop id of -1 or below the vocabulary size.
+Three NUL-terminated strings in this order: user prefix, user suffix (which ends with the assistant prefix), separator. The prompt loop (`src/chat.S`) builds each instruct turn as `[separator when the context is not empty] + prefix + line + suffix`. Falcon-E-1B-Instruct: prefix `<|im_start|>user\n`, suffix `<|im_end|>\n<|im_start|>assistant\n`, separator `\n`; the chat template renders no BOS (header bos -1), eos 11, stop id 228 (`<|im_end|>`). `model_check` requires the block inside the file with at least 3 NULs, `H_CHAT` 0, 1 or 2, and a stop id of -1 or below the vocabulary size. Chat kind 2 (FIM base model, `pack_model.py --fim`): the three strings are `<|fim_prefix|>`, `<|fim_suffix|>`, `<|fim_middle|>`, stop id `<|endoftext|>`, and `H_STOPMIN1` = `<|endoftext|>` + 1 (151644 for Qwen2.5-Coder). Packed real files of this format: docs/model-notes.md section 15.
 
 ## Tensor table entry (64 bytes)
 | Offset | Type | Field |

@@ -199,3 +199,31 @@ ctx=70/2048
 - Batched prefill: `engine_prefill(tokens, n, pos0)` runs chunks of PF_B = 8 tokens. Per layer: norms and activation quantisation per token, then one batched matmul per tensor (`i4mm_job` for INT4 layers and `tmm_job` for ternary act_bits-8 layers: each weight group is loaded once for all tokens of the chunk; float-activation layers call the single-vector kernel per token), then per token in order bias, q/k-norm, RoPE, KV store and attention (`attn_job`, causal over the cache). The result equals `engine_forward` token by token bit for bit (test: lengths 1, 7, 8, 9, 17 on six tiny models, 4 cores and -DSINGLE_CORE). The prompt loop feeds every turn text through it; generation stays per token. Scratch: PF_B x (hidden, max dim, q, k, v, att, tmp, ffn x 2) floats plus the int8 vectors and their scales, carved in `engine_init`.
 - Tests: self-test 15 cases (`t_dotprod` in src/llmtests.S: quantiser random/ties/zero group/guard, i4 dot random/extremes/guard/ngroups 0, i4 mm nb 1/3/8 and ternary mm equal single calls); `make test-llm` engine-qwen2i4, engine-llamai4 (ref and 1c == 4c), prefill (six models), i4bad, `-DDOT_MUTATE=1` (ternary udot, i4 high nibble dropped: self-test fails) and `=2` (prefill positions off by one: prefill check fails).
 - /bench rows `ternary sdot` and `i4 sdot` (L1 and DRAM, 1 and 4 cores). Under QEMU virt on the M2 (emulation, says nothing about the Pi; only relative to each other): ternary sdot L1 260 / 1040 MB/s, i4 sdot L1 370 / 778 MB/s, DRAM 247 / 882 and 355 / 720 MB/s (packed weight bytes, 1 / 4 cores). Real Pi 5 numbers: unverified, run `/bench` on the board.
+## 15. Packed Qwen and Falcon-Coder files (FEAT-005 of pi5-qwen-coder) [V under QEMU only, not on a Pi 5]
+Provenance, read from each Hugging Face model card and repository when downloaded (2026-11-29). Weights are not in git; files are on `/Volumes/FastDisk/ai/bitnet-baremetal/`, and the HF downloads were deleted after packing (only the config and tokenizer files remain under `hf/`).
+
+| File | Source repo | Maker | Licence (model card) | Released | Packer flags | Bytes (padded) |
+|---|---|---|---|---|---|---|
+| `Qwen2.5-Coder-7B.bin` (`coder`) | Qwen/Qwen2.5-Coder-7B (base) | Alibaba Cloud, Qwen team | Apache 2.0 | Sep 2024 (repo 2024-09-16) | `--arch qwen2 --layers int4g64 --fim --name coder --pad-2mb` | 4,294,967,296 |
+| `Qwen3-4B-Instruct-2507.bin` (`chat`) | Qwen/Qwen3-4B-Instruct-2507 | Alibaba Cloud, Qwen team | Apache 2.0 | Jul/Aug 2025 (repo 2025-08-05) | `--arch qwen3 --layers int4g64 --instruct chatml --name chat --pad-2mb` | 2,273,312,768 |
+| `Qwen2.5-Coder-1.5B.bin` (`coder`) | Qwen/Qwen2.5-Coder-1.5B (base) | Alibaba Cloud, Qwen team | Apache 2.0 | Sep 2024 (repo 2024-09-18) | as the 7B | 878,706,688 |
+| `Qwen2.5-Coder-0.5B.bin` (`coder05`) | Qwen/Qwen2.5-Coder-0.5B (base) | Alibaba Cloud, Qwen team | Apache 2.0 | Nov 2024 (repo 2024-11-08) | as the 7B, `--name coder05` | 287,309,824 |
+| `Qwen3-1.7B.bin` (`chat`) | Qwen/Qwen3-1.7B | Alibaba Cloud, Qwen team | Apache 2.0 | Apr 2025 (repo 2025-04-27) | as the 4B | 979,369,984 |
+| `Falcon-Coder-3B.bin` (`coder`) | anthonylee991/falcon-coder-3b | community fine-tune (onebitllms) of tiiuae/Falcon-E-3B-Instruct | card says Apache 2.0; the base model is under the TII Falcon licence, so treat it as TII Falcon licence terms | repo 2026-07-03 | `latents_to_falcon.py`, then `--quant falcon --instruct chatml --system '' --ctx 4096 --name coder --pad-2mb` | 809,500,672 |
+
+- Qwen2.5-Coder-3B is under the Qwen Research licence (non-commercial); it is packed only if the user agrees.
+- The Qwen files use ctx 4096 (packer default). KV per token: 7B 28 layers x 2 x 4 kv heads x 128 = 28,672 B (115.5 MiB at 4096); Qwen3-4B 36 x 2 x 8 x 128 = 73,728 B (288 MiB at 4096).
+- Falcon-Coder-3B ships BF16 latent weights. `tools/latents_to_falcon.py` applies the training rule (per matrix s = mean|W|, code = clip(round(W/s), -1, 1)), the same as `~/bitnet/BitNet-tl1/work/falcon-coder/ternarize_latents.py`, and writes the Falcon-E packed layout directly, so no 6 GB ternary bf16 copy is needed. Zero fraction 39.9% (min 32.2%, max 54.3%), inside the 35-42% band of correctly packed BitNet models; the TQ1_0/TQ2_0 uploads had 90-93%. `tools/ternary_probe.py --modes tern+a8` on the latents answers all six check questions sensibly (Paris; red, blue, yellow; 4; Shakespeare; 8 legs). Its tokenizer.json equals Falcon-E-3B-Instruct's (same md5), so `tests/ref/tokenizer-Falcon-Coder-3B.txt` is a copy.
+- QEMU loads files over 2 GiB in 1 GiB pieces (`tools/qemu_load.py`): QEMU's loader reads a file with one `read()`, which macOS rejects above 2 GiB. The pieces are cached in `/Volumes/FastDisk/ai/bitnet-baremetal/qemu-pieces` (`tools/qemu_load.py --clean` deletes them). The firmware on the board has no such limit as far as known (unverified for a 6.4 GB chain).
+## 16. 4-bit accuracy (host probe, `tools/qwen_probe.py`)
+Packed weights (RTN, group 64, scale = max|group|/7) against the checkpoint's bf16 weights, both run in fp32 on the host, 20 code prompts (Python, C, JS, Go, Rust, SQL, shell, HTML), 626 positions. Activations stay float, so this is the weight quantisation only; the kernel's int8 activations are checked exactly by `tools/ref_engine.py`.
+
+| Model | Top-1 agreement | bf16 top-1 in packed top-5 | Last position equal | Mean KL (nats) |
+|---|---|---|---|---|
+| Qwen2.5-Coder-7B | 90.42% | 99.84% | 19/20 | 0.038 |
+| Qwen3-4B-Instruct-2507 | 91.85% | 99.20% | 18/20 | 0.127 |
+| Qwen3-1.7B | 88.50% | 96.49% | 16/20 | 0.171 |
+| Qwen2.5-Coder-1.5B | 86.10% | 96.65% | 18/20 | 0.224 |
+| Qwen2.5-Coder-0.5B | 82.59% | 95.69% | 16/20 | 0.429 |
+
+4-bit costs a little accuracy, not context length: the KV cache is int8 regardless of the weight format, and the context is set by the header (4096) and the 1 GiB above the model window. Larger models lose less (the 7B's KL is a tenth of the 0.5B's). Most top-1 differences are near ties where the bf16 choice stays in the top 5.

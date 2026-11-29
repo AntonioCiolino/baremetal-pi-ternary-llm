@@ -182,7 +182,7 @@ def pack_falcon(a):
                n_kv_heads=cj["num_key_value_heads"], head_dim=cj.get("head_dim", H // NH),
                vocab=cj["vocab_size"], ctx_len=ctx, rope_theta=float(cj["rope_theta"]),
                norm_eps=float(cj["rms_norm_eps"]), flags=mf.FLAG_GATED, act_bits=8, act_kind=0,
-               tok_kind=2, bos=-1, eos=cj["eos_token_id"], unk=-1)
+               tok_kind=2, bos=-1, eos=cj["eos_token_id"], unk=-1, name=a.name or "")
     w = mf.Writer(cfg)
     def get(k):
         return f.get_tensor(k).float().numpy()
@@ -227,7 +227,7 @@ def pack_falcon(a):
     w.tok = mf.tok_blob(toks, sc, ty, mg, kind=2, added=added)
     w.rope = mf.rope_table(ctx, cfg["head_dim"], cfg["rope_theta"])
     w.chat = chat
-    data = w.build()
+    data = w.build(pad_2mb=a.pad_2mb)
     open(a.out, "wb").write(data)
     print(f"wrote {a.out}: {len(data)} bytes ({len(data)/2**20:.2f} MiB), {len(w.tensors)} tensors")
 QWEN_SYSTEM = "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."

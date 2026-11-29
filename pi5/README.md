@@ -2,7 +2,8 @@
 
 The Raspberry Pi 5 version of the project: a kernel in AArch64 assembly, with no operating system and
 no C, that boots the Pi 5 from the SD card and runs a language model on the serial console. It runs
-ternary (1.58-bit) models and conventional int8 models.
+ternary (1.58-bit) models, conventional int8 models and 4-bit Qwen models (a code-completion model
+and an instruct model on one card).
 
 **Status: tested under an emulator only. Nothing has run on a real Pi 5 yet.** The Zero 2 W version,
 which does run on hardware, is in [`../zero2w`](../zero2w/README.md). The two directories share no files.
@@ -37,9 +38,33 @@ conventional (non-ternary) ones. The default build maps 8128 MB of RAM and allow
 | Falcon-E-1B-Instruct | ternary, instruct | 1.58-bit, INT4 head | 475 MB |
 | Falcon-E-3B-Instruct | ternary, instruct | 1.58-bit | 808 MB |
 | TinyLlama-1.1B-Chat | conventional, instruct | int8 | 1.10 GB |
+| Qwen2.5-Coder-7B (base, FIM) | conventional, code completion | 4-bit (group 64) | 4.29 GB |
+| Qwen3-4B-Instruct-2507 | conventional, instruct | 4-bit (group 64) | 2.27 GB |
+| Qwen2.5-Coder-1.5B / 0.5B (base, FIM) | conventional, code completion | 4-bit | 879 / 287 MB |
+| Qwen3-1.7B | conventional, instruct | 4-bit | 979 MB |
+| Falcon-Coder-3B (community fine-tune) | ternary, instruct (code) | 1.58-bit, INT4 head | 810 MB |
 
-All six match a host reference under QEMU (greedy tokens, tokenizer, two-turn chat; misses are near
-ties). Speeds under the emulator say nothing about the real board.
+The first six match a host reference under QEMU (greedy tokens, tokenizer, two-turn chat; misses are near
+ties). The Qwen files match `tools/ref_engine.py` on the same packed 4-bit weights, and their tokenizer
+matches the Hugging Face ids. Speeds under the emulator say nothing about the real board.
+
+4-bit weights cost a little accuracy, not context length: the attention cache is int8 either way. On 20
+code prompts the 7B coder's packed weights pick the same next token as the bf16 checkpoint at 90% of
+positions, and the bf16 choice is in the packed top 5 at 99.8% (`tools/qwen_probe.py`, docs/model-notes.md section 16).
+
+### Card layouts
+
+Several files share one card and `/model` switches between them (they must fit together in 7104 MiB):
+
+| Layout | Files | Total |
+|---|---|---|
+| Large pair | `coder` Qwen2.5-Coder-7B + `chat` Qwen3-4B-Instruct-2507 | 6264 MiB |
+| Ternary coder | `coder` Falcon-Coder-3B + `chat` Qwen3-4B-Instruct-2507 (or Falcon-E-3B-Instruct) | 2940 MiB |
+| Small pair | `coder` Qwen2.5-Coder-1.5B + `chat` Qwen3-1.7B | 1772 MiB |
+
+```
+scripts/prep-sd-pi5.sh /Volumes/BOOT --model Qwen2.5-Coder-7B.bin --model Qwen3-4B-Instruct-2507.bin
+```
 
 ## How to try it
 
@@ -66,7 +91,8 @@ Then follow [docs/hardware-bringup-pi5.md](docs/hardware-bringup-pi5.md): wiring
 the list of assumptions that only the real board can confirm.
 
 **Console commands** (`/help` lists them): `/help`, `/context`, `/clear`, `/time`, `/system`, `/temp`,
-`/topk`, `/seed`, `/bench`, `/reboot`. Any other line goes to the model.
+`/topk`, `/seed`, `/bench`, `/reboot`, `/model`, `/fim` ... `/end`, `/fimmax`. `tools/pi5_client.py` sends a
+file and cursor position from the Mac and prints the completion. Any other line goes to the model.
 
 ---
 
@@ -94,8 +120,8 @@ field that holds the core number.
  src/fmath.S       expf, softmax, SiLU, RMSNorm (no libm)
  src/model.S       model header and tensor table validation (format v2)
  src/engine.S      transformer forward pass, batched prefill, int8 KV cache, RoPE, attention
- src/tokenizer.S   SentencePiece, byte-level BPE, Falcon pre-tokenizer
- src/chat.S        prompt loop and sampling
+ src/tokenizer.S   SentencePiece, byte-level BPE, Falcon and Qwen pre-tokenizers
+ src/chat.S        prompt loop, sampling, /model slots, /fim
  src/helper.S      console commands (/help, /bench, /reboot = PSCI SYSTEM_RESET)
  src/bench.S       /bench
  src/main.S, llmtests.S, faulttest.S, llmjob.S   self-tests and test modes
@@ -126,12 +152,14 @@ make test            # QEMU virt self-test: 236 PASS lines + SELFTEST PASS
 make test-faults     # 10 PASS: forbidden accesses must fault
 make test-model      # 66 PASS: model file validation
 make test-llm        # 82 PASS: engine, tokenizer, prompt loop on tiny models
-make test-llm-real   # slow tier: the real packed models (about 25 minutes)
+make test-llm-real   # slow tier: the real packed models that are present (hours with the Qwen files)
+tests/run-llmtests.sh --multi-real   # 7B coder + 4B chat resident together, greedy vs ref_engine, /model
+tests/run-llmtests.sh --fim-real     # one FIM completion through tools/pi5_client.py on the 7B coder
 make test-virt       # all four suites
 ```
 
 ## Credits
 
 [BitNet b1.58](https://arxiv.org/abs/2402.17764) (Microsoft), [TriLM / Spectra](https://huggingface.co/SpectraSuite),
-[Falcon-Edge](https://huggingface.co/tiiuae) (TII) and [TinyLlama](https://huggingface.co/TinyLlama) for
-the models. Weights are not in this repository; each keeps its own license.
+[Falcon-Edge](https://huggingface.co/tiiuae) (TII), [TinyLlama](https://huggingface.co/TinyLlama),
+[Qwen](https://huggingface.co/Qwen) (Alibaba Cloud) and Falcon-Coder-3B (anthonylee991) for the models. Weights are not in this repository; each keeps its own license.

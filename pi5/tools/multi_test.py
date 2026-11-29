@@ -42,14 +42,27 @@ def main():
     if bad:
         a.remove("--bad-second")
     kernel = a[0]
-    bufs = [open(p, "rb").read() for p in paths]
+    import mmap     # mapped, not read: the real 7B + 4B chain is 6.4 GB
+    fhs = [open(p, "rb") for p in paths]
+    bufs = [mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) for f in fhs]
     nm = [n or (re_.Model(b).cfg.get("name") or f"model{i}") for i, (n, b) in enumerate(zip(names, bufs))]
-    chain = b""
+    # Each model is loaded at its 2 MiB-aligned place in the chain. Unchanged files are loaded from where they
+    # are (tools/qemu_load.py cuts files over 1 GiB into pieces); a renamed or corrupted one goes through a temp copy.
+    import qemu_load
+    base = int(os.environ.get("TERN_MODEL_BASE", "0x00800000"), 0)
+    devs, temps, off = [], [], 0
     for i, (b, n) in enumerate(zip(bufs, names)):
-        b = named(b, n)
-        if bad and i == 1:
-            b = b[:8] + struct.pack("<I", 0) + b[12:]          # version 0: model_check rejects it
-        chain += padded(b)
+        src = paths[i]
+        if n or (bad and i == 1):
+            b = named(b, n)
+            if bad and i == 1:
+                b = b[:8] + struct.pack("<I", 0) + b[12:]          # version 0: model_check rejects it
+            t = tempfile.NamedTemporaryFile(prefix="chain", suffix=".bin", delete=False)
+            t.write(b); t.close()
+            temps.append(t.name)
+            src = t.name
+        devs += qemu_load.loader_args(src, base + off)
+        off += len(b) + (-len(b) % MB2)
     if bad:
         nm = nm[:1]
         paths = paths[:1]
@@ -78,13 +91,11 @@ def main():
         exps.append(e)
     cfg = tempfile.NamedTemporaryFile(prefix="chatcfg", suffix=".bin", delete=False)
     cfg.write(b"CHATCFG1" + struct.pack("<II", maxgen, ct.MAXGEN_I)); cfg.close()
-    chainf = tempfile.NamedTemporaryFile(prefix="chain", suffix=".bin", delete=False)
-    chainf.write(chain); chainf.close()
     qemu_args = os.environ.get("TERN_QEMU_ARGS", "-M virt,virtualization=on -cpu cortex-a76 -smp 4 -m 8G").split()
     addr = os.environ.get("TERN_MODEL_BASE", "0x00800000")
     cfg_addr = os.environ.get("TERN_CFG_ADDR", "0x1EFF0000")
     p = subprocess.Popen(["qemu-system-aarch64", *qemu_args, "-kernel", kernel,
-                          "-device", f"loader,file={chainf.name},addr={addr},force-raw=on",
+                          *devs,
                           "-device", f"loader,file={cfg.name},addr={cfg_addr},force-raw=on",
                           "-serial", "stdio", "-display", "none", "-monitor", "none"],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -121,7 +132,9 @@ def main():
                 chunks.append(got[mark:])
     finally:
         p.kill(); p.wait()
-        os.unlink(cfg.name); os.unlink(chainf.name)
+        os.unlink(cfg.name)
+        for t in temps:
+            os.unlink(t)
     boot = got.split(b"\r\n> ")[0]
     if bad:
         if b"MODEL invalid at slot 1" not in boot:

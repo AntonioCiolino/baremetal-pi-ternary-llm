@@ -67,6 +67,8 @@ class Model:
         return (q[i].astype(np.float32) * np.repeat(s[i], g)[:q.shape[1]]).astype(np.float32)
     def _i4(self, layer, role):
         k = ("i4", layer, role)
+        if os.environ.get("REF_I4_NOCACHE"):    # large models: unpack per use, the cache would be 1 byte per weight
+            return self.i4rows(layer, role)
         if k not in self.cache:
             self.cache[k] = self.i4rows(layer, role)
         return self.cache[k]

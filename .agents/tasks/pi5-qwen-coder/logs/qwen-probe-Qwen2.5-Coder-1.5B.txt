@@ -1,0 +1,23 @@
+model Qwen2.5-Coder-1.5B layers=int4g64 embed=int4g64 group 64 absmax/7 RTN
+prompt tokens    top1  last        KL
+     0     17   88.2%   yes   0.24409
+     1     22   90.9%   yes   0.35071
+     2     26   96.2%   yes   0.23093
+     3     34   79.4%   yes   0.24526
+     4     27   88.9%   yes   0.22406
+     5     29   72.4%   yes   0.26232
+     6     34   79.4%   yes   0.31896
+     7     28   89.3%   yes   0.14962
+     8     40   90.0%   yes   0.11536
+     9     28   85.7%   yes   0.26214
+    10     18   88.9%   yes   0.26346
+    11     33   81.8%   yes   0.33547
+    12     47   85.1%   yes   0.10762
+    13     25   80.0%    NO   0.23677
+    14     33   97.0%   yes   0.18031
+    15     21   66.7%    NO   0.28557
+    16     33   78.8%   yes   0.27760
+    17     63   96.8%   yes   0.08772
+    18     47   89.4%   yes   0.16902
+    19     21   81.0%   yes   0.56682
+overall positions 626: top-1 agreement 86.10%, ref top-1 in quantised top-5 96.65%, last-position agreement 18/20, mean KL 0.22384 nats

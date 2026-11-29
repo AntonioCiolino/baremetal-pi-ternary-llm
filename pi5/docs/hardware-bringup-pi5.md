@@ -108,8 +108,40 @@ compare the kernels with each other; the board numbers are the ones that count. 
 | TinyLlama-1.1B-Chat | 1 (`--single-core`) | | | | | |
 QEMU virt speeds (Falcon-E-1B about 1.55 tok/s, TinyLlama 0.56 tok/s, bitnet about 4.5 tok/s) are
 emulation on the Mac and say nothing about the Pi.
-Commands that differ: `/reboot N` ignores N and does a PSCI `SYSTEM_RESET`; `/model` is a Zero 2 W
-partition feature and does not apply here.
+Commands that differ: `/reboot N` ignores N and does a PSCI `SYSTEM_RESET`. `/model` on the Pi 5
+switches between models resident on one card (stage 5), not partitions.
+### 5. Coder + chat on one card (Qwen2.5-Coder-7B + Qwen3-4B-Instruct-2507, 6264 MiB)
+```
+FD=/Volumes/FastDisk/ai/bitnet-baremetal
+scripts/prep-sd-pi5.sh /Volumes/BOOT --model $FD/Qwen2.5-Coder-7B.bin --model $FD/Qwen3-4B-Instruct-2507.bin
+```
+This writes `model0.bin` (coder, 4,294,967,296 bytes) and `model1.bin` (chat, 2,273,312,768 bytes) and one line
+`initramfs model0.bin,model1.bin 0x00800000` in `config.txt`. Expected at boot (as under QEMU virt): `MODEL ok`
+lines, `ctx=0/4096`. Then on the board:
+```
+> /bench                              (kernel rows: ternary sdot, i4 sdot; note the 4-core DRAM rows)
+> /model                              0 coder (active) ctx=0/4096, 1 chat ctx=0/4096
+> /model chat
+> /time
+> What is the capital of France?
+> /model coder
+```
+From the Mac, with the board's serial port (115200 8N1):
+```
+PY=/Volumes/FastDisk/ai/bitnet-baremetal/venv/bin/python
+$PY tools/pi5_client.py --port /dev/cu.usbserial-XXXX --model coder complete src/foo.py --line 12 --col 9 --max 64
+```
+Run `/bench` before and after a long `/fim` to see whether the board throttles. Other layouts: Falcon-Coder-3B
+(ternary, `coder`) + Qwen3-4B-Instruct-2507 (2940 MiB), or the small pair Qwen2.5-Coder-1.5B + Qwen3-1.7B (1772 MiB)
+if the firmware refuses the 6.4 GB chain. Fill in:
+| model | prompt tok | prompt ms | reply tok | reply ms | tok/s |
+|---|---|---|---|---|---|
+| Qwen2.5-Coder-7B (`/fim`) | | | | | |
+| Qwen3-4B-Instruct-2507 | | | | | |
+| Falcon-Coder-3B | | | | | |
+Unverified for this stage: the firmware loading a 6.4 GB `initramfs` chain with no gap between files; `sdot`
+on the real A76 (same integers as under QEMU, speed unknown); UART paste pacing of `tools/pi5_client.py`
+(64-byte chunks, about 5.5 ms each at 115200; if characters go missing, raise the delay).
 
 ## Troubleshooting
 | Symptom | Likely cause and next step |
@@ -135,6 +167,9 @@ All of these come from documents, device trees or QEMU. None was observed on a P
 8. `ldaxr` + `wfe` / `sev` wakes the cores correctly (worked on QEMU; `-DSMP_SPIN` is the fallback).
 9. Four A76 cores at full load do not throttle badly without a heatsink or fan.
 10. The firmware wants `bcm2712-rpi-5-b.dtb` on the card even though the kernel ignores the tree.
+11. The firmware loads a 6.6 GB chain (`model0.bin,model1.bin`, 7B coder + 4B chat) into RAM below the 7104 MiB window.
+12. `sdot` (Armv8.2 dot product) runs on the real A76 as under QEMU; only QEMU has produced the integers so far.
+13. The UART keeps up with a pasted `/fim` block at 115200 with the client's pacing.
 
 ## What to report back
 The first 30 lines of serial output (with the firmware log if `uart_2ndstage` printed one), the

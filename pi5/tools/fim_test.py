@@ -13,11 +13,14 @@ generated ids and printed text must be identical, FIM-BEGIN/FIM-END must frame t
 follow (stateless). At least one case must end on a stop id and one on the cap, so both rules are tested.
 Also: /fimmax show/set/usage, a block over 16384 bytes (message, no fault, the loop still works), a prompt
 longer than the context (message), and an ordinary line afterwards (continuation path of a kind-2 model).
+--real-client: the same with a real model file: Python source, cursor on the empty line after 'def mul(a, b):', FIM_REAL_MAX tokens (default 8),
+only the completion is compared (the host reference is tools/ref_engine.py on the packed file; slow for 7B).
 --client: the kernel's UART is a TCP server socket (-serial tcp:...,server,nowait) and tools/pi5_client.py
 complete / chat talk to it over socket://; its output must equal the host reference."""
 import os, re, socket, subprocess, sys, tempfile, threading, queue, time, json
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import qemu_load
 import modelfile as mf, ref_engine as re_, ref_tokenizer as rt
 import chat_test as ct
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -89,7 +92,7 @@ class Qemu:
         import struct
         self.cfg.write(b"CHATCFG1" + struct.pack("<II", 8, 12)); self.cfg.close()
         self.p = subprocess.Popen(["qemu-system-aarch64", *args, "-kernel", kernel,
-                                   "-device", f"loader,file={model},addr={addr},force-raw=on",
+                                   *qemu_load.loader_args(model, int(addr, 0)),
                                    "-device", f"loader,file={self.cfg.name},addr={cfg_addr},force-raw=on",
                                    "-serial", serial, "-display", "none", "-monitor", "none"],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -285,7 +288,7 @@ def run_unsupported(a):
 def free_port():
     s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
 
-def run_client(a):
+def run_client(a, real=False):
     kernel, model = a[0], a[1]
     ref = Ref(model)
     port = free_port()
@@ -295,16 +298,19 @@ def run_client(a):
     time.sleep(1.5)
     tmp = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
     src = "the world of\nin a world\nand the thing\n"
+    if real:        # a real code model (--real-client): a Python function with the cursor after "return "
+        src = "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n"
     tmp.write(src); tmp.close()
     try:
         # line 2, column 8 (1-based): after "in a wor"
-        line, col, maxgen = 2, 8, 12
+        line, col, maxgen = (2, 8, 12) if not real else (6, 1, int(os.environ.get("FIM_REAL_MAX", "8")))
         lines = src.split("\n")
         block = "\n".join(lines[:line - 1] + [lines[line - 1][:col - 1] + CURSOR + lines[line - 1][col - 1:]] + lines[line:])
         ids, gen, text, why = ref.complete(block.encode(), maxgen)
-        r = subprocess.run([sys.executable, client, "--port", url, "--timeout", "60", "--json", "complete", tmp.name,
+        ct_ = os.environ.get("CHAT_T_TIMEOUT", "60")
+        r = subprocess.run([sys.executable, client, "--port", url, "--timeout", ct_, "--json", "complete", tmp.name,
                             "--line", str(line), "--col", str(col), "--max", str(maxgen)],
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True, timeout=float(ct_) + 60)
         if r.returncode != 0:
             fail(f"client complete exit {r.returncode}: {r.stderr[-300:]}")
         else:
@@ -313,6 +319,10 @@ def run_client(a):
                 print(f"PASS client complete over socket:// equals the host reference ({len(gen)} tokens, ended by {why})")
             else:
                 fail(f"client completion {j['completion']!r} != reference {text!r}")
+        if real:
+            if not ok or not gen:
+                fail("real-client: no tokens generated")
+            return
         r = subprocess.run([sys.executable, client, "--port", url, "--timeout", "60", "complete", tmp.name,
                             "--line", "9", "--col", "1"], capture_output=True, text=True, timeout=120)
         if r.returncode != 0 and "line" in r.stderr:
@@ -331,12 +341,12 @@ def run_client(a):
 
 def main():
     a = sys.argv[1:]
-    flags = {f: f in a for f in ("--client", "--unsupported")}
+    flags = {f: f in a for f in ("--client", "--unsupported", "--real-client")}
     for f in flags:
         if flags[f]:
             a.remove(f)
-    if flags["--client"]:
-        run_client(a)
+    if flags["--client"] or flags["--real-client"]:
+        run_client(a, flags["--real-client"])
     elif flags["--unsupported"]:
         run_unsupported(a)
     else:

@@ -14,6 +14,8 @@ and checks the UART output of the QEMU run.
   llm_test.py real-job OUT.job REF.txt [--n N] [--prompts K] [--dbg D]
   llm_test.py real-check REF.txt UART.txt [--prompts K] [--n N]
         greedy tokens vs tests/ref/<model>-greedy.txt (gen_ids), per prompt.
+  llm_test.py ref-n REF.txt                shortest gen_ids length of a reference file
+  llm_test.py multi-job OUT.job REF@ADDR... [--dbg D]   several models resident (chain): load at ADDR, SEQs, unload, per REF
   llm_test.py tok-job OUT.job PROMPTS      load, one TOK record per prompt (tokenizer test), unload
   llm_test.py tok-check REF.txt UART.txt   ids equal the reference lines (tests/ref/tokenizer-*.txt,
         one JSON object {text, ids} per line) and decode(encode(text)) == text, except for
@@ -185,6 +187,21 @@ def cmd_real_check(ref, uart, k, n):
     return 0 if ok else 1
 SPECIALS = ("<s>", "</s>", "<unk>", "<|endoftext|>", "<|end|>", "<|padding|>",
             "<|im_start|>", "<|im_end|>", "<|end_of_text|>")
+def cmd_ref_n(ref):
+    """Shortest gen_ids list of a reference file (the greedy length every prompt has)."""
+    print(min(len(r["gen_ids"]) for r in load_ref(ref, 0)))
+def cmd_multi_job(out, specs, dbg):
+    """One job for several models resident at once (a chain loaded at MODEL_BASE): for each REF@OFFSET
+    (ADDR = absolute address of that model's header, 0 = MODEL_BASE) load, one greedy SEQ per prompt of
+    REF with its own length, unload. Check with real-check on the concatenated reference files."""
+    recs = []
+    for sp in specs:
+        ref, off = sp.rsplit("@", 1)
+        recs.append(("load", int(off, 0)))
+        for j, r in enumerate(load_ref(ref, 0)):
+            recs.append(("seq", r["prompt_ids"], len(r["gen_ids"]), dbg if j == 0 else 0))
+        recs.append(("unload",))
+    write_job(out, recs)
 def cmd_tok_job(out, prompts):
     recs = [("load", 0)]
     for line in open(prompts, encoding="utf-8"):
@@ -336,6 +353,11 @@ if __name__ == "__main__":
         sys.exit(cmd_real_check(a[0], a[1], k, n))
     elif cmd == "slow-job":
         cmd_slow_job(a[0], a[1], a[2], opt("--n", 16), opt("--prompts", 0), opt("--dbg", 0))
+    elif cmd == "ref-n":
+        cmd_ref_n(a[0])
+    elif cmd == "multi-job":
+        dbg = opt("--dbg", 0)
+        cmd_multi_job(a[0], a[1:], dbg)
     elif cmd == "tok-job":
         cmd_tok_job(a[0], a[1])
     elif cmd == "tok-check":

@@ -1,0 +1,8 @@
+PASS multi step 0: /model
+PASS multi step 1: /model chat
+PASS multi step 2: [chat] prompt 15 tokens, gen 4 tokens, ctx=19/4096
+PASS multi step 3: /model coder
+PASS multi step 4: /model
+PASS multi step 5: /model chat
+PASS multi step 6: /model 0
+PASS multi step 7: /model

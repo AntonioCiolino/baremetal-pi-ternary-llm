@@ -1,0 +1,9 @@
+[transformers] Ignoring clean_up_tokenization_spaces=True for BPE tokenizer TokenizersBackend. The clean_up_tokenization post-processing step is designed for WordPiece tokenizers and is destructive for BPE (it strips spaces before punctuation). Set clean_up_tokenization_spaces=False to suppress this warning, or set clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output=True to force cleanup anyway.
+
+== tern+a8 (zero fraction after ternarisation 38.9%)
+  What is the capital of France? => The capital of France is Paris.
+  Name the three primary colors. => The three primary colors are:  1. Red 2. Blue 3. Yellow  These colors can be mixed
+  What is 2 + 2? => The answer to the question "What is 2 + 2?" is 4.
+  Who wrote Romeo and Juliet? => The play "Romeo and Juliet" was written by William Shakespeare.
+  Say hello in French. => Hello!
+  How many legs does a spider have? => A spider has 8 legs.

@@ -1,0 +1,52 @@
+prompts 20 tokens 626
+layer 0
+layer 1
+layer 2
+layer 3
+layer 4
+layer 5
+layer 6
+layer 7
+layer 8
+layer 9
+layer 10
+layer 11
+layer 12
+layer 13
+layer 14
+layer 15
+layer 16
+layer 17
+layer 18
+layer 19
+layer 20
+layer 21
+layer 22
+layer 23
+layer 24
+layer 25
+layer 26
+layer 27
+model Qwen2.5-Coder-7B layers=int4g64 embed=int4g64 group 64 absmax/7 RTN
+prompt tokens    top1  last        KL
+     0     17   88.2%   yes   0.03584
+     1     22  100.0%   yes   0.03479
+     2     26  100.0%   yes   0.02129
+     3     34   82.4%   yes   0.04057
+     4     27   81.5%   yes   0.04249
+     5     29   82.8%   yes   0.09103
+     6     34   91.2%   yes   0.04643
+     7     28   96.4%   yes   0.03077
+     8     40   95.0%   yes   0.02102
+     9     28   89.3%   yes   0.03545
+    10     18  100.0%   yes   0.02248
+    11     33   90.9%   yes   0.05190
+    12     47   93.6%   yes   0.01438
+    13     25   84.0%    NO   0.04812
+    14     33   97.0%   yes   0.03291
+    15     21   81.0%   yes   0.04152
+    16     33   84.8%   yes   0.07700
+    17     63   88.9%   yes   0.03105
+    18     47   91.5%   yes   0.02426
+    19     21   90.5%   yes   0.04352
+overall positions 626: top-1 agreement 90.42%, ref top-1 in quantised top-5 99.84%, last-position agreement 19/20, mean KL 0.03814 nats

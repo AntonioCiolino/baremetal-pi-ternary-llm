@@ -80,3 +80,16 @@ unverified: these are emulation numbers on an M2 Mac and say nothing about the b
 - Packed models: bitnet 221,424,960 bytes, TriLM 560M 242,288,832, TriLM 830M 327,863,488, Falcon
   474,718,592. Budgets: [size-report.md](size-report.md).
 - int8 KV cache: wikitext-2 perplexity 13.1670 against 13.1715 for fp32.
+## Pi 5 code under QEMU virt: Qwen files (FEAT-005 of pi5-qwen-coder, 2026-11-29)
+Emulation on an M2 Mac with other work running; nothing here was measured on a Pi 5, and the QEMU times say nothing about the board.
+
+| Check | Result |
+|---|---|
+| Tokenizer vs HF ids (`--tok`) | Qwen2.5-Coder-7B, -1.5B, -0.5B 45/45; Qwen3-4B-Instruct-2507, Qwen3-1.7B 45/45; Falcon-Coder-3B 74/74 |
+| 7B coder + 4B chat resident as one chain (6264 MiB), greedy vs `tools/ref_engine.py` on the packed files, 6 prompts x 6 tokens each | 5/6 + 5/6 |
+| Small pair 1.5B coder + 1.7B chat as one chain, 6 x 16 tokens | 5/6 + 5/6 |
+| `/model` session over the UART on the 7B + 4B chain (list, switch by name and number, a chat turn equal to the simulation) | PASS (8/8 steps) |
+| One FIM completion through `tools/pi5_client.py` over `socket://` on the 7B (`--fim-real`) | PASS: 6 tokens (cap), equal to `ref_engine` on the packed file |
+
+- Every greedy miss is on a prompt that ends in whitespace (`  two leading spaces`, `trailing spaces   `), several tokens in. At the 7B miss `ref_engine` has 1752 at 16.539 and 17693 at 16.512 (margin 0.027 logits) and the engine takes 17693; at the 4B miss the margin is 0.19 of 11.6. The engine and `ref_engine` share the integer matmul arithmetic, but attention, softmax and norms sum floats in a different order (the tiny-model tolerance is 1e-4 of max|logit|), and over 28-36 layers that moves near ties. The slow tier's documented minimum for these files is 5.
+- Load: QEMU loads files over 1 GiB in 1 GiB pieces (`tools/qemu_load.py`). Boot `ENGINE ok`: 7B kv 0x7380000 (115.5 MiB at ctx 4096), arena 119.4 MiB; 4B kv 0x12900000 (297 MiB), arena 299 MiB; heap from 0x1C8000000 (virt), below RAM_END.
