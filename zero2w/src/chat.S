@@ -88,6 +88,7 @@
 .equ E_V,        56                 // engine_state fields (engine.S)
 .equ E_CTX,      64
 .equ E_LOG,      208
+.equ E_SKIPH,    496                // engine_forward skips the head (prompt tokens)
 .equ CHAT_LOGMAX, 4096              // token log for /context, entries (one per context position)
 .equ SAMP_KMAX,  64                 // largest /topk
 .equ SAMP_KDEF,  40                 // default /topk
@@ -167,6 +168,46 @@ chat_feed:
     b       2f
 9:  mov     x0, #0
 2:  ldp     x19, x22, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
+// chat_feed4(x0 = 4 ids, x1 = 1 if the logits of the last are wanted) -> x0 = logits (or 1), 0 on
+// error, -1 when engine_prefill4 cannot take them (the context would fill inside the chunk, or the
+// model has float activations): then the caller feeds them one by one with chat_feed. Same effect
+// on x21 (pos), the token log and the history as four chat_feed calls. Uses x20, x21.
+chat_feed4:
+    stp     x29, x30, [sp, #-32]!
+    stp     x19, x22, [sp, #16]
+    mov     x19, x0
+    ldr     x2, [x20, #E_CTX]
+    add     x3, x21, #4
+    cmp     x3, x2
+    b.hi    8f
+    mov     x2, x1
+    mov     w1, w21
+    bl      engine_prefill4
+    cbz     x0, 8f
+    mov     x22, x0
+    mov     x4, #0
+1:  ldr     w5, [x19, x4, lsl #2]
+    cmp     x21, #CHAT_LOGMAX       // token log for /context, indexed by position
+    b.hs    2f
+    ldr     x6, =chat_ctxlog
+    str     w5, [x6, x21, lsl #2]
+2:  add     x21, x21, #1
+    ldr     x1, =chat_hist_n        // history ring: last CHAT_HIST fed tokens
+    ldr     x2, [x1]
+    and     x3, x2, #(CHAT_HIST - 1)
+    ldr     x6, =chat_hist
+    str     w5, [x6, x3, lsl #2]
+    add     x2, x2, #1
+    str     x2, [x1]
+    add     x4, x4, #1
+    cmp     x4, #4
+    b.lo    1b
+    mov     x0, x22
+    b       9f
+8:  mov     x0, #-1
+9:  ldp     x19, x22, [sp, #16]
     ldp     x29, x30, [sp], #32
     ret
 // chat_cat(x0 = dst, x1 = src, x2 = len) -> x0 = dst + len. Clobbers x1-x3.
@@ -736,17 +777,47 @@ chat_main:
     ldr     x2, =chat_tbuf          // /time counts the ids actually fed
     str     x1, [x2, #16]
     mov     x26, #0                 // logits
-16: ldr     w0, [x27, x25, lsl #2]
+    // Prompt ids: chunks of 4 through chat_feed4 (engine_prefill4, logits only when the chunk
+    // ends the prompt) unless the system-turn snapshot point falls inside the chunk; the others
+    // one by one with the head skipped except for the last id. -DCHAT_NOPREFILL: one by one.
+16: sub     x0, x24, x25
+#ifndef CHAT_NOPREFILL
+    cmp     x0, #4
+    b.lo    161f
+    ldr     x1, =chat_sys_pend
+    ldr     x1, [x1]
+    cbz     x1, 162f
+    cmp     x1, x25
+    b.ls    162f
+    add     x2, x25, #4
+    cmp     x1, x2
+    b.lo    161f                    // the snapshot is due inside this chunk
+162: cmp    x0, #4
+    cset    x1, eq
+    add     x0, x27, x25, lsl #2
+    bl      chat_feed4
+    cbz     x0, 80f
+    cmn     x0, #1
+    b.eq    161f
+    add     x25, x25, #4
+    b       163f
+#endif
+161: add    x1, x25, #1
+    cmp     x1, x24
+    cset    x1, lo
+    str     x1, [x20, #E_SKIPH]
+    ldr     w0, [x27, x25, lsl #2]
     bl      chat_feed
     cbz     x0, 80f
     add     x25, x25, #1
-    ldr     x1, =chat_sys_pend
+163: ldr    x1, =chat_sys_pend
     ldr     x1, [x1]
     cmp     x25, x1
     b.ne    18f
     bl      chat_sys_snap
 18: cmp     x25, x24
     b.lo    16b
+    str     xzr, [x20, #E_SKIPH]
     bl      chat_t_mid              // /time: prompt fed
     ldr     x0, =chat_kind
     ldr     w0, [x0]

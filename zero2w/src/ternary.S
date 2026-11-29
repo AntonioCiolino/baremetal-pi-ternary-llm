@@ -36,6 +36,7 @@
 .global ternary_dot_packed2_v1
 .global ternary_dot_packed2_v2
 .global ternary_dot_packed2_v3
+.global ternary_dot_packed2_x4
 .global ternary_dot_packed2_pf256
 .global ternary_dot_packed2_pf512
 .global ternary_dot_packed2_pf1024
@@ -221,6 +222,193 @@ TDOT4 ternary_dot_packed2, PF_DIST
 TDOT4 ternary_dot_packed2_pf256, 256
 TDOT4 ternary_dot_packed2_pf512, 512
 TDOT4 ternary_dot_packed2_pf1024, 1024
+// ternary_dot_packed2_x4(x0 = act of token 0, x1 = packed, x2 = nblocks, x3 = byte stride between
+// the activation vectors of the 4 tokens) -> v0.4s = the four int32 dots (lane b = token b), each
+// equal to ternary_dot_packed2(act0 + b * stride, packed, nblocks): the weights of a group are
+// decoded once (as v4: two nibble tbl lookups) and multiplied with all four tokens' activations
+// (smlal/smlal2 into two int16 accumulators per token; each lane gets 4 products of at most 128
+// per group, widened every 32 groups). Reads exactly nblocks*16 activation bytes per token.
+// Clobbers x0-x10, v0-v7, v16-v31; saves d8, d9.
+ternary_dot_packed2_x4:
+    stp     d8, d9, [sp, #-16]!
+    movi    v30.4s, #0              // int32 totals, tokens 0-3
+    movi    v31.4s, #0
+    movi    v8.4s, #0
+    movi    v9.4s, #0
+    cbz     x2, 8f
+    adrp    x4, t4_tabs
+    add     x4, x4, :lo12:t4_tabs
+    ldp     q24, q25, [x4]
+    movi    v26.16b, #0x0f
+    add     x6, x0, x3              // token pointers
+    add     x7, x6, x3
+    add     x8, x7, x3
+    movi    v16.8h, #0
+    movi    v17.8h, #0
+    movi    v18.8h, #0
+    movi    v19.8h, #0
+    movi    v20.8h, #0
+    movi    v21.8h, #0
+    movi    v22.8h, #0
+    movi    v23.8h, #0
+    lsr     x4, x2, #2              // groups
+    and     x5, x2, #3              // tail blocks
+    cbz     x4, 3f
+1:  ldr     q29, [x1], #16
+    and     v0.16b, v29.16b, v26.16b
+    ushr    v1.16b, v29.16b, #4
+    tbl     v2.16b, {v24.16b}, v0.16b
+    tbl     v3.16b, {v25.16b}, v0.16b
+    tbl     v4.16b, {v24.16b}, v1.16b
+    tbl     v5.16b, {v25.16b}, v1.16b
+    ld1     {v6.16b, v7.16b}, [x0], #32
+    ld1     {v27.16b, v28.16b}, [x0], #32
+    smlal   v16.8h, v6.8b, v2.8b
+    smlal2  v17.8h, v6.16b, v2.16b
+    smlal   v16.8h, v7.8b, v3.8b
+    smlal2  v17.8h, v7.16b, v3.16b
+    smlal   v16.8h, v27.8b, v4.8b
+    smlal2  v17.8h, v27.16b, v4.16b
+    smlal   v16.8h, v28.8b, v5.8b
+    smlal2  v17.8h, v28.16b, v5.16b
+    ld1     {v6.16b, v7.16b}, [x6], #32
+    ld1     {v27.16b, v28.16b}, [x6], #32
+    smlal   v18.8h, v6.8b, v2.8b
+    smlal2  v19.8h, v6.16b, v2.16b
+    smlal   v18.8h, v7.8b, v3.8b
+    smlal2  v19.8h, v7.16b, v3.16b
+    smlal   v18.8h, v27.8b, v4.8b
+    smlal2  v19.8h, v27.16b, v4.16b
+    smlal   v18.8h, v28.8b, v5.8b
+    smlal2  v19.8h, v28.16b, v5.16b
+    ld1     {v6.16b, v7.16b}, [x7], #32
+    ld1     {v27.16b, v28.16b}, [x7], #32
+    smlal   v20.8h, v6.8b, v2.8b
+    smlal2  v21.8h, v6.16b, v2.16b
+    smlal   v20.8h, v7.8b, v3.8b
+    smlal2  v21.8h, v7.16b, v3.16b
+    smlal   v20.8h, v27.8b, v4.8b
+    smlal2  v21.8h, v27.16b, v4.16b
+    smlal   v20.8h, v28.8b, v5.8b
+    smlal2  v21.8h, v28.16b, v5.16b
+    ld1     {v6.16b, v7.16b}, [x8], #32
+    ld1     {v27.16b, v28.16b}, [x8], #32
+    smlal   v22.8h, v6.8b, v2.8b
+    smlal2  v23.8h, v6.16b, v2.16b
+    smlal   v22.8h, v7.8b, v3.8b
+    smlal2  v23.8h, v7.16b, v3.16b
+    smlal   v22.8h, v27.8b, v4.8b
+    smlal2  v23.8h, v27.16b, v4.16b
+    smlal   v22.8h, v28.8b, v5.8b
+    smlal2  v23.8h, v28.16b, v5.16b
+    sub     x4, x4, #1
+    tst     x4, #31
+    b.ne    2f
+    sadalp  v30.4s, v16.8h
+    sadalp  v30.4s, v17.8h
+    sadalp  v31.4s, v18.8h
+    sadalp  v31.4s, v19.8h
+    sadalp  v8.4s, v20.8h
+    sadalp  v8.4s, v21.8h
+    sadalp  v9.4s, v22.8h
+    sadalp  v9.4s, v23.8h
+    movi    v16.8h, #0
+    movi    v17.8h, #0
+    movi    v18.8h, #0
+    movi    v19.8h, #0
+    movi    v20.8h, #0
+    movi    v21.8h, #0
+    movi    v22.8h, #0
+    movi    v23.8h, #0
+2:  cbnz    x4, 1b
+3:  cbz     x5, 7f
+    ldr     q29, [x1]               // tail: one padded group, only the real blocks' activations
+    and     v0.16b, v29.16b, v26.16b
+    ushr    v1.16b, v29.16b, #4
+    tbl     v2.16b, {v24.16b}, v0.16b
+    tbl     v3.16b, {v25.16b}, v0.16b
+    tbl     v4.16b, {v24.16b}, v1.16b
+    ldr     q6, [x0], #16
+    smlal   v16.8h, v6.8b, v2.8b
+    smlal2  v17.8h, v6.16b, v2.16b
+    cmp     x5, #1
+    b.eq    91f
+    ldr     q6, [x0], #16
+    smlal   v16.8h, v6.8b, v3.8b
+    smlal2  v17.8h, v6.16b, v3.16b
+    cmp     x5, #2
+    b.eq    91f
+    ldr     q6, [x0]
+    smlal   v16.8h, v6.8b, v4.8b
+    smlal2  v17.8h, v6.16b, v4.16b
+91:
+    ldr     q6, [x6], #16
+    smlal   v18.8h, v6.8b, v2.8b
+    smlal2  v19.8h, v6.16b, v2.16b
+    cmp     x5, #1
+    b.eq    92f
+    ldr     q6, [x6], #16
+    smlal   v18.8h, v6.8b, v3.8b
+    smlal2  v19.8h, v6.16b, v3.16b
+    cmp     x5, #2
+    b.eq    92f
+    ldr     q6, [x6]
+    smlal   v18.8h, v6.8b, v4.8b
+    smlal2  v19.8h, v6.16b, v4.16b
+92:
+    ldr     q6, [x7], #16
+    smlal   v20.8h, v6.8b, v2.8b
+    smlal2  v21.8h, v6.16b, v2.16b
+    cmp     x5, #1
+    b.eq    93f
+    ldr     q6, [x7], #16
+    smlal   v20.8h, v6.8b, v3.8b
+    smlal2  v21.8h, v6.16b, v3.16b
+    cmp     x5, #2
+    b.eq    93f
+    ldr     q6, [x7]
+    smlal   v20.8h, v6.8b, v4.8b
+    smlal2  v21.8h, v6.16b, v4.16b
+93:
+    ldr     q6, [x8], #16
+    smlal   v22.8h, v6.8b, v2.8b
+    smlal2  v23.8h, v6.16b, v2.16b
+    cmp     x5, #1
+    b.eq    94f
+    ldr     q6, [x8], #16
+    smlal   v22.8h, v6.8b, v3.8b
+    smlal2  v23.8h, v6.16b, v3.16b
+    cmp     x5, #2
+    b.eq    94f
+    ldr     q6, [x8]
+    smlal   v22.8h, v6.8b, v4.8b
+    smlal2  v23.8h, v6.16b, v4.16b
+94:
+7:  sadalp  v30.4s, v16.8h
+    sadalp  v30.4s, v17.8h
+    sadalp  v31.4s, v18.8h
+    sadalp  v31.4s, v19.8h
+    sadalp  v8.4s, v20.8h
+    sadalp  v8.4s, v21.8h
+    sadalp  v9.4s, v22.8h
+    sadalp  v9.4s, v23.8h
+    movi    v16.8h, #0
+    movi    v17.8h, #0
+    movi    v18.8h, #0
+    movi    v19.8h, #0
+    movi    v20.8h, #0
+    movi    v21.8h, #0
+    movi    v22.8h, #0
+    movi    v23.8h, #0
+8:  addv    s0, v30.4s
+    addv    s1, v31.4s
+    addv    s2, v8.4s
+    addv    s3, v9.4s
+    mov     v0.s[1], v1.s[0]
+    mov     v0.s[2], v2.s[0]
+    mov     v0.s[3], v3.s[0]
+    ldp     d8, d9, [sp], #16
+    ret
 // ternary_dot_packed2_v3 (default before v4, kept for /bench): v2's arithmetic (cmtst masks from the packed byte, 16-bit
 // sadalp sums of "nonzero" and "-1" activations, dot = nonzero - 2 * minus) with one 16-bit
 // accumulator per block and sum (8 instead of 2) and the four blocks of a group interleaved, so an

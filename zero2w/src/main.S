@@ -187,6 +187,29 @@ main:
     adr     x3, kind_packed
     bl      check
     add     x21, x21, x0
+    // Kernel 3: four tokens at once (engine_prefill4), all reading the same activations
+    // (stride 0): every lane must equal the dot; lanes that disagree make the value wrong.
+    ldr     x0, =act_buf
+    ldr     x1, =pack_buf
+    mov     x2, x24
+    mov     x3, #0
+    bl      ternary_dot_packed2_x4
+    mov     w0, v0.s[0]
+    mov     w4, v0.s[1]
+    mov     w5, v0.s[2]
+    mov     w6, v0.s[3]
+    eor     w4, w4, w0
+    eor     w5, w5, w0
+    eor     w6, w6, w0
+    orr     w4, w4, w5
+    orr     w4, w4, w6
+    cbz     w4, 2f
+    mvn     w0, w0
+2:  mov     w1, w28
+    mov     x2, x23
+    adr     x3, kind_x4
+    bl      check
+    add     x21, x21, x0
     b       1b
 
 9:  bl      guard_tests
@@ -574,6 +597,7 @@ want_s:  .asciz " want="
 nl:      .asciz "\r\n"
 kind_i8:     .asciz " i8"
 kind_packed: .asciz " packed"
+kind_x4:    .asciz " packed x4"
 selftest_pass: .asciz "SELFTEST PASS\r\n"
 selftest_skipped: .asciz "SELFTEST SKIPPED\r\n"
 selftest_fail: .asciz "SELFTEST FAIL\r\n"

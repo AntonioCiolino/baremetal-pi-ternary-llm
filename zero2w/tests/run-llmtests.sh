@@ -211,7 +211,7 @@ fi
 build_all "build/llm|-DLLM_JOB" "build/llm-1c|-DLLM_JOB -DSINGLE_CORE" "build/llm-nowake|-DLLM_JOB -DSMP_NOWAKE" \
     "build/llm-smpmut|-DLLM_JOB -DSMP_MUTATE" "build/llm-tokmut|-DLLM_JOB -DTOK_MUTATE" \
     "build/llm-mut1|-DLLM_JOB -DENGINE_MUTATE=1" "build/llm-mut2|-DLLM_JOB -DENGINE_MUTATE=2" \
-    "build/llm-mut3|-DLLM_JOB -DENGINE_MUTATE=3" "build/llm-attnmut|-DLLM_JOB -DATTN_MUTATE" "build/llm-h4mut|-DLLM_JOB -DHEAD4_MUTATE" \
+    "build/llm-mut3|-DLLM_JOB -DENGINE_MUTATE=3" "build/llm-attnmut|-DLLM_JOB -DATTN_MUTATE" "build/llm-h4mut|-DLLM_JOB -DHEAD4_MUTATE" "build/llm-pfmut|-DLLM_JOB -DPF_MUTATE" \
     "build/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "build/chat-t-nopen|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOPEN" \
     "build/chat-t-notmpl|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOTMPL" "build/chat-full|-DCHAT_TRACE" \
     "build/chat-t-capnostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_CAPNOSTOP" \
@@ -289,6 +289,17 @@ g_h4mut() {
         fail "HEAD4_MUTATE kernel passed the reference check (dot_i8_i4 32-weight path not tested)"
     else
         echo "PASS int4 head mutation detected"
+    fi
+}
+# Batched prefill (engine_prefill4, used for the prompt in every int8 SEQ job): -DPF_MUTATE swaps
+# tokens 1 and 2 in the batched matmul; the tiny-base reference check must fail.
+g_pfmut() {
+    "$PY" tools/llm_test.py expect "$T/exp-pfmut.json" "$T/tiny-base.bin" --tokens $TOK --n $NG
+    run_job build/llm-pfmut/kernel8.img "$T/seq.job" "$T/out-pfmut.txt" 20 "$T/tiny-base.bin@0x00800000"
+    if "$PY" tools/llm_test.py check "$T/exp-pfmut.json" "$T/out-pfmut.txt" >/dev/null; then
+        fail "PF_MUTATE kernel passed the reference check (prefill not tested)"
+    else
+        echo "PASS prefill mutation detected"
     fi
 }
 # Partition mutation (-DSMP_MUTATE: smp_range drops the last row of every chunk): both the
@@ -467,6 +478,18 @@ g_chat_loop() {
         echo "PASS chat continuation loop guard mutation detected"
     fi
 }
+# Batched prompt prefill in the prompt loop (chat_feed4 -> engine_prefill4) on int8 models: long
+# prompts (several chunks of 4 plus a remainder) must equal the simulation (positions, ctx, token
+# log, history, replies). The prefill arithmetic itself is checked exactly by g_pfmut (logits); a
+# chat-level PF_MUTATE kernel is not used: the tiny models' greedy replies do not change with it.
+PF_TURNS="the world is in the world of the|hello in the world is the|of the world in a"
+g_chat_prefill() {
+    if ct chat-pf.txt tiny-base "$PF_TURNS" $CK --maxgen 8 && ct chat-pf-odd.txt tiny-odd "$PF_TURNS" $CK --maxgen 8; then
+        echo "PASS chat prompt prefill (chunks of 4) on tiny-base and tiny-odd"
+    else
+        cat "$T/chat-pf.txt" "$T/chat-pf-odd.txt"; fail "chat prompt prefill"
+    fi
+}
 g_chat_instructsmall() {
     if ct chat-instructsmall.txt tiny-instructsmall "the world|in a|hello in|of the" $CK --maxgen 8 --maxgen-i 12 --expect-reset; then
         echo "PASS chat tiny-instructsmall reset"
@@ -557,7 +580,7 @@ g_nomodel() {
         fail "chat without a model"
     fi
 }
-GROUPS_ORDER="engine-base engine-gqa engine-gqa4 attnmut h4mut engine-untied engine-nosubln engine-nosubln8 engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-system chat-lineedit chat-loop chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
+GROUPS_ORDER="engine-base engine-gqa engine-gqa4 attnmut h4mut pfmut engine-untied engine-nosubln engine-nosubln8 engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-system chat-lineedit chat-loop chat-prefill chat-instructsmall chat-notmpl chat-cap chat-sample tie nomodel"
 pids=""
 for g in $GROUPS_ORDER; do
     case $g in
@@ -577,8 +600,10 @@ for g in $GROUPS_ORDER; do
         chat-system) f=g_chat_system ;;
         chat-lineedit) f=g_chat_lineedit ;;
         chat-loop) f=g_chat_loop ;;
+        chat-prefill) f=g_chat_prefill ;;
         attnmut) f=g_attnmut ;;
         h4mut) f=g_h4mut ;;
+        pfmut) f=g_pfmut ;;
         chat-instructsmall) f=g_chat_instructsmall ;;
         chat-notmpl) f=g_chat_notmpl ;;
         chat-cap) f=g_chat_cap ;;

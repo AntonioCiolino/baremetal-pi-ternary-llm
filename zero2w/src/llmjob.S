@@ -28,6 +28,7 @@
 .equ E_HBASE,  248
 .equ E_HEND,   256
 .equ E_KVSZ,   400
+.equ E_SKIPH,  496
 .global llm_job
 .section .text
 llm_job:
@@ -135,13 +136,40 @@ llm_job:
     isb
     mrs     x25, cntvct_el0
     mov     x24, #0                 // pos
-31: ldr     w0, [x23, x24, lsl #2]
+    // Prompt: chunks of 4 through engine_prefill4 (logits only for the last chunk), the rest one
+    // by one with the head skipped except for the last token; engine_prefill4 returns 0 when it
+    // cannot run (float activations, debug output): then engine_forward. -DLLM_NOPREFILL: all
+    // tokens through engine_forward.
+31: sub     x2, x21, x24
+#ifndef LLM_NOPREFILL
+    cmp     x2, #4
+    b.lo    35f
+    cmp     x2, #4
+    cset    x2, eq                  // logits wanted: this chunk ends the prompt
+    add     x0, x23, x24, lsl #2
+    mov     w1, w24
+    bl      engine_prefill4
+    cbz     x0, 35f
+    add     x24, x24, #4
+    b       36f
+#endif
+35: add     x2, x24, #1
+    cmp     x2, x21
+    cset    x2, lo                  // skip the head unless this is the last prompt token
+#ifdef LLM_NOPREFILL
+    mov     x2, #0
+#endif
+    bl      engine_info
+    str     x2, [x0, #E_SKIPH]
+    ldr     w0, [x23, x24, lsl #2]
     mov     w1, w24
     bl      engine_forward
     cbz     x0, 39f
     add     x24, x24, #1
-    cmp     x24, x21
+36: cmp     x24, x21
     b.lo    31b
+    bl      engine_info
+    str     xzr, [x0, #E_SKIPH]
     mov     w0, #0                  // debug output for the prompt only
     bl      engine_debug
     bl      top5

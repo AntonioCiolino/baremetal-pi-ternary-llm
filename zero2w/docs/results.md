@@ -66,6 +66,17 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     int16 widened every 16 steps; the int32 group sum is unchanged, so the head is byte-identical.
     About 7 NEON operations per 32 weights instead of about 16. Mutation `-DHEAD4_MUTATE` (tiny-int4odd,
     group 32) detected. Board figure pending (was 28 ms per Falcon token).
+  - Batched prompt prefill (`engine_prefill4`, 2026-11-29): prompt ids go through the model four
+    at a time. Each token has its own buffers (slots: three more copies of E_X..E_XQ behind them,
+    int8-activation models only), the per-token steps run as in engine_forward, and each ternary
+    projection runs once for the four (`bitlin4` -> `tmv4_job` -> `ternary_dot_packed2_x4`: the
+    weights of a group decoded once, smlal against the four activation vectors). Prompt ids other
+    than the last skip the head (E_SKIPH), also outside chunks. Byte-identical logits on every
+    tiny variant (SEQ jobs now prefill their prompts); `-DPF_MUTATE` (tokens 1/2 swapped) detected,
+    19 new self-test cases (`packed x4`, incl. the 1024-block -128 x -1 overflow case; widening
+    every 64 instead of 32 groups fails it). In the prompt loop: `chat_feed4` (chunks of 4 unless
+    the context would fill inside one or the system-turn snapshot point falls inside it;
+    `-DCHAT_NOPREFILL` turns it off). Board figure pending (Falcon prompt was 3.7 tok/s).
   - Final card check (2026-11-29, all four partitions, core 400, sampling temp 0.70 / top-k 40 by
     default): Falcon-E-1B 3.6 tok/s ("The capital of France is Paris."), BitNet 7.2 tok/s (" the city
     of Paris."), TriLM 560M (int8 activations) 10.1 tok/s, TriLM 830M (int8 activations) 6.3-6.4 tok/s.
@@ -172,10 +183,10 @@ Four cores, `gpu_mem=16`, serial console at 115200.
 ## Test suites (Mac, QEMU raspi3b)
 | Suite | Result |
 |---|---|
-| `make test` | 211 PASS, `SELFTEST PASS` |
+| `make test` | 230 PASS, `SELFTEST PASS` |
 | `make test-faults` | 11 PASS (10 forbidden accesses plus the `gpu_mem` check) |
 | `make test-model` | 51 PASS |
-| `make test-llm` | 68 PASS in about 5 s |
+| `make test-llm` | 70 PASS in about 5 s |
 | `make test-llm-real` | four real models, about 6 minutes |
 
 ## Model quality against the fp32 reference (QEMU, 6 greedy prompts)

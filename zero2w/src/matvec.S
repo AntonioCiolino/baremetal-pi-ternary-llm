@@ -43,6 +43,7 @@
 .global ternary_matvec_f32
 .global tmv_job
 .global tmvf_job
+.global tmv4_job
 .section .text
 // ternary_matvec_f32 block: v1 = the 16 codes of one block in bits 7:6 of each byte (other bits
 // 0), x8 = its 16 activations. shll by 8 and then by 16 moves each code to bits 31:30 of a float
@@ -276,4 +277,64 @@ tmvf_job:
     ldp     x21, x22, [sp, #32]
     ldp     x23, x24, [sp, #48]
     ldp     x29, x30, [sp], #64
+    ret
+.section .text
+// tmv4_job(x0 = core, x1 = w, x2 = rows, x3 = nblocks, x4 = params): engine_prefill4's batched
+// ternary_matvec. params: +0 act of token 0, +8 byte stride between the tokens' activations,
+// +16..+40 out pointers of tokens 0-3, +48 four f32 factors wscale / ascale_b. For this core's
+// rows [lo, hi) of smp_range: out_b[r] = float(dot_b) * factor_b, the same float operations as
+// ternary_matvec per token (dot_b is the exact integer dot), so the result is bit-identical.
+tmv4_job:
+    stp     x29, x30, [sp, #-80]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    mov     x19, x1
+    mov     x20, x3                 // nblocks
+    mov     x21, x4                 // params
+    mov     x1, x0
+    mov     x0, x2
+    bl      smp_range
+    mov     x22, x0                 // r
+    mov     x23, x1                 // end
+    add     x24, x20, #3
+    lsr     x24, x24, #2
+    lsl     x24, x24, #4
+    add     x24, x24, #63
+    and     x24, x24, #-64          // row stride
+    madd    x25, x22, x24, x19      // row pointer
+1:  cmp     x22, x23
+    b.hs    9f
+    ldp     x0, x3, [x21]           // act0, stride
+    mov     x1, x25
+    mov     x2, x20
+    bl      ternary_dot_packed2_x4
+    scvtf   v0.4s, v0.4s
+    ldr     q1, [x21, #48]
+    fmul    v0.4s, v0.4s, v1.4s
+    ldp     x2, x3, [x21, #16]
+    ldp     x4, x5, [x21, #32]
+    lsl     x6, x22, #2
+    add     x2, x2, x6
+    st1     {v0.s}[0], [x2]
+    add     x3, x3, x6
+    add     x4, x4, x6
+#ifdef PF_MUTATE
+    st1     {v0.s}[2], [x3]         // mutation: tokens 1 and 2 swap their outputs
+    st1     {v0.s}[1], [x4]
+#else
+    st1     {v0.s}[1], [x3]
+    st1     {v0.s}[2], [x4]
+#endif
+    add     x5, x5, x6
+    st1     {v0.s}[3], [x5]
+    add     x25, x25, x24
+    add     x22, x22, #1
+    b       1b
+9:  ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x25, x26, [sp, #64]
+    ldp     x29, x30, [sp], #80
     ret
