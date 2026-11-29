@@ -280,3 +280,14 @@ the set and otherwise prints `in another set, rebooting: NAME` and does `/reboot
 registers as the BCM2835) and fires the watchdog; if the board still runs 250 ms later it falls back to
 PSCI SYSTEM_RESET. Tested under QEMU virt (listing, cross-set reboot); on hardware unverified: the PM
 watchdog reset, the bootloader booting partition N, and loading the 6.6 GB set.
+
+## First model on the board (2026-11-29)
+bitnet_b1_58-large (221 MB) via `initramfs s.bin 0x00800000`: `DTB at 0x000000002efec500 initrd
+0x0000000000800000-000000000dc00000`, `MODEL ok`, prompt. `/time`: `The capital of France is` ->
+` Paris.` at 27.4 tok/s (prompt 55.3 tok/s); `Raspberry Pi computers are` -> ` a great way to get
+started with electronics.` at 27.3 tok/s (prompt 56.0 tok/s). Zero 2 W: 2.4 tok/s for the same model.
+**initramfs size limit:** a 2.27 GB file (Qwen3-4B) and the 6.6 GB chain were not loaded at all (no
+initrd in /chosen, `MODEL invalid`, and no extra boot time). The 221 MB file loads. The firmware's DTB
+sits at 0x2efec500 (about 750 MB), so the usable initramfs is probably below that, about 740 MB
+(not yet measured). Larger models need the kernel to load them itself (SD card driver, or NVMe #3).
+`disable_commandline_tags=1` was removed for this test; with it /chosen had no initrd either.
