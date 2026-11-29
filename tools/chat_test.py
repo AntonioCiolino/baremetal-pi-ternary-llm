@@ -49,6 +49,31 @@ def penalize(logits, seq):
         if 0 <= t < len(logits):
             l = np.float32(logits[t])
             logits[t] = l * PEN if l <= 0 else l / PEN
+def is_cmd(t):
+    """Console lines the kernel handles itself (no model reply, no CHAT trace)."""
+    return t == "/clear" or t == "/system" or t.startswith("/system ")
+class SysState:
+    """System prompt state of src/chat.S: supported when the template blob has a system turn
+    (strings 4-6), starts as the model's default prompt, changed by /system lines."""
+    def __init__(self, cfg):
+        s = cfg.get("sys") if cfg.get("chat_kind") else None
+        self.ok = s is not None
+        self.sp, self.ss, d = (x.decode() for x in s) if s else ("", "", "")
+        self.text = d
+    def command(self, t):
+        """-> (empties the context, bytes the kernel prints)"""
+        if t == "/clear":
+            return True, b"context cleared"
+        if not self.ok:
+            return False, b"system prompt not supported by this model"
+        arg = t[8:]
+        if not arg:
+            return False, b"system: " + (self.text.encode() or b"(none)")
+        self.text = "" if arg == "off" else arg
+        return True, b"system prompt off, context cleared" if arg == "off" else b"system prompt set, context cleared"
+    def head(self):
+        """text fed before the first user turn of an empty context"""
+        return self.sp + self.text + self.ss if self.ok and self.text else ""
 def simulate(path, turns, maxgen, pen=True, stop=True):
     buf = open(path, "rb").read()
     m = re_.Model(buf)
@@ -66,10 +91,13 @@ def simulate(path, turns, maxgen, pen=True, stop=True):
             resets += 1
         seq.append(t)
         return r
+    sst = SysState(m.cfg)
     for text in turns:
-        if text == "/clear":
-            seq = []
-            out.append(dict(clear=True, pos=0, ctx=ctx))
+        if is_cmd(text):
+            clr, msg = sst.command(text)
+            if clr:
+                seq = []
+            out.append(dict(cmd=True, expect=msg, clears=clr, pos=0 if clr else len(seq), ctx=ctx))
             continue
         ids = bt.encode(text)
         if seq and bt.bos >= 0 and ids and ids[0] == bt.bos:
@@ -117,12 +145,15 @@ def simulate_instruct(m, bt, turns, maxgen_i, pen=True):
             resets += 1
         seq.append(t)
         x = ss.step(t)
+    sst = SysState(cfg)
     for text in turns:
-        if text == "/clear":
-            seq, ss = [], re_.Session(m)
-            out.append(dict(clear=True, pos=0, ctx=ctx))
+        if is_cmd(text):
+            clr, msg = sst.command(text)
+            if clr:
+                seq, ss = [], re_.Session(m)
+            out.append(dict(cmd=True, expect=msg, clears=clr, pos=0 if clr else len(seq), ctx=ctx))
             continue
-        ids = bt.encode((sep if seq else "") + prefix + text + suffix)
+        ids = bt.encode((sep if seq else sst.head()) + prefix + text + suffix)
         if seq and bt.bos >= 0 and ids and ids[0] == bt.bos:
             ids = ids[1:]
         for t in ids:
@@ -153,6 +184,7 @@ class RealEnv:
         self.m, self.bt = re_.Model(buf), rt.BlobTok(buf)
         c = self.m.cfg
         self.ctx, self.eos, self.bos = c["ctx_len"], c["eos"], self.bt.bos
+        self.cfg = c
         self.instruct = bool(c.get("chat_kind"))
         self.stop = c["stop"] if self.instruct else -1
         self.tmpl = [x.decode() for x in c["tmpl"]] if self.instruct else ["", "", ""]
@@ -180,13 +212,16 @@ def follow(env, turns, kernel, maxgen, maxgen_i, margin, pen=True, stop=True):
         x = ss.step(t)
     cap = maxgen_i if env.instruct else maxgen
     ti = 0
+    sst = SysState(env.cfg)
     for turn, text in enumerate(turns):
-        if text == "/clear":
-            seq, ss = [], env.session()
-            out.append(dict(clear=True, pos=0, ctx=ctx))
+        if is_cmd(text):
+            clr, msg = sst.command(text)
+            if clr:
+                seq, ss = [], env.session()
+            out.append(dict(cmd=True, expect=msg, clears=clr, pos=0 if clr else len(seq), ctx=ctx))
             continue
         kg = kernel[ti]["gen"]; ti += 1
-        ids = env.encode((sep if seq else "") + prefix + text + suffix) if env.instruct else env.encode(text)
+        ids = env.encode((sep if seq else sst.head()) + prefix + text + suffix) if env.instruct else env.encode(text)
         if seq and env.bos >= 0 and ids and ids[0] == env.bos:
             ids = ids[1:]
         for t in ids:
@@ -263,7 +298,7 @@ def selftest_tie():
         def step(self, t): return t
         def logits(self, x): return table[x]
     class E:
-        ctx, eos, bos, instruct, stop, tmpl = 64, 5, -1, False, -1, ["", "", ""]
+        ctx, eos, bos, instruct, stop, tmpl, cfg = 64, 5, -1, False, -1, ["", "", ""], {}
         def encode(self, text): return [0]
         def decode(self, t): return b"x"
         def session(self): return S()
@@ -355,8 +390,8 @@ def main():
     txt = got
     if exp is None:                             # --tie-margin: replay the kernel's tokens
         kern = [dict(gen=[int(x) for x in g.split()]) for g in re.findall(rb"\r\nCHAT gen:([ 0-9]*)\r\n", txt)]
-        if len(kern) != sum(1 for t in turns if t != "/clear"):
-            bad(f"{len(kern)} gen traces, want {sum(1 for t in turns if t != '/clear')}")
+        if len(kern) != sum(1 for t in turns if not is_cmd(t)):
+            bad(f"{len(kern)} gen traces, want {sum(1 for t in turns if not is_cmd(t))}")
             return 1
         exp, nres, ties, errs = follow(RealEnv(model), turns, kern, maxgen, MAXGEN_I, margin,
                                        pen=not flags["--nopen"], stop=not flags["--nostop"])
@@ -373,12 +408,13 @@ def main():
         bad(f"{len(parts)} turn outputs, want {len(turns)}")
     prev = 0
     for i, (e, part) in enumerate(zip(exp, parts)):
-        if e.get("clear"):
-            if b"context cleared\r\nctx=0/%d" % e["ctx"] not in part:
-                bad(f"turn {i}: /clear did not print 'context cleared' and ctx=0/{e['ctx']}")
+        if e.get("cmd"):
+            want = e["expect"] + b"\r\nctx=%d/%d" % (e["pos"], e["ctx"])
+            if want not in part:
+                bad(f"turn {i}: {turns[i]!r} printed {part[-160:]!r}, want {want!r}")
             elif ok:
-                print(f"PASS chat turn {i}: /clear, ctx=0/{e['ctx']}")
-            prev = 0
+                print(f"PASS chat turn {i}: {turns[i][:30]}, ctx={e['pos']}/{e['ctx']}")
+            prev = e["pos"]
             continue
         m1 = re.search(rb"CHAT prompt:([ 0-9]*)\r\n", part)
         m2 = re.search(rb"\r\nCHAT gen:([ 0-9]*)\r\nctx=(\d+)/(\d+)(?:\r\n|$)", part)

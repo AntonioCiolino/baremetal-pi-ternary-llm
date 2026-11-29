@@ -102,7 +102,8 @@ def make(variant="base", seed=1):
     w = mf.Writer(cfg)
     if inst:
         w.chat = dict(kind=1, stop=V - 2,
-                      strings=[b"<|im_start|>user\n", b"<|im_end|>\n<|im_start|>assistant\n", b"\n"])
+                      strings=[b"<|im_start|>user\n", b"<|im_end|>\n<|im_start|>assistant\n", b"\n",
+                               b"<|im_start|>system\n", b"<|im_end|>\n", b"be brief."])
 
     def tern(r, c):
         return rng.choice([-1, 0, 1], size=(r, c), p=[0.33, 0.34, 0.33]).astype(np.int8)

@@ -21,6 +21,8 @@ Run from the FastDisk venv. Output goes to /Volumes/FastDisk/ai/bitnet-baremetal
                  --instruct chatml writes the chat block (header 144..): stop id of <|im_end|>,
                  template '<|im_start|>user\\n' / '<|im_end|>\\n<|im_start|>assistant\\n' / '\\n'.
                  The chat template renders no BOS, so the header bos id is -1 for Falcon.
+                 It also writes the system turn ('<|im_start|>system\n' / '<|im_end|>\n') and a
+                 default system prompt (--system TEXT, '' for none) as template strings 4-6.
 Layout choices (docs/model-format.md): norms f32, embedding and head int8 with per-row f32
 scale (scale = max|row|/127), ternary rows packed 00=0 01=+1 11=-1, RoPE cos/sin table f32."""
 import argparse, json, os, sys
@@ -128,7 +130,9 @@ def pack_falcon(a):
     if a.instruct:
         assert stop >= 0, "no <|im_end|> in tokenizer.json"
         chat = dict(kind=1, stop=stop, strings=[b"<|im_start|>user\n",
-                                                b"<|im_end|>\n<|im_start|>assistant\n", b"\n"])
+                                                b"<|im_end|>\n<|im_start|>assistant\n", b"\n",
+                                                b"<|im_start|>system\n", b"<|im_end|>\n",
+                                                a.system.encode()])
     cfg = dict(n_layers=L, hidden=H, ffn=cj["intermediate_size"], n_heads=NH,
                n_kv_heads=cj["num_key_value_heads"], head_dim=cj.get("head_dim", H // NH),
                vocab=cj["vocab_size"], ctx_len=ctx, rope_theta=float(cj["rope_theta"]),
@@ -192,6 +196,8 @@ def main():
     ap.add_argument("--ctx", type=int, default=0)
     ap.add_argument("--tokenizer-json")
     ap.add_argument("--instruct", choices=("chatml",))
+    ap.add_argument("--system", default=mf.DEFAULT_SYSTEM,
+                    help="default system prompt for --instruct (at most 255 bytes, '' for none)")
     ap.add_argument("--bf16-dir")
     a = ap.parse_args()
     if a.quant == "falcon":

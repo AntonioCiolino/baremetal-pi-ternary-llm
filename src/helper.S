@@ -71,5 +71,7 @@ m_help:     .ascii "Commands (a line that is not one of these is sent to the mod
             .ascii "  /help      this list\r\n"
             .ascii "  /context   print the whole current context as text\r\n"
             .ascii "  /clear     empty the context\r\n"
+            .ascii "  /system    show the system prompt; /system <text> sets it, /system off\r\n"
+            .ascii "             removes it (both empty the context; instruct models only)\r\n"
             .asciz "  /reboot    restart the board\r\n"
 m_reboot:   .asciz "rebooting...\r\n"

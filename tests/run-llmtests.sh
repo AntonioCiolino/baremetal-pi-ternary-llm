@@ -214,7 +214,8 @@ build_all "build/llm|-DLLM_JOB" "build/llm-1c|-DLLM_JOB -DSINGLE_CORE" \
     "build/llm-mut3|-DLLM_JOB -DENGINE_MUTATE=3" \
     "build/chat-t|-DNO_SELFTEST -DCHAT_TRACE" "build/chat-t-nopen|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOPEN" \
     "build/chat-t-notmpl|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOTMPL" "build/chat-full|-DCHAT_TRACE" \
-    "build/chat-t-capnostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_CAPNOSTOP"
+    "build/chat-t-capnostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_CAPNOSTOP" \
+    "build/chat-t-nosys|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSYS"
 "$PY" tools/gen_tiny_model.py --all "$T" || fail "gen_tiny_model.py"
 TOK=1,17,42,99,250,3,7
 NG=8
@@ -350,6 +351,28 @@ g_chat_instruct() {
         cat "$T/chat-instruct.txt"; fail "chat tiny-instruct"
     fi
 }
+# System prompt (/system): tiny-instruct carries a system turn and the default prompt "be brief.",
+# fed before the first user turn of each context; /system shows, sets and removes it (both clear
+# the context). A continuation model answers "not supported". The -DCHAT_NOSYS kernel (system turn
+# never fed) must not match.
+g_chat_system() {
+    if ct chat-system.txt tiny-instruct "the world|/system|/system be short|in a|hello in|/system off|of the|/system" \
+        $CK --maxgen 8 --maxgen-i 12; then
+        echo "PASS chat system prompt"
+    else
+        cat "$T/chat-system.txt"; fail "chat system prompt"
+    fi
+    if ct chat-system-cont.txt tiny-base "the world|/system be short|hello in" $CK --maxgen 8; then
+        echo "PASS chat system prompt refused on a continuation model"
+    else
+        cat "$T/chat-system-cont.txt"; fail "chat system prompt on a continuation model"
+    fi
+    if ct chat-system-mut.txt tiny-instruct "the world|in a" build/chat-t-nosys/kernel8.img --maxgen 8 --maxgen-i 12; then
+        fail "CHAT_NOSYS kernel matched the simulation (system turn not tested)"
+    else
+        echo "PASS chat system mutation detected"
+    fi
+}
 g_chat_instructsmall() {
     if ct chat-instructsmall.txt tiny-instructsmall "the world|in a|hello in|of the" $CK --maxgen 8 --maxgen-i 12 --expect-reset; then
         echo "PASS chat tiny-instructsmall reset"
@@ -405,7 +428,7 @@ g_nomodel() {
         fail "chat without a model"
     fi
 }
-GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-instructsmall chat-notmpl chat-cap tie nomodel"
+GROUPS_ORDER="engine-base engine-gqa engine-untied engine-nosubln engine-odd engine-oddf engine-int4 engine-int4odd switch smpmut clamp tok-base tok-nosubln tok-falcon mut1 mut2 mut3 chat-base chat-nosubln chat-smallctx chat-odd chat-instruct chat-system chat-instructsmall chat-notmpl chat-cap tie nomodel"
 pids=""
 for g in $GROUPS_ORDER; do
     case $g in
@@ -422,6 +445,7 @@ for g in $GROUPS_ORDER; do
         chat-smallctx) f=g_chat_smallctx ;;
         chat-odd) f=g_chat_odd ;;
         chat-instruct) f=g_chat_instruct ;;
+        chat-system) f=g_chat_system ;;
         chat-instructsmall) f=g_chat_instructsmall ;;
         chat-notmpl) f=g_chat_notmpl ;;
         chat-cap) f=g_chat_cap ;;

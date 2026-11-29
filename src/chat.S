@@ -24,6 +24,13 @@
 //     It changes nothing.
 //   - "/clear" on its own line empties the context (KV cache, position, history) and
 //     prints "context cleared" and "ctx=0/<ctx>". Otherwise the context persists.
+//   - "/system" prints the system prompt; "/system <text>" sets it and "/system off" removes it,
+//     both empty the context (the system turn belongs at the start) and print "system prompt
+//     set|off, context cleared" and ctx=0/N. Only instruct models whose template blob carries a
+//     system turn (strings 4-6: system prefix, system suffix, default prompt) support it; the
+//     default prompt is loaded with the model. Otherwise: "system prompt not supported by this
+//     model". The prompt is fed as system prefix + text + system suffix before the first user
+//     turn of a context (pos == 0); a context-full reset mid-conversation does not re-add it.
 // Instruct models (header H_CHAT == 1, FEAT-005, e.g. Falcon-E-1B-Instruct): continuation models
 // (H_CHAT == 0) take exactly the code path above. For an instruct model the turn text is
 //   [separator, only when pos > 0] + user prefix + line + user suffix
@@ -58,7 +65,7 @@
 .equ CHAT_LINE,  256
 .equ CHAT_IDS,   (CHAT_LINE + 8)
 .equ CHAT_TMPL_MAX, 512             // longest sum of the three template strings accepted
-.equ CHAT_TEXT,  (CHAT_LINE + CHAT_TMPL_MAX)
+.equ CHAT_TEXT,  (2 * CHAT_LINE + CHAT_TMPL_MAX)   // system text + user line + template
 .equ CHAT_IDS_I, (CHAT_TEXT + 8)    // ids buffer size: at most one id per text byte
 .equ CHAT_DEC,   256
 .equ E_V,        56                 // engine_state fields (engine.S)
@@ -279,13 +286,13 @@ chat_main:
     // "/context": print every token of the current context as text (tokens that decode to
     // nothing, e.g. control tokens, print as <id>); the context itself is not changed
 46: cmp     x22, #8
-    b.ne    40f
+    b.ne    48f
     adr     x1, s_context
     mov     x2, #0
 47: ldrb    w3, [x23, x2]
     ldrb    w4, [x1, x2]
     cmp     w3, w4
-    b.ne    40f
+    b.ne    48f
     add     x2, x2, #1
     cmp     x2, #8
     b.lo    47b
@@ -324,6 +331,82 @@ chat_main:
 58: add     x24, x24, #1
     b       56b
 59: adr     x0, m_ctxend
+    bl      uart_puts
+    bl      chat_status
+    b       10b
+    // "/system", "/system <text>", "/system off" (x23 = line, x22 = length)
+48: cmp     x22, #7
+    b.lo    40f
+    adr     x1, s_system
+    mov     x2, #0
+49: ldrb    w3, [x23, x2]
+    ldrb    w4, [x1, x2]
+    cmp     w3, w4
+    b.ne    40f
+    add     x2, x2, #1
+    cmp     x2, #7
+    b.lo    49b
+    mov     x25, #0                 // argument length (0: show)
+    cmp     x22, #7
+    b.eq    50f
+    ldrb    w3, [x23, #7]
+    cmp     w3, #' '
+    b.ne    40f                     // "/systemX": ordinary text
+    sub     x25, x22, #8
+50: ldr     x0, =chat_has_sys
+    ldr     w0, [x0]
+    cbz     w0, 53f
+    cbnz    x25, 55f
+    adr     x0, m_sys               // show
+    bl      uart_puts
+    ldr     x0, =chat_sys_len
+    ldr     x25, [x0]
+    cbz     x25, 52f
+    ldr     x24, =chat_sys
+51: ldrb    w0, [x24], #1
+    bl      uart_putc
+    subs    x25, x25, #1
+    b.ne    51b
+    b       54f
+52: adr     x0, m_sysnone
+    bl      uart_puts
+54: adr     x0, m_nl
+    bl      uart_puts
+    bl      chat_status
+    b       10b
+53: adr     x0, m_sysns
+    bl      uart_puts
+    bl      chat_status
+    b       10b
+55: add     x24, x23, #8            // argument
+    adr     x26, m_sysoff
+    mov     x2, #0                  // new length
+    cmp     x25, #3                 // "off"?
+    b.ne    56f
+    ldrb    w3, [x24]
+    cmp     w3, #'o'
+    b.ne    56f
+    ldrb    w3, [x24, #1]
+    cmp     w3, #'f'
+    b.ne    56f
+    ldrb    w3, [x24, #2]
+    cmp     w3, #'f'
+    b.eq    57f
+56: adr     x26, m_sysset
+    ldr     x0, =chat_sys
+    mov     x1, x24
+    mov     x2, x25
+    bl      chat_cat
+    mov     x2, x25
+57: ldr     x0, =chat_sys_len
+    str     x2, [x0]
+    ldr     x0, =model_state        // empty the context, as /clear
+    bl      engine_init
+    cbnz    w0, 91f
+    mov     x21, #0
+    ldr     x0, =chat_hist_n
+    str     xzr, [x0]
+    mov     x0, x26
     bl      uart_puts
     bl      chat_status
     b       10b
@@ -455,10 +538,30 @@ chat_main:
 #ifndef CHAT_NOTMPL
     ldr     x13, =chat_tp
     ldr     x14, =chat_tl
-    cbz     x21, 61f
+    cbz     x21, 63f
     ldr     x1, [x13, #16]
     ldr     x2, [x14, #16]
     bl      chat_cat
+    b       61f
+63:
+#ifndef CHAT_NOSYS
+    ldr     x9, =chat_has_sys       // empty context: system turn first, if any
+    ldr     w9, [x9]
+    cbz     w9, 61f
+    ldr     x9, =chat_sys_len
+    ldr     x9, [x9]
+    cbz     x9, 61f
+    ldr     x1, [x13, #24]
+    ldr     x2, [x14, #24]
+    bl      chat_cat
+    ldr     x1, =chat_sys
+    ldr     x9, =chat_sys_len
+    ldr     x2, [x9]
+    bl      chat_cat
+    ldr     x1, [x13, #32]
+    ldr     x2, [x14, #32]
+    bl      chat_cat
+#endif
 61: ldr     x1, [x13]
     ldr     x2, [x14]
     bl      chat_cat
@@ -560,8 +663,10 @@ chat_main:
     ldp     x29, x30, [sp], #112
     ret
 // chat_tmpl_setup() -> w0 = 0, or 1 when the template is too long. Reads H_CHAT, H_STOP and the
-// template blob (three NUL-terminated strings: prefix, suffix, separator) from the model file
-// (model_check guarantees they lie inside it) into chat_kind, chat_stop, chat_tp, chat_tl.
+// template blob from the model file into chat_kind, chat_stop, chat_tp, chat_tl: NUL-terminated
+// strings prefix, suffix, separator (model_check guarantees these three), then optionally system
+// prefix, system suffix and the default system prompt. With all six, chat_has_sys = 1 and the
+// default prompt is copied to chat_sys. Strings never run past H_TMPLSZ.
 chat_tmpl_setup:
     ldr     x0, =model_state
     ldr     x1, [x0, #S_BASE]
@@ -574,27 +679,59 @@ chat_tmpl_setup:
     ldr     x3, =chat_stop
     str     w4, [x3]
     ldr     x5, [x1, #H_TMPL]
+    ldr     x11, [x1, #H_TMPLSZ]
     add     x5, x1, x5
+    add     x11, x5, x11            // end of the blob
     ldr     x6, =chat_tp
     ldr     x7, =chat_tl
     mov     x8, #0                  // string index
-    mov     x12, #0                 // total length
-1:  mov     x9, #0
-2:  ldrb    w10, [x5, x9]
+    mov     x12, #0                 // total length of strings 0-4
+1:  cmp     x5, x11
+    b.hs    4f
+    mov     x9, #0
+2:  add     x16, x5, x9
+    cmp     x16, x11
+    b.hs    4f                      // unterminated: ignore it
+    ldrb    w10, [x16]
     cbz     w10, 3f
     add     x9, x9, #1
     b       2b
 3:  str     x5, [x6, x8, lsl #3]
     str     x9, [x7, x8, lsl #3]
+    cmp     x8, #5
+    b.hs    31f
     add     x12, x12, x9
-    add     x5, x5, x9
+31: add     x5, x5, x9
     add     x5, x5, #1
     add     x8, x8, #1
-    cmp     x8, #3
+    cmp     x8, #6
     b.lo    1b
-    cmp     x12, #CHAT_TMPL_MAX
+4:  ldr     x3, =chat_sys_len
+    str     xzr, [x3]
+    cmp     x8, #6
+    cset    w10, hs
+    ldr     x3, =chat_has_sys
+    str     w10, [x3]
+    cbz     w10, 5f
+    ldr     x9, [x7, #40]           // default system prompt
+    cmp     x9, #(CHAT_LINE - 1)
+    b.hi    6f
+    ldr     x13, [x6, #40]
+    ldr     x14, =chat_sys
+    mov     x15, #0
+7:  cmp     x15, x9
+    b.hs    8f
+    ldrb    w10, [x13, x15]
+    strb    w10, [x14, x15]
+    add     x15, x15, #1
+    b       7b
+8:  ldr     x3, =chat_sys_len
+    str     x9, [x3]
+5:  cmp     x12, #CHAT_TMPL_MAX
     cset    w0, hi
 9:  ret
+6:  mov     w0, #1
+    ret
 // Prints "ctx=<x21>/<engine ctx>" and a newline. Uses x20, x21.
 chat_status:
     stp     x29, x30, [sp, #-16]!
@@ -619,6 +756,12 @@ m_full:     .asciz "ctx full, reset\r\n"
 m_cleared:  .asciz "context cleared\r\n"
 s_clear:    .ascii "/clear"
 s_context:  .ascii "/context"
+s_system:   .ascii "/system"
+m_sys:      .asciz "system: "
+m_sysnone:  .asciz "(none)"
+m_sysns:    .asciz "system prompt not supported by this model\r\n"
+m_sysset:   .asciz "system prompt set, context cleared\r\n"
+m_sysoff:   .asciz "system prompt off, context cleared\r\n"
 m_ctxh1:    .asciz "--- context, "
 m_ctxh2:    .asciz " tokens ---\r\n"
 m_ctxend:   .asciz "\r\n--- end ---\r\n"
@@ -641,8 +784,12 @@ chat_dec:      .skip CHAT_DEC
 .balign 8
 chat_kind:     .skip 8              // H_CHAT of the loaded model (0 continuation, 1 instruct)
 chat_stop:     .skip 8              // H_STOP (stop id, -1 none)
-chat_tp:       .skip 24             // template string pointers: prefix, suffix, separator
-chat_tl:       .skip 24             // and their lengths
+chat_tp:       .skip 48             // template string pointers: prefix, suffix, separator,
+                                    // system prefix, system suffix, default system prompt
+chat_tl:       .skip 48             // and their lengths
+chat_has_sys:  .skip 8              // 1 when the template has a system turn
+chat_sys_len:  .skip 8              // current system prompt length (0: none)
+chat_sys:      .skip CHAT_LINE      // current system prompt text
 #ifdef CHAT_TRACE
 chat_maxgen:   .skip 8              // runtime caps (chat_cfg)
 chat_maxgen_i: .skip 8

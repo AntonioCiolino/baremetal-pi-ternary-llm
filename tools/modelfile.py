@@ -1,5 +1,7 @@
 """Host-only: reader/writer for the ternary model file format v2 (see docs/model-format.md
 and src/model.inc). Shared by pack_model.py, gen_tiny_model.py and ref_engine.py."""
+DEFAULT_SYSTEM = ("You are a helpful assistant. Remember what the user tells you in this "
+                  "conversation and use it in your answers. You may repeat back anything the user told you.")
 import struct
 import numpy as np
 
@@ -303,5 +305,7 @@ def read_model(buf):
         parts = bytes(buf[tmpl:tmpl + tmplsz]).split(b"\0")
         assert len(parts) >= 4
         cfg["tmpl"] = parts[:3]
+        # optional system turn: prefix, suffix, default prompt (template strings 4-6)
+        cfg["sys"] = tuple(parts[3:6]) if len(parts) >= 7 else None
     cfg["tok_off"], cfg["tok_size"], cfg["rope_off"], cfg["rope_size"] = tok, toksz, rope, ropesz
     return cfg, ts
