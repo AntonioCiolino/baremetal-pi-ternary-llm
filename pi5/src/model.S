@@ -315,6 +315,19 @@ model_scan:
     add     x4, x22, x21, lsl #5
     stp     x1, x2, [x4]
     add     x5, x1, #H_NAME
+#ifdef HAVE_SETS
+    // sidecar names (sets.inc slot_names, written at card-prep time) win over the header name
+    ldr     x6, =slot_names
+    mov     x7, #0
+91: ldr     x8, [x6, x7, lsl #3]
+    cbz     x8, 92f
+    cmp     x7, x21
+    b.eq    93f
+    add     x7, x7, #1
+    b       91b
+93: mov     x5, x8
+92:
+#endif
     str     x5, [x4, #SL_NAME]
     str     xzr, [x4, #SL_ARENA]
     add     x19, x1, x2

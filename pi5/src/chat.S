@@ -1022,7 +1022,7 @@ chat_model_cmd:
     ldr     x24, [x24]
     mov     x23, #0
 7:  cmp     x23, x24
-    b.hs    80f
+    b.hs    60f                     // not loaded here: look in the other sets of the card
     ldr     x1, =slot_tab
     add     x1, x1, x23, lsl #5
     ldr     x1, [x1, #SL_NAME]
@@ -1059,7 +1059,7 @@ chat_model_cmd:
     ldr     x24, [x24]
     mov     x23, #0
 21: cmp     x23, x24
-    b.hs    91f
+    b.hs    70f                     // then the models of the other sets
     mov     w0, w23
     bl      uart_put_dec
     mov     w0, #' '
@@ -1100,6 +1100,65 @@ chat_model_cmd:
     bl      uart_puts
     add     x23, x23, #1
     b       21b
+60:
+#ifdef HAVE_SETS
+    // set_tab (sets.inc, written by scripts/prep-sd-pi5-multi.sh): {name, partition}, 0 ends it.
+    // A model of another set: print it and reboot into that card partition (/reboot N).
+    ldr     x24, =set_tab
+61: ldr     x1, [x24]
+    cbz     x1, 80f
+    ldr     x2, [x24, #8]
+    cmp     x2, #SET_CURRENT
+    b.eq    64f
+    mov     x3, #0
+62: cmp     x3, x22
+    b.hs    63f
+    ldrb    w4, [x19, x3]
+    ldrb    w5, [x1, x3]
+    cmp     w4, w5
+    b.ne    64f
+    add     x3, x3, #1
+    b       62b
+63: ldrb    w5, [x1, x3]
+    cbnz    w5, 64f
+    adr     x0, m_setgo
+    bl      uart_puts
+    ldr     x0, [x24]
+    bl      uart_puts
+    adr     x0, m_nl
+    bl      uart_puts
+    ldr     x0, [x24, #8]
+    b       reboot_partition        // never returns
+64: add     x24, x24, #16
+    b       61b
+#endif
+    b       80f
+70:
+#ifdef HAVE_SETS
+    adr     x0, m_sets              // "other sets:" name[partition] ...
+    bl      uart_puts
+    ldr     x24, =set_tab
+71: ldr     x1, [x24]
+    cbz     x1, 73f
+    ldr     x2, [x24, #8]
+    cmp     x2, #SET_CURRENT
+    b.eq    72f
+    mov     w0, #' '
+    bl      uart_putc
+    ldr     x0, [x24]
+    bl      uart_puts
+    mov     w0, #'['
+    bl      uart_putc
+    ldr     x0, [x24, #8]
+    bl      uart_put_dec
+    mov     w0, #']'
+    bl      uart_putc
+72: add     x24, x24, #16
+    b       71b
+73: adr     x0, m_nl
+    bl      uart_puts
+#endif
+    b       91f
 80: adr     x0, m_modeluse
     bl      uart_puts
     b       91f
@@ -1915,6 +1974,8 @@ m_nl:       .asciz "\r\n"
 m_modelN:   .asciz "model"
 m_modelis:  .asciz "model: "
 m_active:   .asciz " (active)"
+m_setgo:    .asciz "in another set, rebooting: "
+m_sets:     .asciz "other sets (/model NAME reboots into it):"
 m_ctxs:     .asciz " ctx="
 m_modeluse: .asciz "usage: /model [N|NAME]\r\n"
 m_modelfail: .asciz "model switch failed\r\n"
@@ -1969,6 +2030,11 @@ m_fimuse:   .asciz "usage: /fimmax [N]\r\n"
 #ifdef CHAT_TRACE
 m_tp:       .asciz "CHAT prompt:"
 m_tg:       .asciz "CHAT gen:"
+#endif
+#ifdef HAVE_SETS
+.global slot_names
+.balign 8
+#include "sets.inc"
 #endif
 .section .bss
 .balign 16

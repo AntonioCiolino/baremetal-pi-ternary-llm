@@ -639,9 +639,9 @@ g_prep() {
     pr() { PI5_FW_DIR="$d/fw" PI5_BUILD="$d/b" sh scripts/prep-sd-pi5.sh "$d/card" --dry-run "$@"; }
     A=$T/tiny-instruct.bin; Bm=$T/tiny-qwen2.bin
     if pr --model "$A" --model "$Bm" >"$out" 2>&1 \
-        && grep -q "initramfs model0.bin,model1.bin 0x00800000" "$out" \
-        && grep -q "would: cp $A $d/card/model0.bin" "$out" && grep -q "would: dd .*model0.bin.*seek=2097152" "$out" \
-        && grep -q "would: cp $Bm $d/card/model1.bin" "$out" && ! grep -q "would: dd .*model1.bin" "$out" \
+        && grep -q "initramfs m0.bin,m1.bin 0x00800000" "$out" \
+        && grep -q "would: cp $A $d/card/m0.bin" "$out" && grep -q "would: dd .*m0.bin.*seek=2097152" "$out" \
+        && grep -q "would: cp $Bm $d/card/m1.bin" "$out" && ! grep -q "would: dd .*m1.bin" "$out" \
         && pr --model "$A" >"$d/one.txt" 2>&1 && grep -q "initramfs model.bin 0x00800000" "$d/one.txt" \
         && grep -q "would: cp $A $d/card/model.bin" "$d/one.txt" \
         && ! pr --model "$A" --model "$Bm" --split 1 >"$d/split.txt" 2>&1 && grep -q "cannot be combined" "$d/split.txt"; then

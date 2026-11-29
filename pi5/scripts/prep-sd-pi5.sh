@@ -16,7 +16,7 @@
 #
 # --model FILE   packed model (default: TinyLlama-1.1B-Chat.bin on FastDisk). Repeat it to put
 #                several models on the card (up to 8, e.g. a chat and a coder model): each file is
-#                zero padded to a multiple of 2 MiB on the card, written as model0.bin, model1.bin, ...
+#                zero padded to a multiple of 2 MiB on the card, written as m0.bin, m1.bin, ...
 #                and listed in one initramfs line; the kernel finds them back to back and /model
 #                switches between them (docs/commands.md). Not combinable with --split.
 #                --no-model: banner and self-test only (bring-up stage 1).
@@ -24,6 +24,9 @@
 #                initramfs line (the firmware concatenates them). The line must stay under 80 characters.
 # --pin-test     GPIO14 toggle test: LED off 1 s, LED on 10 s while pin 8 toggles 10 ms / 10 ms (src/pintest.S).
 # --hdr-diag     header UART diagnostic: software serial at 9600 on pin 8 (src/hdrdiag.S).
+# --sets-inc F --set-current N   multi-set card (scripts/prep-sd-pi5-multi.sh): F is a sets.inc file
+#                built into the kernel: slot_names (this partition's models, in --model order) and
+#                set_tab {name, partition} for the other partitions. N = this partition's /reboot number.
 # --led-diag     blink the green ACT LED at each boot stage (src/leddiag.S): bring-up without a console.
 # --ram-mb N     RAM the kernel uses, rebuilt with -DRAM_MB_SET=N (default 8128: an 8 GB board minus 64 MB; use 3072 on a 4 GB board).
 # --single-core  build with -DSINGLE_CORE (timing comparison only).
@@ -34,11 +37,14 @@ set -e
 cd "$(dirname "$0")/.." || exit 1
 FD=/Volumes/FastDisk/ai/bitnet-baremetal
 MODELS=""; NOMODEL=0
+SETCUR=""; SETSINC=""
 SPLIT=0; RAM=8128; CFLAGS=""; DRY=0; TARGET=""; HDR=1
 while [ $# -gt 0 ]; do
     case $1 in
         --model) MODELS="$MODELS${MODELS:+
 }$2"; shift 2 ;;
+        --set-current) SETCUR=$2; shift 2 ;;
+        --sets-inc) SETSINC=$2; shift 2 ;;
         --no-model) NOMODEL=1; shift ;;
         --split) SPLIT=$2; shift 2 ;;
         --ram-mb) RAM=$2; shift 2 ;;
@@ -93,6 +99,10 @@ fi
 export PATH="/opt/homebrew/bin:$(brew --prefix llvm 2>/dev/null)/bin:$(brew --prefix lld 2>/dev/null)/bin:$PATH"
 B=${PI5_BUILD:-build/sd-pi5}
 [ $HDR = 0 ] && CFLAGS="$CFLAGS -DHDR_OFF"
+if [ -n "$SETSINC" ]; then
+    [ -f "$SETSINC" ] && [ "$(basename "$SETSINC")" = sets.inc ] || { echo "--sets-inc must name an existing sets.inc" >&2; exit 2; }
+    CFLAGS="$CFLAGS -DHAVE_SETS -DSET_CURRENT=${SETCUR:-0} -I$(cd "$(dirname "$SETSINC")" && pwd)"
+fi
 rm -rf "$B"
 make PLATFORM=pi5 BUILD=$B EXTRA_CFLAGS="-DRAM_MB_SET=$RAM $CFLAGS" >/dev/null
 MB=$(make -s PLATFORM=pi5 BUILD=$B print-consts | sed -n 's/^MODEL_BASE=//p')
@@ -119,7 +129,7 @@ fi
 NAMES=""
 if [ "$NMODELS" -gt 1 ]; then
     i=0
-    while [ "$i" -lt "$NMODELS" ]; do NAMES="$NAMES${NAMES:+,}model$i.bin"; i=$((i + 1)); done
+    while [ "$i" -lt "$NMODELS" ]; do NAMES="$NAMES${NAMES:+,}m$i.bin"; i=$((i + 1)); done
 elif [ -n "$MODEL" ]; then
     if [ "$SPLIT" -gt 0 ]; then
         mkdir -p "$B/split"
@@ -155,10 +165,10 @@ run cp "$B/config.txt" "$TARGET/config.txt"
 if [ "$NMODELS" -gt 1 ]; then
     i=0
     while IFS= read -r m; do
-        run cp "$m" "$TARGET/model$i.bin"
+        run cp "$m" "$TARGET/m$i.bin"
         if [ $((i + 1)) -lt "$NMODELS" ]; then       # zero pad so the next file starts on a 2 MiB boundary
             sz=$(wc -c < "$m" | tr -d ' ')
-            run dd if=/dev/null of="$TARGET/model$i.bin" bs=1 seek="$(pad2m "$sz")" count=0 2>/dev/null
+            run dd if=/dev/null of="$TARGET/m$i.bin" bs=1 seek="$(pad2m "$sz")" count=0 2>/dev/null
         fi
         i=$((i + 1))
     done <<EOF

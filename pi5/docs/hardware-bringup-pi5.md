@@ -180,8 +180,8 @@ switches between models resident on one card (stage 5), not partitions.
 FD=/Volumes/FastDisk/ai/bitnet-baremetal
 scripts/prep-sd-pi5.sh /Volumes/BOOT --model $FD/Qwen2.5-Coder-7B.bin --model $FD/Qwen3-4B-Instruct-2507.bin
 ```
-This writes `model0.bin` (coder, 4,294,967,296 bytes) and `model1.bin` (chat, 2,273,312,768 bytes) and one line
-`initramfs model0.bin,model1.bin 0x00800000` in `config.txt`. Expected at boot (as under QEMU virt): `MODEL ok`
+This writes `m0.bin` (coder, 4,294,967,296 bytes) and `m1.bin` (chat, 2,273,312,768 bytes) and one line
+`initramfs m0.bin,m1.bin 0x00800000` in `config.txt`. Expected at boot (as under QEMU virt): `MODEL ok`
 lines, `ctx=0/4096`. Then on the board:
 ```
 > /bench                              (kernel rows: ternary sdot, i4 sdot; note the 4-core DRAM rows)
@@ -233,7 +233,7 @@ All of these come from documents, device trees or QEMU. None was observed on a P
 8. `ldaxr` + `wfe` / `sev` wakes the cores correctly (worked on QEMU; `-DSMP_SPIN` is the fallback).
 9. Four A76 cores at full load do not throttle badly without a heatsink or fan.
 10. The firmware wants `bcm2712-rpi-5-b.dtb` on the card even though the kernel ignores the tree.
-11. The firmware loads a 6.6 GB chain (`model0.bin,model1.bin`, 7B coder + 4B chat) into RAM below the 7104 MiB window.
+11. The firmware loads a 6.6 GB chain (`m0.bin,m1.bin`, 7B coder + 4B chat) into RAM below the 7104 MiB window.
 12. `sdot` (Armv8.2 dot product) runs on the real A76 as under QEMU; only QEMU has produced the integers so far.
 13. The UART keeps up with a pasted `/fim` block at 115200 with the client's pacing.
 
@@ -262,3 +262,21 @@ How it was found (no debug UART; LED stage blinks and ESP32 pulse timing, see th
   0x40030000 answers; harmless, the UART check decides.
 Diagnostic builds kept for later bring-up: `--led-diag` (ACT LED stage blinks, `U` probe),
 `--pin-test` (GPIO14/15 override toggle), `--hdr-diag` (software serial 9600 on GPIO14).
+
+## Multi-set card: all models, /model across sets
+`scripts/prep-sd-pi5-multi.sh /dev/diskN` ERASES the card (refuses anything that is not removable SD media)
+and writes three FAT32 partitions, each a full boot partition whose models are loaded together:
+| Partition (`/reboot` N) | Models (slot names) | Size |
+|---|---|---|
+| 1 (0, cold boot) | coder7b (Qwen2.5-Coder-7B), chat4b (Qwen3-4B-Instruct-2507) | ~6.6 GB |
+| 2 (2) | coder15, chat17 (Qwen3-1.7B), coder05, coder05i (Qwen2.5-Coder-0.5B base / instruct) | ~2.6 GB |
+| 3 (3) | falconcoder, falcon3b, falcon1b, bitnet, trilm560, trilm830, tinyllama | ~4.0 GB |
+Names live in the kernel, not in the model files: each partition's kernel is built with a generated
+`sets.inc` (`slot_names` for its own models in load order, `set_tab` {name, partition} for the rest;
+`-DHAVE_SETS -DSET_CURRENT=N`, `prep-sd-pi5.sh --sets-inc F --set-current N`). `/model` lists the loaded
+models and `other sets (/model NAME reboots into it): ...[N]`; `/model NAME` switches instantly within
+the set and otherwise prints `in another set, rebooting: NAME` and does `/reboot N`. On the Pi 5
+`/reboot N` writes N into the BCM2712 power-manager PM_RSTS partition field (CPU 0x10_7d20_0000, same
+registers as the BCM2835) and fires the watchdog; if the board still runs 250 ms later it falls back to
+PSCI SYSTEM_RESET. Tested under QEMU virt (listing, cross-set reboot); on hardware unverified: the PM
+watchdog reset, the bootloader booting partition N, and loading the 6.6 GB set.
