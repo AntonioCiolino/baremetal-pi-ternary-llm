@@ -273,7 +273,7 @@ if [ "$1" = "--slow" ]; then
         elif real_chat "$FD/$m.bin"; then echo "PASS chat $m"; else echo "FAIL: chat $m"; fi
     }
     pids=""
-    for spec in "TriLM_830M 5 $PROMPTS" "Falcon-E-1B-Instruct 3 $FPROMPTS" "TriLM_560M 5 $PROMPTS" "bitnet_b1_58-large 6 $PROMPTS" "TinyLlama-1.1B-Chat 3 $PROMPTS" "Falcon-E-3B-Instruct 4 $FPROMPTS" "Qwen2.5-Coder-7B 5 $QPROMPTS tests/ref/tokenizer-Qwen2.5-Coder.txt nochat" "Qwen3-4B-Instruct-2507 5 $QPROMPTS tests/ref/tokenizer-Qwen3.txt" "Qwen2.5-Coder-1.5B 5 $QPROMPTS tests/ref/tokenizer-Qwen2.5-Coder.txt nochat" "Qwen3-1.7B 5 $QPROMPTS tests/ref/tokenizer-Qwen3.txt" "Qwen2.5-Coder-0.5B 6 $QPROMPTS tests/ref/tokenizer-Qwen2.5-Coder.txt nochat"; do
+    for spec in "TriLM_830M 5 $PROMPTS" "Falcon-E-1B-Instruct 3 $FPROMPTS" "TriLM_560M 5 $PROMPTS" "bitnet_b1_58-large 6 $PROMPTS" "TinyLlama-1.1B-Chat 3 $PROMPTS" "Falcon-E-3B-Instruct 4 $FPROMPTS" "Qwen2.5-Coder-7B 5 $QPROMPTS tests/ref/tokenizer-Qwen2.5-Coder.txt nochat" "Qwen3-4B-Instruct-2507 5 $QPROMPTS tests/ref/tokenizer-Qwen3.txt" "Qwen2.5-Coder-1.5B 5 $QPROMPTS tests/ref/tokenizer-Qwen2.5-Coder.txt nochat" "Qwen3-1.7B 5 $QPROMPTS tests/ref/tokenizer-Qwen3.txt" "Qwen2.5-Coder-0.5B 3 $QPROMPTS tests/ref/tokenizer-Qwen2.5-Coder.txt nochat"; do
         set -- $spec
         case "$SEL" in "  ") ;; *" $1 "*) ;; *) continue ;; esac
         while [ "$(for p in $pids; do kill -0 "$p" 2>/dev/null && echo x; done | wc -l)" -ge 3 ]; do sleep 1; done

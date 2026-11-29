@@ -1,0 +1,36 @@
+PASS tokenizer bitnet_b1_58-large
+PASS greedy bitnet_b1_58-large: 6 matches (documented minimum 6)
+PASS chat sentence-stop mutation detected
+PASS chat bitnet_b1_58-large
+PASS tokenizer TriLM_560M
+PASS greedy TriLM_560M: 5 matches (documented minimum 5)
+PASS chat sentence-stop mutation detected
+PASS chat TriLM_560M
+PASS tokenizer TriLM_830M
+PASS greedy TriLM_830M: 5 matches (documented minimum 5)
+SKIP chat sentence-stop mutation: the stop rule does not change this model's reply
+PASS chat TriLM_830M
+PASS tokenizer Falcon-E-1B-Instruct
+PASS greedy Falcon-E-1B-Instruct: 3 matches (documented minimum 3)
+PASS chat Falcon-E-1B-Instruct
+PASS tokenizer TinyLlama-1.1B-Chat
+PASS greedy TinyLlama-1.1B-Chat: 3 matches (documented minimum 3)
+PASS chat TinyLlama-1.1B-Chat
+PASS tokenizer Falcon-E-3B-Instruct
+PASS greedy Falcon-E-3B-Instruct: 4 matches (documented minimum 4)
+PASS chat Falcon-E-3B-Instruct
+PASS tokenizer Qwen2.5-Coder-7B
+PASS greedy Qwen2.5-Coder-7B: 5 matches (documented minimum 5)
+SKIP chat Qwen2.5-Coder-7B: FIM base model (see --fim-real)
+PASS tokenizer Qwen3-4B-Instruct-2507
+PASS greedy Qwen3-4B-Instruct-2507: 5 matches (documented minimum 5)
+PASS chat Qwen3-4B-Instruct-2507
+PASS tokenizer Qwen2.5-Coder-1.5B
+PASS greedy Qwen2.5-Coder-1.5B: 5 matches (documented minimum 5)
+SKIP chat Qwen2.5-Coder-1.5B: FIM base model (see --fim-real)
+PASS tokenizer Qwen3-1.7B
+PASS greedy Qwen3-1.7B: 5 matches (documented minimum 5)
+PASS chat Qwen3-1.7B
+PASS tokenizer Qwen2.5-Coder-0.5B
+FAIL: greedy Qwen2.5-Coder-0.5B: 3 matches, documented minimum 6
+SKIP chat Qwen2.5-Coder-0.5B: FIM base model (see --fim-real)

@@ -1,0 +1,3 @@
+PASS tokenizer Qwen2.5-Coder-0.5B
+PASS greedy Qwen2.5-Coder-0.5B: 3 matches (documented minimum 3)
+SKIP chat Qwen2.5-Coder-0.5B: FIM base model (see --fim-real)
