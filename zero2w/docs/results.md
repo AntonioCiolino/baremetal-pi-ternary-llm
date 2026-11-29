@@ -45,7 +45,14 @@ Four cores, `gpu_mem=16`, serial console at 115200.
     16-entry `tbl` tables that give the int8 weights of blocks 0/1 and 2/3, then `smlal`/`smlal2`
     into eight 16-bit accumulators (widened every 128 groups). 14 NEON operations per 64 weights
     instead of 26. Same integer result (211 self-test cases; flipping a table entry fails 65).
-    `/bench`: `ternary L1` is v4, `ternary v3 L1` the previous default. Board figures pending.
+    `/bench` on the board (2026-11-29, 1000 MHz): `ternary L1` (v4) 577 / 2304 MB/s (1 / 4 cores),
+    v3 334 / 1338 (1.72x); `ternary DRAM` 557 / 1849 MB/s (v3 1312), memory read 1809 / 1824 MB/s, so
+    the 4-core kernel now streams the model at the memory read rate; `matvec up` 1678 MB/s (was 1272).
+    Falcon long reply: 3.1 tok/s (`prompt 24 tok 7226 ms, reply 432 tok 138933 ms`), per forward
+    320 ms = ternary 254 + attention 25.7 + head 28.5 + rest 11.7 (was 378 = 303 + 34.8 + 28.5 + 11.7
+    at a longer context). The ternary matvecs move about 1600 MB/s, about 88% of the read rate: the
+    engine is now memory-bound. `/clock` after it: 61.2 C, 1000 MHz, flags 0. Short Falcon turns
+    3.3 tok/s; after `/clear` a turn fed 16 of 61 prompt ids (system-turn cache) in 4.8 s.
   - system-turn KV cache (instruct models): `/clear` keeps the KV rows of [BOS] + system turn,
     the next turn skips feeding them (about 48 of the 60 prompt tokens of a first Falcon turn).
     Replies equal a full re-feed (`make test-llm` group chat-system, mutation `-DSYSC_MUTATE`).
