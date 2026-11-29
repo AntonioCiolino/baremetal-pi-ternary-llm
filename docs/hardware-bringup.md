@@ -47,10 +47,12 @@ Expected on the serial terminal within a few seconds of power-on:
 Hello from bare-metal Pi Zero 2 W
 NEON OK
 SMP cores=4
-MODEL none
-PASS ... (about 210 lines)
+MODEL invalid
+PASS ... (210 lines)
 SELFTEST PASS
 ```
+- `MODEL invalid` is normal here: real RAM is not zeroed, so the bytes at 0x00800000 are garbage
+  (QEMU zeroes RAM and prints `MODEL none`). Verified on hardware 2026-11-28: 210 PASS, SELFTEST PASS.
 - Nothing at all: swap the TX/RX wires, check GND, check the terminal is at 115200. Then
   `--debug-fw`: the firmware prints its own boot log (which files it loads) on the same UART before
   our kernel starts. No firmware log either means the card or the firmware files are the problem.
@@ -68,10 +70,12 @@ Expected after the self-test: `MODEL ok size=...`, `ctx=0/2048`, then the `> ` p
 > The capital of France is
  Paris.
 ```
-- `MODEL none` although the file is on the card: the firmware did not load it. Retry with
+- `MODEL invalid` (or `MODEL none`) although the file is on the card: on hardware a file the
+  firmware did not load shows as `invalid` (RAM is not zeroed). Check the file size on the card
+  first; if it matches, the firmware did not load it. Retry with
   `--split 128` (several files, concatenated by the firmware). If that also fails, the total size is
   the limit: report it (the fallback is building with `-DMODEL_LINKED`).
-- `MODEL invalid`: the file was loaded but is wrong or truncated (compare its size).
+  A truncated or stale-format file also gives `invalid`; repack with the current tools/pack_model.py.
 
 ### 3. Falcon-E-1B-Instruct (453 MB, instruct model)
 ```
