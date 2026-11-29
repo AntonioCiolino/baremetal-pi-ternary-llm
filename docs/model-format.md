@@ -78,8 +78,9 @@ Roles: 0 token embedding, 1 output head (absent when tied), 2 final norm, 3 atte
 norm, 4 q, 5 k, 6 v, 7 o, 8 FFN norm, 9 gate (absent when not gated), 10 up, 11 down,
 12 attention sub-norm (before o), 13 FFN sub-norm (before down; absent without flag bit1).
 Embedding and head are INT8 with row scales (`max|row|/127`), or INT4 with group scales (Falcon). Norms are F32. q/k/v/o/gate/up/down
-are TERN2. Shapes: q is (n_heads*head_dim, hidden), k and v (n_kv_heads*head_dim, hidden),
+are TERN2, or INT8 with per-row scales when `act_bits` is 0 (conventional models such as TinyLlama; the type is per tensor, `engine_init` accepts either for these seven roles in that case, with row stride = cols rounded up to 64). With `act_bits` 8 the layer tensors must be TERN2. Shapes: q is (n_heads*head_dim, hidden), k and v (n_kv_heads*head_dim, hidden),
 o (hidden, n_heads*head_dim), gate and up (ffn, hidden), down (hidden, ffn), embedding (vocab, hidden).
+Example, TinyLlama-1.1B-Chat-v1.0 (`pack_model.py --quant int8 --arch llama`, 1,103,322,496 bytes, 201 tensors): `n_layers 22, hidden 2048, ffn 5632, n_heads 32, n_kv_heads 4, head_dim 64, vocab 32000, ctx_len 2048, rope_theta 10000, norm_eps 1e-5, flags GATED (untied head, no sub-LN), act_bits 0, tok_kind 0, bos 1, eos 2`. Embedding, head and all 154 layer matmul tensors INT8 with row scales, 45 F32 norms (2 per layer plus the final one), chat block kind 1 with stop id 2 and the zephyr template strings.
 The packer writes global tensors first, then layers in order; the engine finds tensors with
 `model_find_tensor(id)` (linear search) or by walking the table, and should cache the pointers.
 

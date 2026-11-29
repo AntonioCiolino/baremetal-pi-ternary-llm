@@ -3,6 +3,8 @@
   pack_model.py HF_DIR OUT.bin --gguf MODEL.gguf [--quant bitnet|exact] [--no-rope]
   pack_model.py HF_DIR OUT.bin --quant falcon --tokenizer-json HF_DIR/tokenizer.json
         [--embed int4g64|int8] [--ctx 2048] [--instruct chatml] [--bf16-dir DIR]
+  pack_model.py HF_DIR OUT.bin --quant int8 --arch llama (--gguf MODEL.gguf | --spm tokenizer.model)
+        [--ctx 2048] [--instruct zephyr] [--system TEXT]
 HF_DIR holds config.json and model.safetensors. The BitNet GGUF builder provides the
 tokenizer (tokens, scores, types, merges) and is read with gguf-py:
   PYTHONPATH=/Users/antoniociolino/bitnet/BitNet/3rdparty/llama.cpp/gguf-py
@@ -23,6 +25,19 @@ Run from the FastDisk venv. Output goes to /Volumes/FastDisk/ai/bitnet-baremetal
                  The chat template renders no BOS, so the header bos id is -1 for Falcon.
                  It also writes the system turn ('<|im_start|>system\n' / '<|im_end|>\n') and a
                  default system prompt (--system TEXT, '' for none) as template strings 4-6.
+ --quant int8   conventional model (act_bits 0: float activations, no ternary), --arch llama
+                 = HF LlamaForCausalLM (TinyLlama-1.1B-Chat): every layer matmul tensor
+                 (q, k, v, o, gate, up, down) is INT8 with a per-row scale (max|row|/127, as for
+                 the embedding), norms f32, embedding and head INT8 (head untied unless the
+                 config ties it), gated MLP, no sub-LN, SentencePiece tokenizer (kind 0, bos and
+                 eos from config.json), rope_theta and rms_norm_eps from config.json. HF Llama
+                 weights are already NEOX split-halves (rotate_half), so q/k are not permuted.
+                 Tokenizer source: --gguf (tokens, scores, types of a GGUF made by llama.cpp's
+                 convert_hf_to_gguf.py --vocab-only) or --spm (the SentencePiece tokenizer.model
+                 read directly; same pieces, scores and types as the GGUF, needed when the local
+                 llama.cpp converter and its gguf-py disagree). --instruct zephyr writes the chat
+                 block: stop = eos id, template '<|user|>\\n' / '</s>\\n<|assistant|>\\n' / '\\n',
+                 system turn '<|system|>\\n' / '</s>\\n' and the default prompt (--system).
 Layout choices (docs/model-format.md): norms f32, embedding and head int8 with per-row f32
 scale (scale = max|row|/127), ternary rows packed 00=0 01=+1 11=-1, RoPE cos/sin table f32."""
 import argparse, json, os, sys
@@ -185,21 +200,97 @@ def pack_falcon(a):
     data = w.build()
     open(a.out, "wb").write(data)
     print(f"wrote {a.out}: {len(data)} bytes ({len(data)/2**20:.2f} MiB), {len(w.tensors)} tensors")
+def spm_tokenizer(path):
+    """SentencePiece tokenizer.model -> tokens (bytes), scores, types (llama.cpp token_type
+    values: NORMAL 1, UNKNOWN 2, CONTROL 3, USER_DEFINED 4, UNUSED 5, BYTE 6)."""
+    import sentencepiece as spm
+    sp = spm.SentencePieceProcessor(model_file=path)
+    toks, sc, ty = [], [], []
+    for i in range(sp.get_piece_size()):
+        toks.append(sp.id_to_piece(i).encode())
+        sc.append(float(sp.get_score(i)))
+        t = (mf.TOK_UNKNOWN if sp.is_unknown(i) else mf.TOK_CONTROL if sp.is_control(i)
+             else mf.TOK_UNUSED if sp.is_unused(i) else mf.TOK_BYTE if sp.is_byte(i) else mf.TOK_NORMAL)
+        ty.append(t)
+    return toks, sc, ty
+def pack_llama(a):
+    cj = json.load(open(os.path.join(a.hf_dir, "config.json")))
+    assert cj["architectures"] == ["LlamaForCausalLM"], cj["architectures"]
+    assert cj.get("hidden_act", "silu") == "silu" and not cj.get("rope_scaling")
+    assert not cj.get("attention_bias", False) and not cj.get("mlp_bias", False)
+    f = safe_open(os.path.join(a.hf_dir, "model.safetensors"), "pt")
+    keys = set(f.keys())
+    L, H, NH = cj["num_hidden_layers"], cj["hidden_size"], cj["num_attention_heads"]
+    tied = bool(cj.get("tie_word_embeddings", False)) or "lm_head.weight" not in keys
+    if a.spm:
+        toks, sc, ty = spm_tokenizer(a.spm)
+    else:
+        toks, sc, ty, mg = gguf_tokenizer(a.gguf)
+        assert not mg, "GGUF has BPE merges: not a SentencePiece Llama tokenizer"
+    assert len(toks) == cj["vocab_size"], (len(toks), cj["vocab_size"])
+    ctx = min(a.ctx or 2048, cj["max_position_embeddings"])
+    eos = cj["eos_token_id"]
+    chat = None
+    if a.instruct:
+        chat = dict(kind=1, stop=eos, strings=[b"<|user|>\n", b"</s>\n<|assistant|>\n", b"\n",
+                                               b"<|system|>\n", b"</s>\n", a.system.encode()])
+    cfg = dict(n_layers=L, hidden=H, ffn=cj["intermediate_size"], n_heads=NH,
+               n_kv_heads=cj.get("num_key_value_heads", NH), head_dim=cj.get("head_dim", H // NH),
+               vocab=cj["vocab_size"], ctx_len=ctx, rope_theta=float(cj.get("rope_theta", 10000.0)),
+               norm_eps=float(cj.get("rms_norm_eps", 1e-5)),
+               flags=mf.FLAG_GATED | (mf.FLAG_TIED if tied else 0), act_bits=0, act_kind=0,
+               tok_kind=0, bos=cj["bos_token_id"], eos=eos, unk=0)
+    w = mf.Writer(cfg)
+    def get(k):
+        return f.get_tensor(k).float().numpy()
+    q, s = int8_rows(get("model.embed_tokens.weight"))
+    w.add_int8(mf.GLOBAL, mf.R_EMBD, q, s)
+    if not tied:
+        q, s = int8_rows(get("lm_head.weight"))
+        w.add_int8(mf.GLOBAL, mf.R_OUTPUT, q, s)
+    w.add_f32(mf.GLOBAL, mf.R_FNORM, get("model.norm.weight"))
+    for l in range(L):
+        p = f"model.layers.{l}."
+        w.add_f32(l, mf.R_ANORM, get(p + "input_layernorm.weight"))
+        for name in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj"):
+            q, s = int8_rows(get(p + name + ".weight"))
+            w.add_int8(l, LIN[name], q, s)
+        w.add_f32(l, mf.R_FFNNORM, get(p + "post_attention_layernorm.weight"))
+        for name in ("mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"):
+            q, s = int8_rows(get(p + name + ".weight"))
+            w.add_int8(l, LIN[name], q, s)
+        print(f"layer {l} packed", flush=True)
+    w.tok = mf.tok_blob(toks, sc, ty, [], kind=0, added=[i for i, t in enumerate(ty) if t in (mf.TOK_UNKNOWN, mf.TOK_CONTROL)])
+    w.rope = mf.rope_table(ctx, cfg["head_dim"], cfg["rope_theta"])
+    w.chat = chat
+    data = w.build()
+    open(a.out, "wb").write(data)
+    print(f"wrote {a.out}: {len(data)} bytes ({len(data)/2**20:.2f} MiB), {len(w.tensors)} tensors")
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("hf_dir")
     ap.add_argument("out")
     ap.add_argument("--gguf")
-    ap.add_argument("--quant", choices=("bitnet", "exact", "falcon"), required=True)
+    ap.add_argument("--quant", choices=("bitnet", "exact", "falcon", "int8"), required=True)
+    ap.add_argument("--arch", choices=("llama",))
+    ap.add_argument("--spm", help="SentencePiece tokenizer.model (--quant int8 --arch llama)")
     ap.add_argument("--no-rope", action="store_true")
     ap.add_argument("--embed", choices=("int4g64", "int8"), default="int4g64")
     ap.add_argument("--ctx", type=int, default=0)
     ap.add_argument("--tokenizer-json")
-    ap.add_argument("--instruct", choices=("chatml",))
+    ap.add_argument("--instruct", choices=("chatml", "zephyr"))
     ap.add_argument("--system", default=mf.DEFAULT_SYSTEM,
                     help="default system prompt for --instruct (at most 255 bytes, '' for none)")
     ap.add_argument("--bf16-dir")
     a = ap.parse_args()
+    if a.quant == "int8":
+        if a.arch != "llama":
+            ap.error("--quant int8 needs --arch llama")
+        if not (a.gguf or a.spm):
+            ap.error("--quant int8 needs --gguf or --spm for the tokenizer")
+        if a.instruct == "chatml":
+            ap.error("--quant int8 --arch llama uses --instruct zephyr")
+        return pack_llama(a)
     if a.quant == "falcon":
         if not a.tokenizer_json:
             ap.error("--quant falcon needs --tokenizer-json")

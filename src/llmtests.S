@@ -39,7 +39,16 @@ llm_tests:
     add     x21, x21, x0
     add     x19, x19, #40
     b       3b
-4:  bl      t_rows0
+4:  adr     x19, i8f_cases
+    adr     x20, i8f_cases_end
+5:  cmp     x19, x20
+    b.hs    6f
+    mov     x0, x19
+    bl      run_i8f
+    add     x21, x21, x0
+    add     x19, x19, #40
+    b       5b
+6:  bl      t_rows0
     add     x21, x21, x0
     bl      t_quant
     add     x21, x21, x0
@@ -287,6 +296,116 @@ run_i8:
     ldp     x29, x30, [sp], #112
     ret
 
+// run_i8f(x0 = case entry: name, rows, cols, akind, mode) -> x0 failures. Same weights and
+// reference as run_i8, but int8_matvec_f32 takes float activations (the int8 values as
+// floats), so every sum is an exact integer in float and the result must equal
+// float(int dot) * row scale bit for bit. Mode 1: weights end at the guard page, mode 2:
+// the float activations do.
+run_i8f:
+    stp     x29, x30, [sp, #-112]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    stp     x23, x24, [sp, #48]
+    stp     x25, x26, [sp, #64]
+    stp     x27, x28, [sp, #80]
+    ldp     x24, x19, [x0]          // name, rows
+    ldp     x20, x22, [x0, #16]     // cols, akind
+    ldr     x23, [x0, #32]          // mode
+    add     x25, x20, #63
+    and     x25, x25, #-64          // stride
+    ldr     x0, =mv_w8
+    mov     x1, #MV_W8_SZ
+    bl      llt_zero
+    mov     x28, #0
+1:  cmp     x28, x19
+    b.hs    2f
+    ldr     x0, =mv_w8
+    mul     x1, x28, x25
+    add     x0, x0, x1
+    mov     x1, x20
+    mov     x2, x22                 // akind 1: weights -128 too
+    bl      llt_fill_a
+    add     x28, x28, #1
+    b       1b
+2:  ldr     x0, =mv_act
+    mov     x1, x20
+    mov     x2, x22
+    bl      llt_fill_a
+    ldr     x0, =mv_act             // float copy of the activations
+    ldr     x1, =mv_actf
+    mov     x2, x20
+3:  cbz     x2, 4f
+    ldrsb   w3, [x0], #1
+    scvtf   s0, w3
+    str     s0, [x1], #4
+    sub     x2, x2, #1
+    b       3b
+4:  mov     x28, #0
+    ldr     x27, =mv_w8
+    ldr     x26, =mv_want
+5:  cmp     x28, x19
+    b.hs    6f
+    ldr     x0, =mv_act
+    mov     x1, x27
+    mov     x2, x20
+    bl      llt_ref_mul
+    scvtf   s0, w0
+    adr     x9, i8_rs
+    ldr     s1, [x9, x28, lsl #2]
+    fmul    s0, s0, s1
+    str     s0, [x26], #4
+    add     x27, x27, x25
+    add     x28, x28, #1
+    b       5b
+6:  ldr     x21, =mv_w8
+    ldr     x22, =mv_actf
+    sub     x28, x19, #1
+    mul     x28, x28, x25
+    add     x28, x28, x20           // span through the last byte of the last row
+    cmp     x23, #1
+    b.ne    7f
+    ldr     x0, =__guard_end
+    sub     x0, x0, #4096
+    sub     x21, x0, x28
+    mov     x0, x21
+    ldr     x1, =mv_w8
+    mov     x2, x28
+    bl      llt_copy
+    b       8f
+7:  cmp     x23, #2
+    b.ne    8f
+    ldr     x0, =__guard_end
+    sub     x0, x0, #4096
+    lsl     x2, x20, #2
+    sub     x22, x0, x2
+    mov     x0, x22
+    ldr     x1, =mv_actf
+    bl      llt_copy
+8:  ldr     x0, =mv_out
+    mov     x1, #64
+    bl      llt_zero
+    mov     x0, x21
+    mov     x1, x22
+    ldr     x2, =mv_out
+    mov     x3, x19
+    mov     x4, x20
+    adr     x5, i8_rs
+    bl      int8_matvec_f32
+    ldr     x0, =mv_out
+    ldr     x1, =mv_want
+    mov     x2, x19
+    adr     x9, tol_exact
+    ldr     s0, [x9]
+    bl      llt_fcmp
+    mov     x1, x24
+    bl      llt_result
+    ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x23, x24, [sp, #48]
+    ldp     x25, x26, [sp, #64]
+    ldp     x27, x28, [sp, #80]
+    ldp     x29, x30, [sp], #112
+    ret
 // t_rows0: rows == 0 must return without reading any operand (all point at the guard page).
 t_rows0:
     stp     x29, x30, [sp, #-16]!
@@ -311,6 +430,14 @@ t_rows0:
     adr     x9, mv_scales
     ldr     s0, [x9]
     bl      int8_matvec
+    ldr     x0, =__guard_end
+    sub     x0, x0, #4096
+    mov     x1, x0
+    mov     x2, x0
+    mov     x3, #0
+    mov     x4, #5
+    mov     x5, x0
+    bl      int8_matvec_f32
     mov     x0, #0
     adr     x1, n_rows0
     bl      llt_result
@@ -1058,6 +1185,20 @@ i8_cases:
     .quad n_gi8_a,     3, 37,  0, 2
     .quad n_gi8_a64,   2, 64,  0, 2
 i8_cases_end:
+// int8_matvec_f32: name, rows, cols, akind, mode
+i8f_cases:
+    .quad n_f8_1x16,   1, 16,  0, 0
+    .quad n_f8_3x37,   3, 37,  0, 0
+    .quad n_f8_4x100,  4, 100, 0, 0
+    .quad n_f8_2x64,   2, 64,  0, 0
+    .quad n_f8_5x7,    5, 7,   0, 0
+    .quad n_f8_m128,   3, 48,  1, 0
+    .quad n_f8_cols0,  2, 0,   0, 0
+    .quad n_gf8_w,     3, 37,  0, 1
+    .quad n_gf8_w16,   2, 16,  0, 1
+    .quad n_gf8_a,     3, 37,  0, 2
+    .quad n_gf8_a64,   2, 64,  0, 2
+i8f_cases_end:
 // name, in, n, want bytes (+ sentinel), check scale, scale bits (padded to 48 bytes)
 q_cases:
     .quad n_q_ties,  qv0, 8,  qw0, 1
@@ -1119,6 +1260,17 @@ n_ga_3x1:    .asciz "matvec_guard_act_3rows_1blk"
 n_ga_3x5:    .asciz "matvec_guard_act_3rows_5blk"
 n_ga_2x7:    .asciz "matvec_guard_act_2rows_7blk"
 n_rows0:     .asciz "matvec_rows_0_no_access"
+n_f8_1x16:   .asciz "int8_matvec_f32_1x16"
+n_f8_3x37:   .asciz "int8_matvec_f32_3x37"
+n_f8_4x100:  .asciz "int8_matvec_f32_4x100"
+n_f8_2x64:   .asciz "int8_matvec_f32_2x64"
+n_f8_5x7:    .asciz "int8_matvec_f32_5x7"
+n_f8_m128:   .asciz "int8_matvec_f32_w_and_act_-128"
+n_f8_cols0:  .asciz "int8_matvec_f32_cols_0"
+n_gf8_w:     .asciz "int8_matvec_f32_guard_w_3x37"
+n_gf8_w16:   .asciz "int8_matvec_f32_guard_w_2x16"
+n_gf8_a:     .asciz "int8_matvec_f32_guard_act_3x37"
+n_gf8_a64:   .asciz "int8_matvec_f32_guard_act_2x64"
 n_i8_1x16:   .asciz "int8_matvec_1x16"
 n_i8_3x37:   .asciz "int8_matvec_3x37"
 n_i8_4x100:  .asciz "int8_matvec_4x100"
@@ -1212,6 +1364,7 @@ n_i4a16: .asciz "int4_axpy_guard_act_64"
 mv_w8:   .skip MV_W8_SZ
 mv_pk:   .skip MV_PK_SZ
 mv_act:  .skip MV_ACT_SZ
+mv_actf: .skip 1088
 mv_out:  .skip 64
 mv_want: .skip 64
 llt_tmp: .skip 256
