@@ -8,7 +8,7 @@ matched exactly; trailing spaces are stripped.
 |---|---|
 | `/help` | list the commands |
 | `/context` | print the whole current context as text (control tokens print as `<id>`) |
-| `/clear` | empty the context (KV cache, position, penalty history) |
+| `/clear` | empty the context (KV cache, position, penalty history); on instruct models the system turn's KV rows are kept and reused by the next turn, so it is not fed again |
 | `/time` | toggle a per-reply line `time: prompt P tok A ms, reply G tok B ms, T.t tok/s`, followed by `prof: forward F ms = ternary A + attention B + head C + rest D, outside forward E ms` (engine time per stage over the turn, all cores) |
 | `/system`, `/system <text>`, `/system off` | show, set or remove the system prompt (instruct models; setting it clears the context) |
 | `/temp X` | sampling temperature 0..2; 0 is greedy (default); `/temp` alone shows the settings |

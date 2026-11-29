@@ -41,6 +41,15 @@ Four cores, `gpu_mem=16`, serial console at 115200.
   - kernel v3 (default): v2's arithmetic with one 16-bit accumulator per block and sum (8 instead of
     2) and the four blocks interleaved, so the in-order A53 does not wait on the previous `sadalp`.
     Bit-identical. `/bench` prints v1, v2 and v3 (`ternary L1`) side by side.
+  - kernel v4 (default from 2026-11-29): the low and high nibble of each packed byte index two
+    16-entry `tbl` tables that give the int8 weights of blocks 0/1 and 2/3, then `smlal`/`smlal2`
+    into eight 16-bit accumulators (widened every 128 groups). 14 NEON operations per 64 weights
+    instead of 26. Same integer result (211 self-test cases; flipping a table entry fails 65).
+    `/bench`: `ternary L1` is v4, `ternary v3 L1` the previous default. Board figures pending.
+  - system-turn KV cache (instruct models): `/clear` keeps the KV rows of [BOS] + system turn,
+    the next turn skips feeding them (about 48 of the 60 prompt tokens of a first Falcon turn).
+    Replies equal a full re-feed (`make test-llm` group chat-system, mutation `-DSYSC_MUTATE`).
+    The first turn after boot or `/system` still feeds it. `/time` counts only the fed ids.
   - dispatch: core 0 spins on the done count and workers poll for the next job for 500 us before
     `wfi` (`-DSMP_NOSPIN` restores the old waits). `/bench` prints `dispatch` (us per empty job) and
     `matvec up` (the engine's real path on layer 0's up projection, MB/s and us per call).
@@ -83,7 +92,7 @@ Four cores, `gpu_mem=16`, serial console at 115200.
 | `make test` | 211 PASS, `SELFTEST PASS` |
 | `make test-faults` | 11 PASS (10 forbidden accesses plus the `gpu_mem` check) |
 | `make test-model` | 51 PASS |
-| `make test-llm` | 53 PASS in about 5 s |
+| `make test-llm` | 55 PASS in about 5 s |
 | `make test-llm-real` | four real models, about 6 minutes |
 
 ## Model quality against the fp32 reference (QEMU, 6 greedy prompts)

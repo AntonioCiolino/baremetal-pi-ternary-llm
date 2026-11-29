@@ -216,7 +216,8 @@ build_all "build/llm|-DLLM_JOB" "build/llm-1c|-DLLM_JOB -DSINGLE_CORE" "build/ll
     "build/chat-t-notmpl|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOTMPL" "build/chat-full|-DCHAT_TRACE" \
     "build/chat-t-capnostop|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_CAPNOSTOP" \
     "build/chat-t-nosys|-DNO_SELFTEST -DCHAT_TRACE -DCHAT_NOSYS" \
-    "build/chat-t-sampmut|-DNO_SELFTEST -DCHAT_TRACE -DSAMP_MUTATE"
+    "build/chat-t-sampmut|-DNO_SELFTEST -DCHAT_TRACE -DSAMP_MUTATE" \
+    "build/chat-t-syscmut|-DNO_SELFTEST -DCHAT_TRACE -DSYSC_MUTATE"
 "$PY" tools/gen_tiny_model.py --all "$T" || fail "gen_tiny_model.py"
 TOK=1,17,42,99,250,3,7
 NG=8
@@ -390,6 +391,21 @@ g_chat_system() {
         fail "CHAT_NOSYS kernel matched the simulation (system turn not tested)"
     else
         echo "PASS chat system mutation detected"
+    fi
+    # System-turn KV cache: after /clear the system part is not fed again but kept from the KV
+    # cache; replies and ctx must equal the simulation (which feeds everything). /system drops
+    # the cache, the next pos-0 turn rebuilds it with the new text. -DSYSC_MUTATE (position not
+    # advanced past the cached ids on a hit) must not match.
+    SYSC_TURNS="the world|/clear|in a|/clear|hello in|/system be short|of the|/clear|the world"
+    if ct chat-sysc.txt tiny-instruct "$SYSC_TURNS" $CK --maxgen 8 --maxgen-i 12; then
+        echo "PASS chat system-turn cache across /clear and /system"
+    else
+        cat "$T/chat-sysc.txt"; fail "chat system-turn cache"
+    fi
+    if ct chat-sysc-mut.txt tiny-instruct "$SYSC_TURNS" build/chat-t-syscmut/kernel8.img --maxgen 8 --maxgen-i 12; then
+        fail "SYSC_MUTATE kernel matched the simulation (system-turn cache not tested)"
+    else
+        echo "PASS chat system-turn cache mutation detected"
     fi
 }
 g_chat_instructsmall() {

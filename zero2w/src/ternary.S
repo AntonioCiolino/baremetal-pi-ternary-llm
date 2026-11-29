@@ -35,6 +35,7 @@
 .global ternary_dot_packed2
 .global ternary_dot_packed2_v1
 .global ternary_dot_packed2_v2
+.global ternary_dot_packed2_v3
 
 .section .text
 
@@ -86,6 +87,25 @@
     movi    v10.16b, #0
     movi    v11.16b, #0
 .endm
+// v4: add the eight 16-bit accumulators into v0/v1 and clear them.
+.macro bl_widen_v4
+    sadalp  v0.4s, v26.8h
+    sadalp  v1.4s, v27.8h
+    sadalp  v0.4s, v28.8h
+    sadalp  v1.4s, v29.8h
+    sadalp  v0.4s, v30.8h
+    sadalp  v1.4s, v31.8h
+    sadalp  v0.4s, v6.8h
+    sadalp  v1.4s, v7.8h
+    movi    v26.16b, #0
+    movi    v27.16b, #0
+    movi    v28.16b, #0
+    movi    v29.16b, #0
+    movi    v30.16b, #0
+    movi    v31.16b, #0
+    movi    v6.16b, #0
+    movi    v7.16b, #0
+.endm
 .macro ACCUM_CODE act, code
     cmeq    v2.16b, \code, v21.16b
     cmeq    v3.16b, \code, v22.16b
@@ -108,14 +128,89 @@ ternary_dot_i8:
     fmov    w0, s0
     ret
 
-// ternary_dot_packed2 (v3, default): v2's arithmetic (cmtst masks from the packed byte, 16-bit
+// ternary_dot_packed2 (v4, default): decode, then multiply-accumulate. Each packed byte p holds
+// the codes of blocks 0..3 in bit pairs 1:0, 3:2, 5:4, 7:6, so its low nibble carries blocks 0
+// and 1 and its high nibble blocks 2 and 3. Two 16-entry tbl tables map a nibble to the int8
+// weight of its low pair (T0[n] = w(n & 3)) or high pair (T1[n] = w(n >> 2)), w(00) = 0,
+// w(01) = +1, w(11) = -1, w(10) = 0 (reserved). The four weight vectors of a group then go
+// through smlal/smlal2 (int8 x int8 -> int16) into eight 16-bit accumulators. Each lane gets one
+// product (|p| <= 128) per group, so the accumulators are widened into v0/v1 every 128 groups
+// (at most 16384). 14 NEON operations per 64 weights instead of 26 (v3); the integer result is
+// identical. Clobbers x0-x3, v0-v7, v16-v31 (no callee-saved registers, no stack).
+ternary_dot_packed2:
+    movi    v0.16b, #0
+    movi    v1.16b, #0
+    cbz     x2, 5f                      // nblocks == 0: no loads at all
+    adrp    x3, t4_tabs
+    add     x3, x3, :lo12:t4_tabs
+    ldp     q24, q25, [x3]              // T0, T1
+    movi    v23.16b, #0x0f
+    movi    v26.16b, #0
+    movi    v27.16b, #0
+    movi    v28.16b, #0
+    movi    v29.16b, #0
+    movi    v30.16b, #0
+    movi    v31.16b, #0
+    movi    v6.16b, #0
+    movi    v7.16b, #0
+    lsr     x3, x2, #2
+    and     x2, x2, #3
+    cbz     x3, 3f
+4:  ldr     q20, [x1], #16
+    ld1     {v16.16b, v17.16b, v18.16b, v19.16b}, [x0], #64
+    and     v21.16b, v20.16b, v23.16b   // blocks 0, 1
+    ushr    v22.16b, v20.16b, #4        // blocks 2, 3
+    tbl     v2.16b, {v24.16b}, v21.16b
+    tbl     v3.16b, {v25.16b}, v21.16b
+    smlal   v26.8h, v16.8b, v2.8b
+    tbl     v4.16b, {v24.16b}, v22.16b
+    smlal2  v27.8h, v16.16b, v2.16b
+    tbl     v5.16b, {v25.16b}, v22.16b
+    smlal   v28.8h, v17.8b, v3.8b
+    smlal2  v29.8h, v17.16b, v3.16b
+    smlal   v30.8h, v18.8b, v4.8b
+    smlal2  v31.8h, v18.16b, v4.16b
+    smlal   v6.8h, v19.8b, v5.8b
+    smlal2  v7.8h, v19.16b, v5.16b
+    sub     x3, x3, #1
+    tst     x3, #127                    // widen when the remaining count is a multiple of 128
+    b.ne    4b
+    bl_widen_v4
+    cbnz    x3, 4b
+3:  cbz     x2, 6f
+    // Tail: one padded packed group, only the 16 act bytes of each real block.
+    ldr     q20, [x1]
+    and     v21.16b, v20.16b, v23.16b
+    ushr    v22.16b, v20.16b, #4
+    tbl     v2.16b, {v24.16b}, v21.16b
+    tbl     v3.16b, {v25.16b}, v21.16b
+    tbl     v4.16b, {v24.16b}, v22.16b
+    ldr     q16, [x0], #16
+    smlal   v26.8h, v16.8b, v2.8b
+    smlal2  v27.8h, v16.16b, v2.16b
+    cmp     x2, #1
+    b.eq    6f
+    ldr     q17, [x0], #16
+    smlal   v28.8h, v17.8b, v3.8b
+    smlal2  v29.8h, v17.16b, v3.16b
+    cmp     x2, #2
+    b.eq    6f
+    ldr     q18, [x0]
+    smlal   v30.8h, v18.8b, v4.8b
+    smlal2  v31.8h, v18.16b, v4.16b
+6:  bl_widen_v4
+5:  add     v0.4s, v0.4s, v1.4s
+    addv    s0, v0.4s
+    fmov    w0, s0
+    ret
+// ternary_dot_packed2_v3 (default before v4, kept for /bench): v2's arithmetic (cmtst masks from the packed byte, 16-bit
 // sadalp sums of "nonzero" and "-1" activations, dot = nonzero - 2 * minus) with one 16-bit
 // accumulator per block and sum (8 instead of 2) and the four blocks of a group interleaved, so an
 // in-order Cortex-A53 never waits for the previous sadalp. Each accumulator gets one block per group
 // (at most 2*128 per lane), so it is widened every 64 groups (at most 16384). Results are identical to
 // v1/v2. Uses v8-v11 as accumulators: their low halves (d8-d11, callee-saved) are saved on the stack.
 // Clobbers x0-x3, v0-v7, v16-v31.
-ternary_dot_packed2:
+ternary_dot_packed2_v3:
     movi    v0.16b, #0
     movi    v1.16b, #0
     cbz     x2, 5f                      // nblocks == 0: no loads at all
@@ -299,3 +394,9 @@ ternary_dot_packed2_v1:
     addv    s0, v0.4s
     fmov    w0, s0
     ret
+
+.section .rodata
+.balign 16
+t4_tabs:                                // T0[n] = w(n & 3), T1[n] = w(n >> 2)
+    .byte   0, 1, 0, -1, 0, 1, 0, -1, 0, 1, 0, -1, 0, 1, 0, -1
+    .byte   0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, -1, -1, -1, -1
