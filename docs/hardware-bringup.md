@@ -2,7 +2,7 @@
 
 Stage 1 (banner and self-test), bitnet_b1_58-large and Falcon-E-1B-Instruct have run on a real Pi
 Zero 2 W (2026-11-28). This document gives the steps in the order that isolates problems, then the
-findings. Still pending: the `/bench` numbers and the `/reboot 2` partition test (last section).
+findings. Results of `/bench`, `/reboot N` and the multi-partition `/model` card are in the last section.
 
 ## What you need
 - Raspberry Pi Zero 2 W with the 40-pin header soldered (a WH works as is).
@@ -108,7 +108,7 @@ say nothing about the Pi.
 ## Verified and pending
 Verified on hardware: boot path (EL2 to EL1, MMU, caches, W^X), cores 1-3, `gpu_mem=16`, a 453 MiB
 `initramfs` file, UART TX and RX, the watchdog reset behind `/reboot` (plain), timing for two models.
-Pending: `/bench` results, `/reboot N` with `[partition=N]`, TriLM models, sampling with `/temp`.
+Also verified: `/bench` (kernel-bound), `/reboot N` boots partition N of the card. Pending: `/model` into partitions 2-4, TriLM models on the board, sampling with `/temp`.
 
 ## Findings from the first hardware runs (2026-11-28)
 - Serial bridge: XIAO ESP32-S3 Sense with CircuitPython, files in `tools/esp32s3-bridge/`
@@ -165,21 +165,16 @@ Pending: `/bench` results, `/reboot N` with `[partition=N]`, TriLM models, sampl
   pick the model at power-on. A `/reboot`-to-model command would need the `[partition=N]` filter,
   which the docs show for config.txt only on Pi 5 onwards; untested on the Zero 2 W.
 
-## Pending experiments: /bench and /reboot N (hardware results pending)
-- `/bench` prints MB/s for plain reads of the model file (1 and 4 cores), `ternary_dot_packed2` on
-  L1-resident weights (kernel compute ceiling, 1 and 4 cores) and `ternary_dot_packed2` streaming
-  the model file (1 and 4 cores). A token reads roughly the whole model once, so
-  tok/s <= (ternary DRAM 4 cores MB/s) / (model MB). If ternary DRAM is far below read 4 cores,
-  the kernel is the limit and a faster kernel helps every model; if they are close, memory is.
-  Falcon today: 474.7 MB per token at 1.1 tok/s, about 520 MB/s. QEMU numbers mean nothing.
-- `/reboot N` (N = 0..62) writes N into the PM_RSTS partition field (bits 0, 2, 4, 6, 8, 10, as
-  Linux `reboot N`) before the watchdog reset. Experiment: add to config.txt after the default line
-      initramfs Falcon-E-1B-Instruct.bin 0x00800000
-      [partition=2]
-      initramfs bitnet_b1_58-large.bin 0x00800000
-      [all]
-  then `/reboot 2`. Read the `RESET rsts=` line and the `MODEL cfg` line of the new boot:
-  bitnet's cfg (H=1536) means the filter works and `/model` can be built on one config.txt. Falcon
-  again means the filter is ignored; then rsts tells whether the bits even survived (bit 2 set).
-  If the board does not boot at all, the firmware tried to boot partition 2: power-cycle (power-on
-  clears PM_RSTS), and the fallback is one FAT partition per model.
+## /bench, /reboot N and /model (hardware results 2026-11-28)
+- `/bench` with Falcon loaded: reads 2274 MB/s (1 core) / 2141 MB/s (4 cores); ternary kernel
+  239 / 956 MB/s with weights in L1 and 236 / 947 MB/s streaming the model. The kernel, not memory,
+  limits generation (details in docs/results.md).
+- Plain `/reboot` works on the board (watchdog reset, Falcon comes back).
+- `/reboot 2` with a `[partition=2]` section in a single-partition card's config.txt hangs with the
+  green LED blinking: the firmware does not apply the config.txt filter, it tries to boot partition 2
+  of the card. Power-cycle to recover (power-on clears PM_RSTS).
+- So `/model` uses one FAT32 partition per model. `scripts/prep-sd-multi.sh /dev/diskN` ERASES the
+  card (refuses anything that is not removable SD media) and writes partition 1 Falcon (default),
+  2 bitnet, 3 TriLM 560M, 4 TriLM 830M, each a full prep-sd.sh boot partition. `/model` lists them,
+  `/model bitnet` = `/reboot 2`. The table is `model_tab` in src/helper.S; keep both in sync.
+  Booting partitions 2-4 by `/model` is not yet confirmed on the board.
