@@ -1,0 +1,7 @@
+{
+  "task_id": "task-raspi5-port",
+  "task_description": "Port the bare-metal ternary LLM to the Raspberry Pi 5 (BCM2712, 4x Cortex-A76) on branch raspi5 in worktree /Users/antoniociolino/baremetal-pi-ternary-llm/.worktrees/raspi5: boots from SD to a serial console, runs ternary models AND a conventional int8 model, tested under QEMU virt (cortex-a76) against host references, plus Pi 5 SD-prep script, bring-up guide, steering update. Zero 2 W build and tests must keep passing. Never merge into main.",
+  "status": "pending",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003", "FEAT-004"],
+  "blocked_reason": null
+}
