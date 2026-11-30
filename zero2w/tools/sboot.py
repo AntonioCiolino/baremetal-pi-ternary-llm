@@ -92,8 +92,30 @@ def main():
                 select.select([], [fd], [], 1)
     print(f"[sboot] {port}: {len(img)} bytes, crc32 {zlib.crc32(img) & 0xFFFFFFFF:08x}")
     if not no_reboot:
-        write(b"\r/reboot" + (f" {part}".encode() if part is not None else b"") + b"\r")
-        print("[sboot] sent /reboot; if the board is not at a prompt, power-cycle it now")
+        # The running kernel may be mid-reply (only Esc ends a reply) and its line editor treats the
+        # byte after an Esc as part of an escape sequence; the bridge also drops bytes in a burst.
+        # So: Esc, a throwaway space, Backspace and CR to get a clean empty line, then type the
+        # command 20 ms per character, and wait for the kernel's "rebooting" echo; retry twice.
+        cmd = b"/reboot" + (f" {part}".encode() if part is not None else b"")
+        seen = False
+        for attempt in range(3):
+            for b, t in ((b"\x1b", 0.3), (b" ", 0.3), (b"\x7f", 0.05), (b"\r", 0.5)):
+                write(b); time.sleep(t)
+            read_some(0)
+            for c in cmd + b"\r":
+                write(bytes([c])); time.sleep(0.02)
+            got = b""; end = time.time() + 3
+            while time.time() < end:
+                got += read_some(0.2)
+                if b"rebooting" in got:
+                    seen = True; break
+            if seen:
+                break
+            print(f"[sboot] no 'rebooting' echo (try {attempt + 1} of 3)")
+        if seen:
+            print("[sboot] board is rebooting")
+        else:
+            print("[sboot] the board did not answer /reboot: power-cycle it now")
     t0 = time.time()
     ok, _ = run_protocol(read_some, write, img, wait)
     if not ok:
