@@ -88,6 +88,16 @@
 .equ CHAT_LOGMAX, 4096              // token log for /context, entries (one per context position)
 .equ SAMP_KMAX,  64                 // largest /topk
 .equ SAMP_KDEF,  40                 // default /topk
+// Default temperature in hundredths: 70 (top-k 40 sampling) on the card kernel; 0 (greedy) in
+// -DCHAT_TRACE / -DLLM_JOB test kernels, whose replies are compared with the greedy simulation.
+// -DSAMP_TDEF=N overrides it (0 = greedy). /fim stays greedy.
+#ifndef SAMP_TDEF
+#if defined(CHAT_TRACE) || defined(LLM_JOB)
+#define SAMP_TDEF 0
+#else
+#define SAMP_TDEF 70
+#endif
+#endif
 .equ SYS_IDS,    512                // longest system part kept in the system-turn cache, ids
 .equ SYSC_SZ,    (16 + CHAT_HIST * 4 + SYS_IDS * 4)   // chat_sys_pos .. chat_sys_ids, per slot
 .equ LOOP_N,     16                 // loop guard: a reply ends when its last LOOP_N ids repeat
@@ -1781,6 +1791,9 @@ chat_tmpl_setup:
 // "time: prompt <P> tok <A> ms, reply <G> tok <B> ms, <T.t> tok/s" (T = reply tokens per second).
 // The prompt count is saved by chat_t_start from x24. Clobbers x0-x12.
 chat_t_start:
+    ldr     x0, =eng_prof           // engine profile counters (engine.S)
+    stp     xzr, xzr, [x0]
+    stp     xzr, xzr, [x0, #16]
     isb
     mrs     x0, cntvct_el0
     ldr     x1, =chat_tbuf
@@ -1838,6 +1851,49 @@ chat_t_report:
     bl      chat_t_rate
     adr     x0, m_tp5
     bl      uart_puts
+    // "prof: forward F ms = matmul A + attention B + head C + rest D, outside forward E ms"
+    ldr     x19, =eng_prof
+    adr     x0, m_pf0
+    bl      uart_puts
+    ldr     x0, [x19]
+    bl      chat_t_ms
+    bl      uart_put_dec
+    adr     x0, m_pf1
+    bl      uart_puts
+    ldr     x0, [x19, #8]
+    bl      chat_t_ms
+    bl      uart_put_dec
+    adr     x0, m_pf2
+    bl      uart_puts
+    ldr     x0, [x19, #16]
+    bl      chat_t_ms
+    bl      uart_put_dec
+    adr     x0, m_pf3
+    bl      uart_puts
+    ldr     x0, [x19, #24]
+    bl      chat_t_ms
+    bl      uart_put_dec
+    adr     x0, m_pf4
+    bl      uart_puts
+    ldr     x0, [x19]
+    ldp     x1, x2, [x19, #8]
+    ldr     x3, [x19, #24]
+    sub     x0, x0, x1
+    sub     x0, x0, x2
+    sub     x0, x0, x3
+    bl      chat_t_ms
+    bl      uart_put_dec
+    adr     x0, m_pf5
+    bl      uart_puts
+    ldr     x1, =chat_tbuf
+    ldr     x0, [x1]
+    sub     x0, x20, x0             // whole turn
+    ldr     x1, [x19]
+    sub     x0, x0, x1              // minus forward time
+    bl      chat_t_ms
+    bl      uart_put_dec
+    adr     x0, m_pf6
+    bl      uart_puts
     ldp     x21, x22, [sp, #32]
     ldp     x19, x20, [sp, #16]
     ldp     x29, x30, [sp], #48
@@ -1884,8 +1940,15 @@ chat_samp_init:
     bl      chat_seed
     ldp     x29, x30, [sp], #16
     ldr     x0, =chat_samp
-    str     wzr, [x0, #8]
-    mov     w1, #SAMP_KDEF
+    mov     w1, #SAMP_TDEF
+    str     w1, [x0, #8]
+    cbz     w1, 1f
+    scvtf   s0, w1
+    ldr     w2, =0x42C80000         // 100.0
+    fmov    s1, w2
+    fdiv    s0, s1, s0              // 1 / temp = 100 / hundredths (as /temp)
+    str     s0, [x0, #16]
+1:  mov     w1, #SAMP_KDEF
     str     w1, [x0, #12]
     ret
 // chat_seed(x0 = seed): state = splitmix64(seed), so nearby seeds give unrelated sequences
@@ -2526,6 +2589,13 @@ s_context:  .ascii "/context"
 s_system:   .ascii "/system"
 s_time:     .ascii "/time"
 m_timeon:   .asciz "timing on\r\n"
+m_pf0:      .asciz "prof: forward "
+m_pf1:      .asciz " ms = matmul "
+m_pf2:      .asciz " + attention "
+m_pf3:      .asciz " + head "
+m_pf4:      .asciz " + rest "
+m_pf5:      .asciz ", outside forward "
+m_pf6:      .asciz " ms\r\n"
 s_temp:     .ascii "/temp"
 s_topk:     .ascii "/topk"
 s_seed:     .ascii "/seed"

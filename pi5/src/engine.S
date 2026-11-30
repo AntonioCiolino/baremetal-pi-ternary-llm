@@ -138,6 +138,32 @@
 .global engine_debug
 .global engine_info
 .section .text
+// Profile (printed by /time in chat.S): eng_prof[0..3] hold cntvct_el0 ticks summed since the last
+// engine_prof_reset: [0] engine_forward + engine_prefill, [1] matmuls (bitlin, bitlin_mm smp jobs),
+// [2] attention (attn_job), [3] head (head_job); [8..11] start stamps. Core 0 only; clobbers x9-x11.
+.macro PROF_BEG slot
+    isb
+    mrs     x9, cntvct_el0
+    ldr     x10, =eng_prof
+    str     x9, [x10, #(64 + \slot * 8)]
+.endm
+.macro PROF_END slot
+    isb
+    mrs     x9, cntvct_el0
+    ldr     x10, =eng_prof
+    ldr     x11, [x10, #(64 + \slot * 8)]
+    sub     x9, x9, x11
+    ldr     x11, [x10, #(\slot * 8)]
+    add     x11, x11, x9
+    str     x11, [x10, #(\slot * 8)]
+.endm
+.global engine_prof_reset
+.global eng_prof
+engine_prof_reset:
+    ldr     x0, =eng_prof
+    stp     xzr, xzr, [x0]
+    stp     xzr, xzr, [x0, #16]
+    ret
 // Data pointer of tensor entry xe: xd = model base + offset. xt is a temp.
 .macro TDATA xd, xe, xt
     ldr     \xd, [\xe, #T_OFF]
@@ -741,7 +767,9 @@ bitlin:
     b       2f
 1:  ldr     x2, [x19, #E_AIN]
     adr     x0, tmvf_job
-2:  bl      smp_run
+2:  PROF_BEG 1
+    bl      smp_run
+    PROF_END 1
     ldp     x29, x30, [sp], #16
     ret
 // zero_f32(x0 = ptr, x1 = n floats)
@@ -944,6 +972,7 @@ engine_forward:
     stp     x23, x24, [sp, #48]
     stp     x25, x26, [sp, #64]
     stp     x27, x28, [sp, #80]
+    PROF_BEG 0
     ldr     x19, =engine_state
     uxtw    x21, w0                 // token (32-bit id from the caller)
     uxtw    x20, w1                 // pos
@@ -1028,7 +1057,9 @@ engine_forward:
     adr     x0, attn_job
     mov     x1, x21
     mov     x2, x20
+    PROF_BEG 2
     bl      smp_run
+    PROF_END 2
     ldr     x0, [x19, #E_FLAGS]
     tbz     x0, #1, 33f             // sub-LN before o
     ldr     x0, [x19, #E_ATT]
@@ -1120,7 +1151,9 @@ engine_forward:
     bl      norm
     bl      head_prep
     adr     x0, head_job
+    PROF_BEG 3
     bl      smp_run
+    PROF_END 3
 
     ldr     x0, =model_state
     add     x1, x20, #1
@@ -1128,7 +1161,8 @@ engine_forward:
     ldr     x0, [x19, #E_LOG]
     b       99f
 90: mov     x0, #0
-99: ldp     x19, x20, [sp, #16]
+99: PROF_END 0
+    ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
     ldp     x23, x24, [sp, #48]
     ldp     x25, x26, [sp, #64]
@@ -1237,7 +1271,9 @@ bitlin_mm:
     str     x22, [x9, #88]
     mov     x0, x7
     mov     x1, x9
+    PROF_BEG 1
     bl      smp_run
+    PROF_END 1
     b       9f
 5:  cbz     x25, 9f
 6:  str     x23, [x19, #E_AIN]
@@ -1293,6 +1329,7 @@ engine_prefill:
     stp     x23, x24, [sp, #48]
     stp     x25, x26, [sp, #64]
     stp     x27, x28, [sp, #80]
+    PROF_BEG 0
     ldr     x19, =engine_state
     ldr     x3, [x19, #E_READY]
     cbz     x3, 90f
@@ -1331,7 +1368,8 @@ engine_prefill:
     ldr     x0, [x19, #E_LOG]
     b       99f
 90: mov     x0, #0
-99: ldp     x19, x20, [sp, #16]
+99: PROF_END 0
+    ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
     ldp     x23, x24, [sp, #48]
     ldp     x25, x26, [sp, #64]
@@ -1432,7 +1470,9 @@ pf_chunk:
     adr     x0, attn_job
     mov     x1, x21
     mov     x2, x20
+    PROF_BEG 2
     bl      smp_run
+    PROF_END 2
     add     x24, x24, #1
     cmp     x24, x23
     b.lo    22b
@@ -1531,7 +1571,9 @@ pf_chunk:
     bl      norm
     bl      head_prep
     adr     x0, head_job
+    PROF_BEG 3
     bl      smp_run
+    PROF_END 3
 39: ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
     ldp     x23, x24, [sp, #48]
@@ -2040,6 +2082,8 @@ m_nl:    .asciz "\r\n"
 .section .bss
 .balign 64
 engine_state: .skip E_SIZE
+.balign 8
+eng_prof:     .skip 96              // profile, see PROF_END
 .balign 8
 engine_arena_end: .skip 8             // end of the arena (exclusive), 0 = RAM_END; set per slot by chat.S
 engine_arena: .skip 8              // arena start for engine_init (0: heap_start); set per slot by chat.S
