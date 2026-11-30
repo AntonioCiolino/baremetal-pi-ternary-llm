@@ -278,6 +278,39 @@ uart_putc:
     ret
 // Blocks until a byte arrives on either console (debug UART first, then the header UART when
 // hdr_base != 0; polls UARTFR.RXFE), returns it in w0. Clobbers x1-x3.
+// uart_poll -> w0 = the next received byte from either console, or -1 when none is waiting (does not block).
+.global uart_poll
+uart_poll:
+    ldr     x1, =UART0_FR
+    ldr     w0, [x1]
+    tbz     w0, #4, 9f
+#if defined(HDR_ENABLED) && (!defined(HDR_MUTATE) || HDR_MUTATE != 3)
+    ldr     x3, =hdr_base
+    ldr     x3, [x3]
+    cbz     x3, 8f
+    ldr     w0, [x3, #0x18]
+    tbnz    w0, #4, 8f
+    ldr     w0, [x3]
+    and     w0, w0, #0xFF
+    ret
+#endif
+8:  mov     w0, #-1
+    ret
+9:  ldr     x2, =UART0_DR
+    ldr     w0, [x2]
+    and     w0, w0, #0xFF
+    ret
+// uart_putc_text(w0): a character of model text; '\n' goes out as "\r\n" so serial terminals return
+// to column 0 (decoded tokens carry bare LF). Clobbers what uart_putc clobbers.
+.global uart_putc_text
+uart_putc_text:
+    cmp     w0, #'\n'
+    b.ne    uart_putc
+    stp     x0, x30, [sp, #-16]!
+    mov     w0, #'\r'
+    bl      uart_putc
+    ldp     x0, x30, [sp], #16
+    b       uart_putc
 uart_getc:
     ldr     x1, =UART0_FR
     ldr     x2, =UART0_DR

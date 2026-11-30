@@ -88,6 +88,7 @@
 .equ CHAT_LOGMAX, 4096              // token log for /context, entries (one per context position)
 .equ SAMP_KMAX,  64                 // largest /topk
 .equ SAMP_KDEF,  40                 // default /topk
+.equ LOOP_N,     16                 // loop guard: a reply ends when its last LOOP_N ids repeat
 .equ CHAT_HIST,  64                 // repetition penalty window, tokens (power of two)
 .equ PEN_1_1,    0x3F8CCCCD         // 1.1f
 .equ CHAT_GRP_SZ, (128 + CHAT_LINE)  // chat_kind .. chat_sys, contiguous
@@ -219,6 +220,80 @@ chat_feed_n:
 8:  ldp     x23, x24, [sp, #32]
     ldp     x19, x22, [sp, #16]
     ldp     x29, x30, [sp], #48
+    ret
+// chat_loopchk(x0 = gen ids, x1 = n) -> w0 = 1 when the last LOOP_N ids equal LOOP_N consecutive
+// ids that start earlier in the same reply. Clobbers x0-x7.
+chat_loopchk:
+    cmp     x1, #(LOOP_N + 1)
+    b.lo    8f
+    sub     x2, x1, #LOOP_N
+    add     x2, x0, x2, lsl #2      // tail start
+    mov     x3, x0                  // candidate start
+1:  cmp     x3, x2
+    b.hs    8f
+    mov     x4, #0
+2:  ldr     w5, [x3, x4, lsl #2]
+    ldr     w6, [x2, x4, lsl #2]
+    cmp     w5, w6
+    b.ne    3f
+    add     x4, x4, #1
+    cmp     x4, #LOOP_N
+    b.lo    2b
+    mov     w0, #1
+    ret
+3:  add     x3, x3, #4
+    b       1b
+8:  mov     w0, #0
+    ret
+// chat_escpoll -> w0 = 1 when Esc on its own was received since the last call. Reads every waiting
+// byte (other keys are dropped). After an Esc it waits up to 10 ms for a following byte: '[' or 'O'
+// starts an arrow/function key sequence, read to its final byte (0x40..0x7E) and ignored. Clobbers x0-x5.
+chat_escpoll:
+    stp     x29, x30, [sp, #-16]!
+    mov     x5, #0
+1:  bl      uart_poll
+    tbnz    w0, #31, 9f
+    cmp     w0, #27
+    b.ne    1b
+    mrs     x3, cntfrq_el0
+    mov     x4, #100
+    udiv    x3, x3, x4              // 10 ms in ticks
+    isb
+    mrs     x4, cntvct_el0
+    add     x4, x4, x3
+2:  bl      uart_poll
+    tbz     w0, #31, 3f
+    isb
+    mrs     x3, cntvct_el0
+    cmp     x3, x4
+    b.lo    2b
+    mov     x5, #1                  // Esc alone
+    b       1b
+3:  cmp     w0, #'['
+    b.eq    4f
+    cmp     w0, #'O'
+    b.eq    4f
+    mov     x5, #1
+    cmp     w0, #27
+    b.ne    1b
+    b       2b
+4:  isb
+    mrs     x4, cntvct_el0
+    mrs     x3, cntfrq_el0
+    lsr     x3, x3, #7
+    add     x4, x4, x3
+5:  bl      uart_poll
+    tbz     w0, #31, 6f
+    isb
+    mrs     x3, cntvct_el0
+    cmp     x3, x4
+    b.lo    5b
+    b       1b
+6:  cmp     w0, #0x40
+    b.lo    5b
+    b       1b
+9:  mov     w0, w5
+    ldp     x29, x30, [sp], #16
     ret
 // chat_cat(x0 = dst, x1 = src, x2 = len) -> x0 = dst + len. Clobbers x1-x3.
 chat_cat:
@@ -355,7 +430,13 @@ chat_main:
     ldr     x0, =chat_fimmax
     mov     x1, #FIM_MAXGEN
     str     x1, [x0]
-10: adr     x0, m_prompt
+10:
+#ifndef CHAT_TRACE
+    ldr     x0, =slot_active        // "coder7b> " etc.: the active model's name (card kernel only)
+    ldr     x0, [x0]
+    bl      chat_slot_name
+#endif
+    adr     x0, m_prompt
     bl      uart_puts
     // read a line
     ldr     x23, =chat_line
@@ -365,6 +446,8 @@ chat_main:
     b.eq    14f
     cmp     w0, #'\n'
     b.eq    14f
+    cmp     w0, #27
+    b.eq    120f                    // ESC: arrow keys and other escape sequences
     cmp     w0, #8
     b.eq    12f
     cmp     w0, #127
@@ -384,6 +467,36 @@ chat_main:
     add     x22, x22, #1
     bl      uart_putc
     b       11b
+    // ESC [ or ESC O, parameter bytes, one final byte 0x40..0x7E. Up (A) replaces the line with
+    // the previous one; every other sequence is dropped.
+120: bl     uart_getc
+    cmp     w0, #'['
+    b.eq    121f
+    cmp     w0, #'O'
+    b.ne    11b
+121: bl     uart_getc
+    cmp     w0, #0x40
+    b.lo    121b
+    cmp     w0, #'A'
+    b.ne    11b
+122: cbz    x22, 123f               // erase the current line on the terminal
+    sub     x22, x22, #1
+    adr     x0, m_bs
+    bl      uart_puts
+    b       122b
+123: ldr    x0, =chat_prev_n
+    ldr     x0, [x0]
+    cbz     x0, 11b
+125: ldr    x1, =chat_prev_n
+    ldr     x1, [x1]
+    cmp     x22, x1
+    b.hs    11b
+    ldr     x1, =chat_prev
+    ldrb    w0, [x1, x22]
+    strb    w0, [x23, x22]
+    add     x22, x22, #1
+    bl      uart_putc
+    b       125b
 14: adr     x0, m_nl
     bl      uart_puts
     // drop trailing spaces, so "/time " is still a command (and prompts carry no trailing blank)
@@ -394,7 +507,12 @@ chat_main:
     b.ne    16f
     mov     x22, x2
     b       15b
-16:
+16: ldr     x0, =chat_prev          // keep the line for the up arrow
+    mov     x1, x23
+    mov     x2, x22
+    bl      chat_cat
+    ldr     x0, =chat_prev_n
+    str     x22, [x0]
     mov     x0, x23                 // /help, /reboot (helper.S)
     mov     x1, x22
     bl      cli_dispatch
@@ -639,6 +757,8 @@ chat_main:
     cmp     x25, #CHAT_MAXGEN
 #endif
     b.hs    20f
+    bl      chat_escpoll            // Esc ends the reply
+    cbnz    w0, 20f
 #ifndef CHAT_NOPEN
     bl      chat_penalize
 #endif
@@ -678,7 +798,7 @@ chat_main:
 18: ldrb    w0, [x23], #1
     cmp     w0, #' '
     cinc    x19, x19, hi
-    bl      uart_putc
+    bl      uart_putc_text
     subs    x26, x26, #1
     b.ne    18b
     ldurb   w0, [x23, #-1]
@@ -692,8 +812,14 @@ chat_main:
     mov     x22, #0
 19: mov     w0, w24
     bl      chat_feed
-    cbnz    x0, 17b
-    b       80f
+    cbz     x0, 80f
+#ifndef CHAT_NOLOOP
+    mov     x0, x28
+    mov     x1, x25
+    bl      chat_loopchk            // the reply repeats itself: end it
+    cbnz    w0, 20f
+#endif
+    b       17b
 20: adr     x0, m_nl
     bl      uart_puts
 #ifdef CHAT_TRACE
@@ -771,6 +897,8 @@ chat_main:
     cmp     x25, #CHAT_MAXGEN_I
 #endif
     b.hs    75f
+    bl      chat_escpoll            // Esc ends the reply like the cap (stop id fed)
+    cbnz    w0, 75f
 #ifndef CHAT_NOPEN
     bl      chat_penalize
 #endif
@@ -801,13 +929,19 @@ chat_main:
     ldr     x23, =chat_dec
 73: cbz     x26, 74f
     ldrb    w0, [x23], #1
-    bl      uart_putc
+    bl      uart_putc_text
     sub     x26, x26, #1
     b       73b
 74: mov     w0, w24
     bl      chat_feed
-    cbnz    x0, 71b
-    b       80b
+    cbz     x0, 80b
+#ifndef CHAT_NOLOOP
+    mov     x0, x28
+    mov     x1, x25
+    bl      chat_loopchk            // the reply repeats itself: end it like the cap
+    cbnz    w0, 75f
+#endif
+    b       71b
     // cap reached without a stop: feed the stop id (when the model has one) so the context ends
     // as after a natural stop; the next turn's separator supplies the '\n'. -DCHAT_CAPNOSTOP
     // (mutation test) keeps the old behaviour.
@@ -2320,6 +2454,9 @@ chat_fim_buf:  .skip (FIM_BUF + 8)       // /fim paste block
 chat_fim_text: .skip FIM_TEXT           // assembled FIM prompt text
 chat_fim_ids:  .skip (FIM_IDS * 4)
 chat_fimmax:   .skip 8                  // /fimmax (shared by all slots)
+chat_prev:     .skip CHAT_LINE      // last entered line (up arrow)
+.balign 8
+chat_prev_n:   .skip 8
 .balign 8
 chat_kind:     .skip 8              // H_CHAT of the loaded model (0 continuation, 1 instruct)
 chat_stop:     .skip 8              // H_STOP (stop id, -1 none)

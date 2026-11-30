@@ -181,7 +181,7 @@ def main():
         pr = [int(x) for x in m1.group(1).split()]
         ge = [int(x) for x in m2.group(1).split()]
         pos, ctx = int(m2.group(2)), int(m2.group(3))
-        reply = ch[m1.end():m2.start()].replace(b"ctx full, reset\r\n", b"")
+        reply = ch[m1.end():m2.start()].replace(b"ctx full, reset\r\n", b"").replace(b"\r\n", b"\n")  # model LF is sent as CRLF
         bad_ = []
         if pr != e["prompt"]: bad_.append(f"prompt ids {pr} != ref {e['prompt']}")
         if ge != e["gen"]: bad_.append(f"gen ids {ge} != ref {e['gen']}")

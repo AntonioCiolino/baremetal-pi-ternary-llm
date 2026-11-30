@@ -490,7 +490,7 @@ def main():
         pr = [int(x) for x in m1.group(1).split()]
         ge = [int(x) for x in m2.group(1).split()]
         pos, ctx = int(m2.group(2)), int(m2.group(3))
-        reply = part[m1.end():m2.start()].replace(b"ctx full, reset\r\n", b"")
+        reply = part[m1.end():m2.start()].replace(b"ctx full, reset\r\n", b"").replace(b"\r\n", b"\n")  # kernel sends model LF as CRLF
         if pr != e["prompt"]: bad(f"turn {i} prompt ids {pr} != ref {e['prompt']}")
         if ge != e["gen"]: bad(f"turn {i} gen ids {ge} != ref {e['gen']}")
         if pos != e["pos"] or ctx != e["ctx"]: bad(f"turn {i} ctx={pos}/{ctx} != ref {e['pos']}/{e['ctx']}")

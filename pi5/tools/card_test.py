@@ -172,7 +172,7 @@ def session(kernel, models, script, boot, resident0=(), **kw):
             pr = [int(x) for x in m1.group(1).split()]
             ge = [int(x) for x in m2.group(1).split()]
             p_, c_ = int(m2.group(2)), int(m2.group(3))
-            reply = ch[m1.end():m2.start()].replace(b"ctx full, reset\r\n", b"")
+            reply = ch[m1.end():m2.start()].replace(b"ctx full, reset\r\n", b"").replace(b"\r\n", b"\n")  # model LF is sent as CRLF
             if pr != ex["prompt"] or ge != ex["gen"] or p_ != ex["pos"] or c_ != ex["ctx"] or reply != ex["reply"]:
                 bad(f"[{mk}] {line!r}: trace differs (prompt {pr == ex['prompt']}, gen {ge == ex['gen']}, "
                     f"ctx {p_}/{c_} vs {ex['pos']}/{ex['ctx']}, reply {reply == ex['reply']})")
