@@ -44,6 +44,8 @@ test-faults:
 	tests/run-faulttests.sh
 test-sboot:
 	tests/run-sboottests.sh
+test-usb:
+	tests/run-usbtests.sh
 test-model:
 	tests/run-modeltests.sh
 test-llm:
@@ -60,4 +62,4 @@ debug: all
 clean:
 	rm -f $(BUILD)/*.o $(BUILD)/*.elf $(BUILD)/*.img $(BUILD)/*.map
 
-.PHONY: all run debug test test-faults test-model test-llm test-llm-real clean test-sboot
+.PHONY: all run debug test test-faults test-model test-llm test-llm-real clean test-sboot test-usb

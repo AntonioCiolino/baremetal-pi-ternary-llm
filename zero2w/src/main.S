@@ -229,6 +229,8 @@ main:
     adr     x3, empty_s
     bl      check
     add     x21, x21, x0
+    bl      usb_tests               // USB descriptors, requests, rings (usbtests.S)
+    add     x21, x21, x0
 verdict:
     cbnz    x21, 10f
     adr     x0, selftest_pass
@@ -533,6 +535,7 @@ pack_w:
 3:  ret
 
 // check(w0 = got, w1 = want, x2 = name, x3 = kind string) -> x0 = 1 on failure else 0
+.global check
 check:
     stp     x29, x30, [sp, #-48]!
     stp     x19, x20, [sp, #16]
