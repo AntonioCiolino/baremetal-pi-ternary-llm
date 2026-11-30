@@ -559,9 +559,27 @@ chat_main:
     bl      chat_cat
     ldr     x0, =chat_prev_n
     str     x22, [x0]
-    cmp     x22, #6                 // "/paste": raw continuation block (editor completion)
+    cmp     x22, #6                 // "/paste [N]": raw continuation block (editor completion)
+    b.lo    165f
+    ldr     x0, =chat_rawmax
+    str     xzr, [x0]
+    b.eq    164f
+    ldrb    w0, [x23, #6]           // "/paste N": N = reply cap in tokens (1..CHAT_GENMAX)
+    cmp     w0, #' '
     b.ne    165f
-    ldr     w0, [x23]
+    add     x0, x23, #7
+    sub     x1, x22, #7
+    bl      chat_parse_num
+    cbnz    w1, 165f
+    cbnz    w2, 165f
+    mov     x1, #100
+    udiv    x0, x0, x1
+    cbz     x0, 165f
+    cmp     x0, #CHAT_GENMAX
+    b.hi    165f
+    ldr     x1, =chat_rawmax
+    str     x0, [x1]
+164: ldr    w0, [x23]
     ldr     w1, =0x7361702f         // "/pas"
     cmp     w0, w1
     b.ne    165f
@@ -850,10 +868,16 @@ chat_main:
 #ifdef CHAT_TRACE
     ldr     x9, =chat_maxgen
     ldr     x9, [x9]
-    cmp     x25, x9
 #else
-    cmp     x25, #CHAT_MAXGEN
+    mov     x9, #CHAT_MAXGEN
 #endif
+    ldr     x10, =chat_raw          // "/paste N": N tokens at most
+    ldr     w11, [x10]
+    cbz     w11, 172f
+    ldr     x11, [x10, #8]          // chat_rawmax
+    cbz     x11, 172f
+    mov     x9, x11
+172: cmp    x25, x9
     b.hs    20f
     bl      chat_escpoll            // Esc ends the reply
     cbnz    w0, 20f
@@ -937,11 +961,12 @@ chat_main:
 80: adr     x0, m_fwdfail
     bl      uart_puts
     b       10b
-    // "/paste": prints PASTE-READY, reads a raw block (no echo; tab kept; CR, LF, CR LF -> '\n';
-    // other control bytes dropped) until a line that is exactly "/end", empties the context (so
-    // requests are stateless), prints PASTE-BEGIN and continues the block as plain text with the
-    // continuation rules (BOS, no template, ends at a newline after text, a sentence end, eos or
-    // CHAT_MAXGEN), then ctx= as usual. For editor completion (tools/zero_complete_server.py).
+    // "/paste [N]": prints PASTE-READY, reads a raw block (no echo; tab kept; CR, LF, CR LF -> '\n';
+    // other control bytes dropped) until a line that is exactly "/end", appends it to the context
+    // (no clear: the client sends /clear when it wants a fresh start), prints PASTE-BEGIN and
+    // continues it as plain text with the continuation rules (no template; ends at a newline after
+    // text, a sentence end, eos, or N tokens, default CHAT_MAXGEN), then ctx= as usual. For editor
+    // completion (tools/zero_complete_server.py).
 300: adr    x0, m_pready
     bl      uart_puts
     ldr     x23, =chat_text
@@ -993,13 +1018,9 @@ chat_main:
     cbz     x22, 311f
     sub     x22, x22, #1
 311: cbz    x22, 10b
-    ldr     x0, =model_state        // stateless: empty the context first
-    bl      engine_init
-    cbnz    w0, 80b
-    mov     x21, #0
-    ldr     x0, =chat_hist_n
-    str     xzr, [x0]
-    ldr     x0, =chat_sys_pos       // position 0 is overwritten: system-turn cache gone
+    // the block is appended to the context (send /clear first for a fresh start); BOS only at
+    // position 0, as for any turn
+    ldr     x0, =chat_sys_pos       // the context is no longer a chat: system-turn cache gone
     stp     xzr, xzr, [x0]
     ldr     x0, =chat_raw
     mov     w1, #1
@@ -1780,6 +1801,7 @@ chat_hist:     .skip (CHAT_HIST * 4)
 chat_sys_try:  .skip 8              // set while building a pos-0 turn that starts with the system turn
 chat_sys_tlen: .skip 8              // bytes of that system part of chat_text
 chat_raw:      .skip 8              // 1 during a /paste turn
+chat_rawmax:   .skip 8              // its reply cap (0 = CHAT_MAXGEN); must follow chat_raw
 chat_sys_pos:  .skip 8              // system-turn KV cache: positions 0..pos-1 hold it (0: none)
 chat_sys_pend: .skip 8              // snapshot when this many prompt ids are fed (0: none)
 chat_sys_hn:   .skip 8              // chat_hist_n and chat_hist right after the system turn
