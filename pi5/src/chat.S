@@ -88,6 +88,8 @@
 .equ CHAT_LOGMAX, 4096              // token log for /context, entries (one per context position)
 .equ SAMP_KMAX,  64                 // largest /topk
 .equ SAMP_KDEF,  40                 // default /topk
+.equ SYS_IDS,    512                // longest system part kept in the system-turn cache, ids
+.equ SYSC_SZ,    (16 + CHAT_HIST * 4 + SYS_IDS * 4)   // chat_sys_pos .. chat_sys_ids, per slot
 .equ LOOP_N,     16                 // loop guard: a reply ends when its last LOOP_N ids repeat
 .equ CHAT_HIST,  64                 // repetition penalty window, tokens (power of two)
 .equ PEN_1_1,    0x3F8CCCCD         // 1.1f
@@ -98,8 +100,8 @@
 .equ FIM_BUF,    16384              // longest /fim block, bytes (== TOK_MAXTEXT)
 .equ FIM_IDS,    (TOK_MAXTEXT + 8)  // ids of one FIM prompt: at most one per text byte
 .equ FIM_TEXT,   (FIM_BUF + CHAT_TMPL_MAX + 16)
-.equ SLOT_NRANGES, 7
-.equ SLOT_SZ,     (S_STATE_SZ + 656 + CHAT_GRP_SZ + 24 + CHAT_LOGMAX * 4 + 8 + CHAT_HIST * 4)
+.equ SLOT_NRANGES, 8
+.equ SLOT_SZ,     (S_STATE_SZ + 656 + CHAT_GRP_SZ + 24 + CHAT_LOGMAX * 4 + 8 + CHAT_HIST * 4 + SYSC_SZ)
 .global chat_main
 .global chat_slot_name
 .global slot_evict_lru
@@ -138,6 +140,8 @@ chat_feed:
     b.lo    1f
     adr     x0, m_full
     bl      uart_puts
+    ldr     x0, =chat_sys_pos       // position 0 is overwritten: system-turn cache gone
+    str     xzr, [x0]
     ldr     x0, =model_state
     bl      engine_init
     cbnz    w0, 9f
@@ -181,6 +185,8 @@ chat_feed_n:
     b.lo    2f
     adr     x0, m_full
     bl      uart_puts
+    ldr     x0, =chat_sys_pos       // position 0 is overwritten: system-turn cache gone
+    str     xzr, [x0]
     ldr     x0, =model_state
     bl      engine_init
     cbnz    w0, 9f
@@ -221,6 +227,106 @@ chat_feed_n:
     ldp     x19, x22, [sp, #16]
     ldp     x29, x30, [sp], #48
     ret
+// System-turn KV cache. A pos-0 instruct turn with a system prompt starts with the ids of
+// [BOS] + system prefix + text + system suffix. The first time, chat_sys_check encodes that part alone
+// (chat_sys_ids) and, when the turn's ids start with exactly those ids, arms a snapshot (chat_sys_pend);
+// chat_sys_snap records the position and the penalty history after they are fed. /clear keeps KV rows
+// 0..chat_sys_pos-1 (engine_init does not touch KV memory), so the next pos-0 turn whose ids start with
+// the same ids skips feeding them. A context-full reset and /system drop the cache. Per slot (slot_ranges).
+// chat_sys_check(x0 = ids, x1 = count) -> x0 = ids to skip (0: feed all). Acts only while chat_sys_try is set.
+chat_sys_check:
+    ldr     x2, =chat_sys_try
+    ldr     x3, [x2]
+    str     xzr, [x2]
+    ldr     x2, =chat_sys_pend
+    str     xzr, [x2]
+    cbz     x3, 98f
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    mov     x19, x0
+    mov     x20, x1
+    ldr     x2, =chat_sys_pos
+    ldr     x21, [x2]
+    cbz     x21, 20f
+    cmp     x21, x20                // cached: the turn must start with chat_sys_ids
+    b.hs    20f
+    mov     x0, x19
+    mov     x1, x21
+    bl      chat_sys_same
+    cbz     x0, 20f
+    ldr     x0, =chat_hist_n        // restore the history as it was after the system turn
+    ldr     x1, =chat_sys_hn
+    ldr     x1, [x1]
+    str     x1, [x0]
+    ldr     x0, =chat_hist
+    ldr     x1, =chat_sys_hist
+    mov     x2, #(CHAT_HIST * 4)
+    bl      chat_cat
+    mov     x0, x21
+    b       90f
+20: ldr     x0, =chat_sys_pos       // (re)build: encode the system part alone
+    str     xzr, [x0]
+    ldr     x0, =chat_text
+    ldr     x1, =chat_sys_tlen
+    ldr     x1, [x1]
+    ldr     x2, =chat_sys_ids
+    mov     x3, #SYS_IDS
+    mov     w4, #1
+    bl      tok_encode
+    cmp     x0, #0
+    b.le    89f
+    cmp     x0, x20
+    b.hs    89f
+    mov     x21, x0
+    mov     x0, x19
+    mov     x1, x21
+    bl      chat_sys_same
+    cbz     x0, 89f
+    ldr     x0, =chat_sys_pend
+    str     x21, [x0]
+89: mov     x0, #0
+90: ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x29, x30, [sp], #48
+    ret
+98: mov     x0, #0
+    ret
+// chat_sys_same(x0 = ids, x1 = n) -> x0 = 1 when ids[0..n) == chat_sys_ids[0..n). Clobbers x0-x4.
+chat_sys_same:
+    ldr     x2, =chat_sys_ids
+1:  cbz     x1, 2f
+    ldr     w3, [x0], #4
+    ldr     w4, [x2], #4
+    cmp     w3, w4
+    b.ne    3f
+    sub     x1, x1, #1
+    b       1b
+2:  mov     x0, #1
+    ret
+3:  mov     x0, #0
+    ret
+// chat_sys_snap: the armed system part has just been fed (x21 = position after it). Records the cache
+// when the turn started at position 0 without a reset (x21 == chat_sys_pend). Clobbers x0-x3.
+chat_sys_snap:
+    ldr     x0, =chat_sys_pend
+    ldr     x1, [x0]
+    str     xzr, [x0]
+    cmp     x1, x21
+    b.ne    9f
+    stp     x29, x30, [sp, #-16]!
+    ldr     x0, =chat_sys_hn
+    ldr     x2, =chat_hist_n
+    ldr     x2, [x2]
+    str     x2, [x0]
+    ldr     x0, =chat_sys_pos
+    str     x21, [x0]
+    ldr     x0, =chat_sys_hist
+    ldr     x1, =chat_hist
+    mov     x2, #(CHAT_HIST * 4)
+    bl      chat_cat
+    ldp     x29, x30, [sp], #16
+9:  ret
 // chat_loopchk(x0 = gen ids, x1 = n) -> w0 = 1 when the last LOOP_N ids equal LOOP_N consecutive
 // ids that start earlier in the same reply. Clobbers x0-x7.
 chat_loopchk:
@@ -697,6 +803,8 @@ chat_main:
     mov     x2, x25
 57: ldr     x0, =chat_sys_len
     str     x2, [x0]
+    ldr     x0, =chat_sys_pos       // other system text: drop the system-turn cache
+    str     xzr, [x0]
     ldr     x0, =model_state        // empty the context, as /clear
     bl      engine_init
     cbnz    w0, 91f
@@ -735,8 +843,26 @@ chat_main:
     adr     x0, m_nl
     bl      uart_puts
 #endif
-    mov     x0, x27                 // the whole turn text in batched prefill passes
+    mov     x0, x27
     mov     x1, x24
+    bl      chat_sys_check          // ids already in the KV cache (system turn), 0 if none
+    mov     x25, x0
+#ifndef SYSC_MUTATE                 // mutation: position not advanced past the cached ids
+    add     x21, x21, x0            // skipped ids only happen at position 0
+#endif
+    sub     x1, x24, x0
+    ldr     x2, =chat_tbuf          // /time counts the ids actually fed
+    str     x1, [x2, #16]
+    ldr     x1, =chat_sys_pend      // armed: feed the system part first and snapshot it
+    ldr     x1, [x1]
+    cbz     x1, 151f
+    mov     x25, x1
+    mov     x0, x27
+    bl      chat_feed_n
+    cbz     x0, 80f
+    bl      chat_sys_snap
+151: add    x0, x27, x25, lsl #2    // the rest of the turn text in batched prefill passes
+    sub     x1, x24, x25
     bl      chat_feed_n
     cbz     x0, 80f
     bl      chat_t_mid              // /time: prompt fed
@@ -868,6 +994,12 @@ chat_main:
     ldr     x1, [x13, #32]
     ldr     x2, [x14, #32]
     bl      chat_cat
+    sub     x9, x0, x15             // system part bytes (system-turn cache)
+    ldr     x10, =chat_sys_tlen
+    str     x9, [x10]
+    mov     x9, #1
+    ldr     x10, =chat_sys_try
+    str     x9, [x10]
 #endif
 61: ldr     x1, [x13]
     ldr     x2, [x14]
@@ -2478,6 +2610,14 @@ chat_maxgen_i: .skip 8
 chat_ctxlog:    .skip (CHAT_LOGMAX * 4)   // every token fed, index = context position
 chat_hist_n:   .skip 8              // tokens fed since the context was last emptied
 chat_hist:     .skip (CHAT_HIST * 4)
+chat_sys_try:  .skip 8              // set while building a pos-0 turn that starts with the system turn
+chat_sys_tlen: .skip 8              // bytes of that system part of chat_text
+chat_sys_pend: .skip 8              // snapshot when this many prompt ids are fed (0: none)
+.balign 8
+chat_sys_pos:  .skip 8              // per slot from here (SYSC_SZ): KV positions 0..pos-1 hold the system turn
+chat_sys_hn:   .skip 8              // chat_hist_n and chat_hist right after the system turn
+chat_sys_hist: .skip (CHAT_HIST * 4)
+chat_sys_ids:  .skip (SYS_IDS * 4)  // ids of the system part (BOS included)
 // Per-slot state, one table of (address, length) ranges (slot_copy). Everything a conversation owns:
 // model_state, engine_state, the template/system-prompt group (chat_kind .. chat_sys), the sampler,
 // the token log and the repetition-penalty history. chat_timing, the scratch buffers and the caps are
@@ -2492,6 +2632,7 @@ slot_ranges:
     .quad   chat_ctxlog, (CHAT_LOGMAX * 4)
     .quad   chat_hist_n, 8
     .quad   chat_hist, (CHAT_HIST * 4)
+    .quad   chat_sys_pos, SYSC_SZ
 .section .bss
 .balign 16
 slot_save:      .skip (MODEL_SLOTS * SLOT_SZ)
