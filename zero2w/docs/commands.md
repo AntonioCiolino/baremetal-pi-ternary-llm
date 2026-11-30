@@ -38,4 +38,4 @@ with splitmix64; the start seed comes from `cntvct_el0`. Tests: the chat-sample 
 `-DSAMP_MUTATE` detected). Sampling has not been tried on hardware or with real models.
 
 ## Version
-`zero2w/VERSION` holds the release number (now 0.1.0). Every build prints `version: zero2w X.Y.Z git HASH[-dirty] built YYYY-MM-DD HH:MM` after the banner, and `/version` prints the same line. `-dirty` means zero2w/ had uncommitted changes when it was built. Bump VERSION for a release the user names.
+`zero2w/VERSION` holds the release number (now 1.0.0). Every build prints `version: zero2w X.Y.Z git HASH[-dirty] built YYYY-MM-DD HH:MM` after the banner, and `/version` prints the same line. `-dirty` means zero2w/ had uncommitted changes when it was built. Bump VERSION for a release the user names.
