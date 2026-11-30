@@ -100,6 +100,9 @@
 .equ SLOT_NRANGES, 7
 .equ SLOT_SZ,     (S_STATE_SZ + 656 + CHAT_GRP_SZ + 24 + CHAT_LOGMAX * 4 + 8 + CHAT_HIST * 4)
 .global chat_main
+.global chat_slot_name
+.global slot_evict_lru
+.global slot_evictable_bytes
 .section .text
 #ifdef CHAT_TRACE
 // Test kernels read the two generation caps at run time: a block at RAM_END - 0x10000 put there
@@ -298,12 +301,35 @@ chat_main:
     ldr     x1, =(MODEL_BASE + MODEL_MAX)
 #endif
     bl      model_scan              // every model file of the chain into slot_tab
-    cbz     w0, 99f                 // no valid model: nothing to do
-    bl      mem_init                // memory map: DTB /memory, reservations, the model chain
-    mov     x0, #0                  // slot 0 arena from the allocator
+    bl      card_boot               // SD card (loader.S): memory map, card models appended as slots
+    ldr     x0, =slot_n
+    ldr     x0, [x0]
+    cbz     x0, 99f                 // no model anywhere: nothing to do
+    ldr     x0, =ld_bootslot
+    ldr     x19, [x0]               // boot slot: boot= of MODELS.TXT, else slot 0
+.Lboot1:
+    ldr     x0, =slot_active
+    str     x19, [x0]
+    ldr     x0, =ld_target
+    str     x19, [x0]
+    ldr     x1, =slot_tab
+    add     x1, x1, x19, lsl #5
+    ldr     x2, [x1]
+    cbnz    x2, .Lboot2             // resident (initramfs)
+    mov     x0, x19
+    bl      card_load
+    cbz     w0, .Lboot2
+    cbz     x19, 99f                // the boot model is not loadable: fall back to slot 0 when it is resident
+    ldr     x1, =slot_tab
+    ldr     x2, [x1]
+    cbz     x2, 99f
+    mov     x19, #0
+    b       .Lboot1
+.Lboot2:
+    mov     x0, x19                 // the slot's arena from the allocator
     bl      slot_arena_get
     cbz     x0, 94f
-    mov     x0, #0
+    mov     x0, x19
     bl      slot_init
     cmp     w0, #1
     b.eq    90f
@@ -315,8 +341,13 @@ chat_main:
     bl      engine_info
     mov     x20, x0
     mov     x21, #0                 // pos
-    mov     x0, #0
+    mov     x0, x19
     bl      slot_arena_trim
+    mov     x0, x19
+    bl      slot_touch
+    mov     x0, #-1
+    ldr     x1, =ld_target
+    str     x0, [x1]
     bl      chat_status
     ldr     x27, =chat_ids_buf
     ldr     x28, =chat_gen_buf
@@ -913,15 +944,29 @@ slot_switch:
     ldr     x21, [x0, x19, lsl #3]
 #endif
     str     x19, [x20]
+    mov     x0, x19
+    bl      slot_touch
     mov     w0, #0
     b       9f
 3:  mov     x0, #0                  // first use: zero the singletons, init from a new arena
     mov     w1, #2
     bl      slot_copy
-    mov     x0, x19
+    ldr     x0, =ld_target          // the slot being brought in is never evicted for itself
+    str     x19, [x0]
+    ldr     x1, =slot_tab
+    add     x1, x1, x19, lsl #5
+    ldr     x2, [x1]
+    cbnz    x2, 31f
+    mov     x0, x19                 // card model: read it into memory first
+    bl      card_load
+    cbnz    w0, 62f
+31: mov     x0, x19
     bl      slot_arena_get
-    cbz     x0, 6f
+    cbnz    x0, 32f
     mov     x0, x19
+    bl      ld_noroom
+    b       6f
+32: mov     x0, x19
     bl      slot_init
     cbnz    w0, 6f
     mov     x0, x19
@@ -929,6 +974,11 @@ slot_switch:
     bl      chat_samp_init
     mov     x21, #0
     str     x19, [x20]
+    mov     x0, x19
+    bl      slot_touch
+    mov     x0, #-1
+    ldr     x1, =ld_target
+    str     x0, [x1]
     mov     w0, #0
     b       9f
 6:  ldr     x1, =slot_tab           // failed: give the arena back, bring the previous slot back
@@ -938,7 +988,11 @@ slot_switch:
     str     xzr, [x1, #SL_ARENA]
     mov     x1, #0
     bl      mem_shrink
-61: ldr     x1, =slot_tab
+62:
+61: mov     x0, #-1
+    ldr     x1, =ld_target
+    str     x0, [x1]
+    ldr     x1, =slot_tab
     add     x1, x1, x22, lsl #5
     ldr     x2, [x1, #SL_ARENA]
     ldr     x3, =engine_arena
@@ -961,9 +1015,9 @@ slot_switch:
 // that does not fit it takes the largest free extent and lets engine_init clamp the context. Sets
 // engine_arena, engine_arena_end and SL_ARENA. Preserves x19-x28.
 slot_arena_get:
-    stp     x29, x30, [sp, #-48]!
+    stp     x29, x30, [sp, #-64]!
     stp     x19, x20, [sp, #16]
-    str     x21, [sp, #32]
+    stp     x21, x22, [sp, #32]
     mov     x19, x0
     ldr     x1, =slot_tab
     add     x1, x1, x19, lsl #5
@@ -978,12 +1032,21 @@ slot_arena_get:
     mul     x6, x6, x2
     mul     x6, x6, x5
     ldr     x7, =ARENA_SLACK
-    add     x20, x6, x7
-    mov     x0, x20
+    add     x20, x6, x7             // wanted: KV cache for the full context + headroom
+    ldr     x7, =ARENA_MIN
+    add     x22, x6, x7             // enough: KV cache for the full context + the least headroom
+2:  mov     x0, x20
     add     x1, x19, #1
     bl      mem_alloc
     cbnz    x0, 1f
     bl      mem_largest
+    cmp     x1, x22
+    b.hs    3f                      // the largest free extent holds the full context: take it
+#if !defined(LOADER_MUTATE) || LOADER_MUTATE != 1
+    bl      slot_evict_lru          // least recently used card model out, then try again
+    cbnz    w0, 2b
+#endif
+3:  bl      mem_largest             // nothing more to evict: the largest extent, engine_init clamps the context
     mov     x20, x1
     mov     x0, x1
     add     x1, x19, #1
@@ -1001,6 +1064,118 @@ slot_arena_get:
     ldr     x1, =slot_tab
     add     x1, x1, x19, lsl #5
     str     x21, [x1, #SL_ARENA]
+9:  ldp     x21, x22, [sp, #32]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #64
+    ret
+// slot_evict_lru() -> w0 1 when a card model was evicted, 0 when none can be. Candidates: card slots
+// (initramfs slots are pinned) that are resident (SL_BASE != 0), not the active slot and not ld_target
+// (the slot being brought in). The one with the smallest use tick goes: its file range is made writable
+// again, every granule it owns (file and arena) is freed, SL_BASE and SL_ARENA are cleared (the slot is
+// card-only again), its saved conversation is zeroed. Prints "evicted NAME". Clobbers x0-x12.
+// slot_evictable(x0 = slot) -> w0 1 when slot_evict_lru may evict it. Clobbers x1-x5.
+slot_evictable:
+    ldr     x1, =slot_x
+    add     x1, x1, x0, lsl #7
+    ldr     w2, [x1, #SX_FLAGS]
+    tbz     w2, #0, 8f
+    ldr     x3, =slot_tab
+    add     x3, x3, x0, lsl #5
+    ldr     x4, [x3]
+    cbz     x4, 8f
+    ldr     x5, =slot_active
+    ldr     x5, [x5]
+    cmp     x5, x0
+    b.eq    8f
+    ldr     x5, =ld_target
+    ldr     x5, [x5]
+    cmp     x5, x0
+    b.eq    8f
+    mov     w0, #1
+    ret
+8:  mov     w0, #0
+    ret
+// slot_evictable_bytes() -> x0 = granule bytes held (file and arena) by all slots that slot_evict_lru could evict.
+slot_evictable_bytes:
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    str     x21, [sp, #32]
+    mov     x19, #0
+    mov     x20, #0
+    ldr     x21, =slot_n
+    ldr     x21, [x21]
+1:  cmp     x19, x21
+    b.hs    9f
+    mov     x0, x19
+    bl      slot_evictable
+    cbz     w0, 2f
+    add     x0, x19, #1
+    bl      mem_owned_bytes
+    add     x20, x20, x0
+2:  add     x19, x19, #1
+    b       1b
+9:  mov     x0, x20
+    ldr     x21, [sp, #32]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #48
+    ret
+slot_evict_lru:
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    str     x21, [sp, #32]
+    mov     x19, #0                 // index
+    mov     x20, #-1                // best slot
+    mov     x21, #-1                // best tick (unsigned)
+1:  ldr     x9, =slot_n
+    ldr     x9, [x9]
+    cmp     x19, x9
+    b.hs    5f
+    mov     x0, x19
+    bl      slot_evictable
+    cbz     w0, 4f
+    ldr     x1, =slot_x
+    add     x1, x1, x19, lsl #7
+    ldr     x6, [x1, #SX_TICK]
+    cmp     x6, x21
+    b.hs    4f
+    mov     x21, x6
+    mov     x20, x19
+4:  add     x19, x19, #1
+    b       1b
+5:  cmp     x20, #-1
+    b.ne    6f
+    mov     w0, #0
+    b       9f
+6:  ldr     x3, =slot_tab
+    add     x3, x3, x20, lsl #5
+    ldr     x0, [x3]
+    ldr     x1, [x3, #SL_FSIZE]
+    ldr     x4, =0x1FFFFF
+    add     x1, x1, x4
+    bic     x1, x1, x4
+    add     x1, x0, x1
+    bl      mmu_set_rw
+    add     x0, x20, #1
+    bl      mem_free_owner
+    ldr     x3, =slot_tab
+    add     x3, x3, x20, lsl #5
+    str     xzr, [x3]
+    str     xzr, [x3, #SL_ARENA]
+    mov     x0, x20
+    bl      slot_save_of
+    mov     x1, #(SLOT_SZ / 4)
+7:  str     wzr, [x0], #4
+    subs    x1, x1, #1
+    b.ne    7b
+    ldr     x0, =slot_pos
+    str     xzr, [x0, x20, lsl #3]
+    adr     x0, m_evicted
+    bl      uart_puts
+    mov     x0, x20
+    bl      chat_slot_name
+    adr     x0, m_nl
+    bl      uart_puts
+    mov     w0, #1
 9:  ldr     x21, [sp, #32]
     ldp     x19, x20, [sp, #16]
     ldp     x29, x30, [sp], #48
@@ -1156,7 +1331,22 @@ chat_model_cmd:
     b       25f
 22: ldr     x2, =slot_tab
     add     x2, x2, x23, lsl #5
-    ldr     x3, [x2, #SL_ARENA]
+    ldr     x3, [x2]
+    cbnz    x3, 27f
+    adr     x0, m_cardlst           // card model, not in memory: size only
+    bl      uart_puts
+    ldr     x2, =slot_tab
+    add     x2, x2, x23, lsl #5
+    ldr     x0, [x2, #SL_FSIZE]
+    ldr     x1, =0xFFFFF
+    add     x0, x0, x1
+    lsr     x0, x0, #20
+    bl      uart_put_dec
+    adr     x0, m_mibnl
+    bl      uart_puts
+    add     x23, x23, #1
+    b       21b
+27: ldr     x3, [x2, #SL_ARENA]
     cbnz    x3, 23f
     ldr     x2, [x2]                // not used yet: position 0, header context length
     ldr     w22, [x2, #H_CTX]
@@ -2058,6 +2248,9 @@ m_sets:     .asciz "other sets (/model NAME reboots into it):"
 m_ctxs:     .asciz " ctx="
 m_modeluse: .asciz "usage: /model [N|NAME]\r\n"
 m_modelfail: .asciz "model switch failed\r\n"
+m_evicted:  .asciz "evicted "
+m_cardlst:  .asciz " card "
+m_mibnl:    .asciz " MiB\r\n"
 m_bs:       .asciz "\b \b"
 m_full:     .asciz "ctx full, reset\r\n"
 m_cleared:  .asciz "context cleared\r\n"

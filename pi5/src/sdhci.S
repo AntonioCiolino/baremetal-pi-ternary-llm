@@ -349,8 +349,14 @@ sd_csd:
 // ---------------------------------------------------------------------------------------------
 // sd_probe() -> w0 0 found (sd_info base set) / 1 none. QEMU virt: the PCI shim, silent.
 // Pi 5: the fixed base; a guarded read when the header-UART guard exists. Prints "SD: no controller".
+// The shim reads the low ECAM at 0x3f000000, which exists only on a machine started with highmem-ecam=off; on a plain
+// virt that read aborts. So the shim is built only into test kernels that ask for it (-DSD_PCI, SD_TEST, FAT_TEST); every
+// other virt kernel (the other suites, scripts/run-chat.sh) reports "no controller" without touching the bus.
 sd_probe:
-#if defined(PLAT_VIRT)
+#if defined(PLAT_VIRT) && !defined(SD_PCI) && !defined(SD_TEST) && !defined(FAT_TEST)
+    mov     w0, #1
+    ret
+#elif defined(PLAT_VIRT)
     ldr     x0, =SD_ECAM
     mov     w1, #0
     ldr     w4, =0x00071b36         // device 0x0007 (sdhci-pci), vendor 0x1b36 (Red Hat / QEMU)

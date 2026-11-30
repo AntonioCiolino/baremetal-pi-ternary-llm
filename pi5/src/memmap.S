@@ -22,6 +22,7 @@
 .global mem_alloc
 .global mem_shrink
 .global mem_free_owner
+.global mem_owned_bytes
 .global mem_free_bytes
 .global mem_largest
 .global mem_run_end
@@ -288,6 +289,21 @@ mem_free_owner:
     cmp     x3, x5
     b.lo    1b
 9:  mov     x0, x2
+    ret
+// mem_owned_bytes(x0 = owner) -> x0 = bytes held by that owner. Clobbers x1-x4.
+mem_owned_bytes:
+    ldr     x4, =mem_map
+    mov     x2, #MEM_GRAN
+    mov     x1, #0
+    mov     x3, #0
+    cbz     x0, 9f
+1:  ldrb    w5, [x4, x3]
+    cmp     w5, w0
+    cinc    x1, x1, eq
+    add     x3, x3, #1
+    cmp     x3, x2
+    b.lo    1b
+9:  lsl     x0, x1, #21
     ret
 // mem_free_bytes() -> x0 = free bytes. Clobbers x1-x4.
 mem_free_bytes:

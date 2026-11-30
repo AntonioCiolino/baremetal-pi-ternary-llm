@@ -1,6 +1,6 @@
 #!/bin/sh
 # SD loader tests (task pi5-sd-loader), QEMU virt. One group per feature, run with
-#   tests/run-sdtests.sh [--mem|--sd|--fat]   (no argument: every group that exists)
+#   tests/run-sdtests.sh [--mem|--sd|--fat|--loader]   (no argument: every group that exists)
 #
 # Group mem (FEAT-001: memory map and allocator, src/fdt.S fdt_memmap, src/memmap.S, src/memtest.S,
 # mmu_set_ro/rw, tools/mkfdt.py):
@@ -37,6 +37,16 @@
 #   F3  damaged chains (free entry, bad cluster, early end of chain, cycle, size beyond the volume): the
 #       damaged file reports its message and rc, the other files still read with the right crc32
 #   F4  mutation -DFAT_MUTATE (FAT chain ignored) must differ from the manifest on fragmented images
+# Group loader (FEAT-004: card models, src/loader.S, chat.S slot_switch/slot_evict_lru, tools/card_test.py, tiny models):
+#   L1  basic: MODELS.TXT order, names, comments, CRLF, bad lines, boot=; /model lists `card N MiB`, loads on demand with
+#       progress, one `card: loading` per model; chat traces equal the simulation; the card trace equals an initramfs run
+#   L2  evict: DTB-limited memory and small arena constants: LRU eviction (`evicted NAME`), `card` again, reload starts a
+#       fresh conversation, the active and the initramfs model are never evicted, `no room for NAME` changes nothing
+#   L3  split: 6 MiB model in 3 pieces equals the unsplit trace; missing piece, 3 MiB pieces, a non-model file are
+#       reported and skipped (`card: STEM incomplete|bad piece size|invalid`)
+#   L4  dtb reservation inside the model window is skipped; controller without a card: `SD: init failed rc 2`, initramfs ok
+#   L5  mutations -DLOADER_MUTATE=1 (no eviction) and =2 (pieces at the wrong place) are detected
+# Slow tier `tests/run-sdtests.sh --real` (not part of the default run): real models from /Volumes/FastDisk on the card.
 # QEMU needs `highmem-ecam=off` so the PCI shim finds the host bridge at 0x3f000000 (sdhci.S).
 # Prints PASS / FAIL lines and a summary; exits 0 only if everything passed.
 cd "$(dirname "$0")/.." || exit 1
@@ -310,12 +320,47 @@ g_fat() {
     fi
     rm -f "$T"/fat-*.img
 }
+g_loader() {
+    FDT_ADDR=$(hexadd "$RAM_BASE" 0x10001000)
+    CH="-DNO_SELFTEST -DCHAT_TRACE -DSD_PCI"
+    bld ldr $CH &
+    bld ldrev $CH -DFDT_TEST="$FDT_ADDR" -DARENA_SLACK_MB=4 -DARENA_MIN_MB=2 &
+    bld ldrevmut1 $CH -DFDT_TEST="$FDT_ADDR" -DARENA_SLACK_MB=4 -DARENA_MIN_MB=2 -DLOADER_MUTATE=1 &
+    bld ldrmut2 $CH -DLOADER_MUTATE=2 &
+    wait
+    for n in ldr ldrev ldrevmut1 ldrmut2; do [ -f "$T/$n/kernel8.$KEXT" ] || return 1; done
+    mkdir -p "$T/ldmodel" "$T/ldwork"
+    "$PY" tools/gen_tiny_model.py --all "$T/ldmodel" >/dev/null 2>&1 || { fail "L1 gen_tiny_model.py"; return 1; }
+    "$PY" tools/card_test.py --kernels "$T" --work "$T/ldwork" --models "$T/ldmodel" --fdt-addr "$FDT_ADDR" >"$T/loader.txt" 2>&1
+    grep -aE '^(PASS|FAIL) ' "$T/loader.txt"
+    npass=$((npass + $(grep -ac '^PASS ' "$T/loader.txt")))
+    nl=$(grep -ac '^FAIL ' "$T/loader.txt")
+    nfail=$((nfail + nl))
+    [ "$nl" = 0 ] || rc=1
+    grep -aq '^card tests: ' "$T/loader.txt" || { fail "loader tests did not finish (see $T/loader.txt)"; tail -5 "$T/loader.txt"; }
+    rm -rf "$T/ldwork"
+}
+# Slow tier (once per change, stream to a log): bitnet on the card, then the 7B coder (3 pieces) and the 4B chat model
+# (2 pieces) both resident from one image; every chat turn must print the CHAT prompt/gen/ctx lines of an initramfs run
+# of the same files; SKIP when a file is absent. About 1.5 MiB/s of emulated PIO: expect more than an hour.
+g_real() {
+    FD=${FASTDISK:-/Volumes/FastDisk/ai/bitnet-baremetal}
+    bld ldr -DNO_SELFTEST -DCHAT_TRACE -DSD_PCI || return 1
+    "$PY" tools/card_test.py --kernels "$T" --work "$T/realwork" --models "$T" --fdt-addr 0 --only real --real-dir "$FD" --real-tmp "$FD/tmp" >"$T/real.txt" 2>&1
+    cat "$T/real.txt"
+    npass=$((npass + $(grep -ac '^PASS ' "$T/real.txt")))
+    nl=$(grep -ac '^FAIL ' "$T/real.txt")
+    nfail=$((nfail + nl))
+    [ "$nl" = 0 ] || rc=1
+}
 case $want in
-    all) g_mem; g_sd; g_fat ;;
+    all) g_mem; g_sd; g_fat; g_loader ;;
+    --real) g_real ;;
+    --loader) g_loader ;;
     --fat) g_fat ;;
     --mem) g_mem ;;
     --sd) g_sd ;;
-    *) echo "usage: tests/run-sdtests.sh [--mem|--sd|--fat]" >&2; exit 2 ;;
+    *) echo "usage: tests/run-sdtests.sh [--mem|--sd|--fat|--loader|--real]" >&2; exit 2 ;;
 esac
 echo "sd tests: $npass PASS, $nfail FAIL"
 exit $rc

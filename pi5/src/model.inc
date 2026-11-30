@@ -184,4 +184,30 @@
 .equ TOK_WORK,    (36 * TOK_MAXTEXT + 256)
 // Slot arena (src/chat.S slot_arena_get): bytes asked from the memory map for a slot's scratch,
 // tokenizer work area and prefill buffers on top of its KV cache (ctx * kv bytes per token).
+// ARENA_MIN: the least headroom (on top of the KV cache of the full context) the largest free extent must
+// hold before slot_arena_get settles for it instead of evicting a card model (measured need on the 7B: 4.5 MiB).
+// ARENA_SLACK_MB / ARENA_MIN_MB (test kernels only) override both so tiny models can run in a few MiB.
+#ifdef ARENA_SLACK_MB
+.equ ARENA_SLACK, (ARENA_SLACK_MB << 20)
+#else
 .equ ARENA_SLACK, (48 << 20)
+#endif
+#ifdef ARENA_MIN_MB
+.equ ARENA_MIN,   (ARENA_MIN_MB << 20)
+#else
+.equ ARENA_MIN,   (16 << 20)
+#endif
+// Card models (src/loader.S, FEAT-004): slot_x holds SX_SIZE bytes per slot next to slot_tab. Initramfs
+// slots keep flags 0 (never evicted); a card slot has SXF_CARD and is loaded on demand.
+.equ SX_SIZE,     128
+.equ SX_FLAGS,    0               // u32, bit 0 = SXF_CARD
+.equ SX_NPIECES,  4               // u32 files STEM.BIN, STEM.B01 ...
+.equ SX_TICK,     8               // u64 use tick (set on every switch-in, smallest = least recently used)
+.equ SX_TOTAL,    16              // u64 bytes of all pieces (= header H_TOTAL)
+.equ SX_STEM,     24              // 16 bytes, NUL-terminated 8.3 stem
+.equ SX_PLACED,   40              // u32, scan candidate already placed by MODELS.TXT
+.equ SX_OVRF,     44              // u32, SX_OVR holds a MODELS.TXT name
+.equ SX_NAME,     48              // 32 bytes, NUL-terminated display name (SL_NAME points here)
+.equ SX_OVR,      80              // 32 bytes, MODELS.TXT name override
+.equ SXF_CARD,    1
+.equ CARD_MAXCAND, 16

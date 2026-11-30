@@ -5,6 +5,8 @@ FEAT-003 part: FAT32 images (MBR + one FAT32 partition) with a manifest, see bui
   mkfat32.py --scenario NAME IMG        writes IMG (sparse), IMG.manifest.json (per file: path, size, crc32)
                                         and IMG.expected (the lines tests/run-sdtests.sh --fat must see)
   mkfat32.py --spec SPEC.json IMG       the same from a spec (the dict build_fat() takes, as JSON)
+  mkfat32.py --models IMG [--size N] [--piece-mib N|--piece-bytes N] [--txt TEXT] [--skip PIECE]... [--root NAME=PATH]...
+                      STEM=MODELFILE...   card with /MODELS/STEM.BIN (+ .B01 ... pieces), MODELS.TXT; see models_spec()
   mkfat32.py --split SRC OUTDIR STEM MIB  writes OUTDIR/STEM.BIN, STEM.B01, ... of MIB MiB each (the last
                                         piece takes the rest) and prints their sizes and crc32
 FEAT-002 part: raw pattern images.
@@ -117,24 +119,30 @@ def dir_entry(n11, attr, cluster, size, caseflag=False):
 class Content:
     """Deterministic file content: kind rand (seeded), zero (sparse), src (a file)."""
     def __init__(self, f):
-        self.size = f["size"]
+        self.size = f.get("size", 0)
         self.kind = f.get("kind", "rand")
         if self.kind == "rand":
             self.data = np.random.default_rng(f.get("seed", 1)).integers(0, 256, self.size, dtype=np.uint8).tobytes()
+        elif self.kind == "bytes":
+            self.data = f["data"].encode()
+            self.size = len(self.data)
         elif self.kind == "src":
             self.src = f["src"]
-            self.size = os.path.getsize(self.src)
+            self.offset = f.get("offset", 0)             # a slice of the source file (split pieces without copies)
+            self.size = f.get("length", os.path.getsize(self.src) - self.offset)
+            self.fh = None
     def read(self, off, n):
         n = min(n, self.size - off)
         if n <= 0:
             return b""
-        if self.kind == "rand":
+        if self.kind in ("rand", "bytes"):
             return self.data[off:off + n]
         if self.kind == "zero":
             return bytes(n)
-        with open(self.src, "rb") as fh:
-            fh.seek(off)
-            return fh.read(n)
+        if self.fh is None:
+            self.fh = open(self.src, "rb")
+        self.fh.seek(self.offset + off)
+        return self.fh.read(n)
     def crc(self):
         c = 0
         off = 0
@@ -366,7 +374,8 @@ def build_fat(path, spec):
             else:
                 p = prefix + "/" + name
                 c = contents[ref["path"]]
-                files.append({"path": p, "size": c.size, "crc32": c.crc(), "chain": len(chains.get(("file", ref["path"]), []))})
+                files.append({"path": p, "size": c.size, "crc32": 0 if spec.get("nocrc") else c.crc(),
+                              "chain": len(chains.get(("file", ref["path"]), []))})
     expected = []
     mount_rc = {"fat16": ("fat: not FAT32", 5), "small32": ("fat: not FAT32", 5), "sector1024": ("fat: bad BPB", 4),
                 "nofats": ("fat: bad BPB", 4), "badsig": ("fat: bad signature", 2), "nopart": ("fat: no FAT32 partition", 3)}
@@ -431,6 +440,64 @@ def scenarios():
         S[n] = dict(size=64 << 20, spc=1, neg=n, frag=0, files=root + models, target="/MODELS/ALPHA.BIN")
     return S
 SCENARIOS = scenarios
+def models_spec(models, piece_bytes=None, txt=None, size=None, spc=None, skip=(), root=()):
+    """Card with models in /MODELS: models = [(STEM, path)], each written as STEM.BIN (+ STEM.B01 ...) in pieces of
+    piece_bytes (default one piece; use a multiple of 2 MiB for models the loader must accept); txt = MODELS.TXT text
+    or None; skip = piece names left out (e.g. 'ALPHA.B01'); root = [(NAME8.3, path)] extra root files. Slices of the
+    source files are read in place (no copies). The image size is the next power of two above the data (QEMU's sd-card
+    needs one) unless given, at least 64 MiB; spc chooses a FAT32-sized cluster count."""
+    files, data = [], 0
+    for name, path in root:
+        files.append({"path": "/" + name, "kind": "src", "src": path})
+        data += os.path.getsize(path)
+    for stem, path in models:
+        total = os.path.getsize(path)
+        pb = piece_bytes or total
+        n = max(1, (total + pb - 1) // pb)
+        for i in range(n):
+            nm = "%s.%s" % (stem.upper(), "BIN" if i == 0 else "B%02d" % i)
+            ln = min(pb, total - i * pb)
+            if nm in skip:
+                continue
+            files.append({"path": "/MODELS/" + nm, "kind": "src", "src": path, "offset": i * pb, "length": ln})
+            data += ln
+    if txt is not None:
+        files.append({"path": "/MODELS/MODELS.TXT", "kind": "bytes", "data": txt})
+        data += len(txt)
+    if size is None:
+        size = 64 << 20
+        while size < data * 1.05 + (16 << 20):
+            size *= 2
+    if spc is None:
+        spc = 1
+        for c in (8, 64):
+            if size // 512 // c >= 70000:
+                spc = c
+    return dict(size=size, spc=spc, files=files, nocrc=True)
+def models_main(argv):
+    """--models IMG [--size N] [--piece-mib N | --piece-bytes N] [--txt TEXT] [--skip NAME]... [--root NAME=PATH]... STEM=PATH..."""
+    img, a = argv[0], argv[1:]
+    opts = dict(piece_bytes=None, txt=None, size=None, skip=[], root=[])
+    models = []
+    i = 0
+    while i < len(a):
+        o = a[i]
+        if o == "--size":
+            opts["size"] = parse_size(a[i + 1]); i += 2
+        elif o == "--piece-mib":
+            opts["piece_bytes"] = int(a[i + 1]) << 20; i += 2
+        elif o == "--piece-bytes":
+            opts["piece_bytes"] = int(a[i + 1]); i += 2
+        elif o == "--txt":
+            opts["txt"] = a[i + 1].encode().decode("unicode_escape"); i += 2
+        elif o == "--skip":
+            opts["skip"].append(a[i + 1].upper()); i += 2
+        elif o == "--root":
+            k, v = a[i + 1].split("=", 1); opts["root"].append((k, v)); i += 2
+        else:
+            k, v = o.split("=", 1); models.append((k, v)); i += 1
+    spec = models_spec(models, **opts)
+    build_fat(img, spec)
 def main(argv):
     if len(argv) == 4 and argv[1] == "--raw-pattern":
         write_pattern(argv[2], parse_size(argv[3]))
@@ -443,6 +510,8 @@ def main(argv):
     elif len(argv) == 6 and argv[1] == "--split":
         for n, sz, c in split_file(argv[2], argv[3], argv[4], int(argv[5])):
             print(n, sz, "0x%08x" % c)
+    elif len(argv) >= 3 and argv[1] == "--models":
+        models_main(argv[2:])
     elif len(argv) == 4 and argv[1] == "--sum":
         print("0x%08x" % pattern_sum(int(argv[2], 0), int(argv[3], 0)))
     else:

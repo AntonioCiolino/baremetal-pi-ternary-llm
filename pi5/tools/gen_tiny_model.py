@@ -39,7 +39,7 @@ end a completion), name "coder".
 i4bad: FLAG_QACT with hidden 80 (not a multiple of 64): the engine must reject it (ENGINE FAIL 1).
 bigctx: base with ctx 16384 (engine ctx clamp test: loaded just below RAM_END the int8 KV cache
 for 16384 tokens does not fit in the heap)."""
-import argparse, os, sys
+import argparse, os, struct, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modelfile as mf
@@ -230,11 +230,22 @@ if __name__ == "__main__":
     ap.add_argument("--variant", default="base", choices=VARIANTS)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--all")
+    ap.add_argument("--pad-mib", type=int, default=0,
+                    help="zero tail up to N MiB inside H_TOTAL (a multiple of 64), so the file splits into 2 MiB pieces")
     a = ap.parse_args()
+    def padded(b):
+        if not a.pad_mib:
+            return b
+        n = a.pad_mib << 20
+        if len(b) > n:
+            sys.exit("gen_tiny_model.py: model is %d bytes, larger than --pad-mib %d" % (len(b), a.pad_mib))
+        b = bytearray(b) + bytes(n - len(b))
+        struct.pack_into("<Q", b, 16, len(b))       # H_TOTAL
+        return bytes(b)
     if a.all:
         os.makedirs(a.all, exist_ok=True)
         for v in VARIANTS:
-            open(f"{a.all}/tiny-{v}.bin", "wb").write(make(v, a.seed))
+            open(f"{a.all}/tiny-{v}.bin", "wb").write(padded(make(v, a.seed)))
     else:
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-        open(a.out, "wb").write(make(a.variant, a.seed))
+        open(a.out, "wb").write(padded(make(a.variant, a.seed)))
