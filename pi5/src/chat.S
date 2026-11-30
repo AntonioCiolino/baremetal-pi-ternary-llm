@@ -2318,13 +2318,15 @@ chat_fim_cmd:
     b.ne    82f
     adr     x0, m_fimready
     bl      uart_puts
+    adr     x0, m_fimhint
+    bl      uart_puts
     ldr     x23, =chat_fim_buf
     mov     x24, #0                 // bytes stored
     mov     x25, #0                 // chars of "/end" matched on this line (>= 4: not a match)
     mov     w26, #0                 // previous byte was CR
     mov     x27, #0                 // block longer than the buffer
 21: bl      uart_getc
-    mov     w1, w26
+211: mov    w1, w26
     mov     w26, #0
     cmp     w0, #'\n'
     b.ne    22f
@@ -2334,7 +2336,23 @@ chat_fim_cmd:
     b.ne    23f
     mov     w26, #1
     b       24f
-23: cmp     w0, #9
+23: cmp     w0, #27                 // Esc on its own (nothing within 10 ms) cancels; inside a paste
+    b.ne    231f                    // it is dropped like other control bytes
+    mrs     x3, cntfrq_el0
+    mov     x4, #100
+    udiv    x3, x3, x4
+    isb
+    mrs     x4, cntvct_el0
+    add     x4, x4, x3
+232: bl     uart_poll
+    tbz     w0, #31, 211b           // a following byte: go on with it
+    isb
+    mrs     x3, cntvct_el0
+    cmp     x3, x4
+    b.lo    232b
+    b       84f
+231:
+    cmp     w0, #9
     b.eq    25f
     cmp     w0, #32
     b.lo    21b                     // other control bytes dropped
@@ -2354,7 +2372,13 @@ chat_fim_cmd:
     b.eq    40f                     // the line was "/end"
     mov     x25, #0
     mov     w0, #'\n'
-28: mov     x1, #(FIM_BUF + 5)      // room for the block, its newline and "/end"
+28:
+#ifndef CHAT_TRACE
+    mov     w9, w0                  // echo the paste (newline as CR LF) so the console shows it
+    bl      uart_putc_text
+    mov     w0, w9
+#endif
+    mov     x1, #(FIM_BUF + 5)      // room for the block, its newline and "/end"
     cmp     x24, x1
     b.hs    29f
     strb    w0, [x23, x24]
@@ -2451,6 +2475,14 @@ chat_fim_cmd:
     adr     x0, m_nl
     bl      uart_puts
 #endif
+#ifndef CHAT_TRACE
+    adr     x0, m_fimtok            // the prefill prints nothing for a while on the big models
+    bl      uart_puts
+    mov     w0, w24
+    bl      uart_put_dec
+    adr     x0, m_fimtok2
+    bl      uart_puts
+#endif
     ldr     x0, =chat_fim_ids
     mov     x1, x24
     bl      chat_feed_n
@@ -2463,6 +2495,8 @@ chat_fim_cmd:
     ldr     x9, [x9]
     cmp     x25, x9
     b.hs    60f
+    bl      chat_escpoll            // Esc ends the completion
+    cbnz    w0, 60f
     ldr     x1, [x20, #E_CTX]
     cmp     x21, x1
     b.hs    60f
@@ -2484,6 +2518,12 @@ chat_fim_cmd:
     b.hs    60f
 51: str     w24, [x28, x25, lsl #2]
     add     x25, x25, #1
+#if !defined(CHAT_TRACE) && !defined(CHAT_NOLOOP)
+    mov     x0, x28                 // loop guard (card kernel): a completion that repeats its last
+    mov     x1, x25                 // 16 ids ends (greedy FIM on a thin prompt loops otherwise)
+    bl      chat_loopchk
+    cbnz    w0, 60f
+#endif
     mov     w0, w24
     ldr     x1, =chat_dec
     mov     x2, #CHAT_DEC
@@ -2527,6 +2567,9 @@ chat_fim_cmd:
     bl      uart_puts
     b       91f
 83: adr     x0, m_fimlong
+    bl      uart_puts
+    b       91f
+84: adr     x0, m_fimcancel
     bl      uart_puts
 91: mov     w0, #1
     b       99f
@@ -2629,6 +2672,10 @@ s_fim:      .ascii "/fim"
 s_fimmax:   .ascii "/fimmax"
 s_end:      .ascii "/end"
 m_fimready: .asciz "FIM-READY\r\n"
+m_fimhint:  .asciz "(paste the code, <CURSOR> marks the gap, then a line /end; Esc cancels)\r\n"
+m_fimcancel: .asciz "\r\nfim cancelled\r\n"
+m_fimtok:   .asciz "\r\nfim: "
+m_fimtok2:  .asciz " prompt tokens\r\n"
 m_fimbegin: .asciz "FIM-BEGIN\r\n"
 m_fimend:   .asciz "\r\nFIM-END\r\n"
 m_fimns:    .asciz "fim not supported by this model\r\n"
