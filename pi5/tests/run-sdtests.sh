@@ -1,6 +1,6 @@
 #!/bin/sh
 # SD loader tests (task pi5-sd-loader), QEMU virt. One group per feature, run with
-#   tests/run-sdtests.sh [--mem|--sd]   (no argument: every group that exists)
+#   tests/run-sdtests.sh [--mem|--sd|--fat]   (no argument: every group that exists)
 #
 # Group mem (FEAT-001: memory map and allocator, src/fdt.S fdt_memmap, src/memmap.S, src/memtest.S,
 # mmu_set_ro/rw, tools/mkfdt.py):
@@ -25,6 +25,18 @@
 #   D5  mutations -DSD_MUTATE=1 (no capacity check) and =2 (bytes reversed) are detected
 #   D6  PLATFORM=pi5 builds with sdhci.S linked, also with -DHDR_OFF, and the 0x1000000000 block (PCIE_RC_BASE
 #       literal in mmu.o) is present in the HDR_OFF build
+# Group fat (FEAT-003: FAT32 reader src/fat32.S, test kernel src/fattest.S, tools/mkfat32.py images):
+#   F1  one image per scenario (tools/mkfat32.py --list: cluster sizes 1/8/64 sectors, fragmented chains,
+#       a directory of 300 entries over many clusters, long-name + deleted entries + NT case bits) is read
+#       by the -DFAT_TEST kernel: mount line, then every file's crc32 and size in directory order; the text
+#       must equal IMG.expected from the Python builder (a 3 MB file goes through the coalesced path). The
+#       kernel also prints 3 PASS lines (missing name, fat_next range, fat_read bad first cluster).
+#       When mtools is installed, `mcopy` reads two files of each image and their crc32 must equal the manifest.
+#   F2  negative images: FAT16, small FAT32 (< 65525 clusters), bytes/sector 1024, zero FATs, bad MBR
+#       signature, no FAT32 partition: the exact "fat: ..." message and "FAT mount failed rc N", no hang
+#   F3  damaged chains (free entry, bad cluster, early end of chain, cycle, size beyond the volume): the
+#       damaged file reports its message and rc, the other files still read with the right crc32
+#   F4  mutation -DFAT_MUTATE (FAT chain ignored) must differ from the manifest on fragmented images
 # QEMU needs `highmem-ecam=off` so the PCI shim finds the host bridge at 0x3f000000 (sdhci.S).
 # Prints PASS / FAIL lines and a summary; exits 0 only if everything passed.
 cd "$(dirname "$0")/.." || exit 1
@@ -248,11 +260,62 @@ g_sd() {
     fi
     rm -f "$T/pat4g.img" "$T/pat256m.img"
 }
+g_fat() {
+    SDM=$(echo "$QEMU_MACHINE" | sed 's/virtualization=on/virtualization=on,highmem-ecam=off/')
+    bld fat -DFAT_TEST &
+    bld fatmut -DFAT_TEST -DFAT_MUTATE &
+    wait
+    for n in fat fatmut; do [ -f "$T/$n/kernel8.$KEXT" ] || return 1; done
+    fat_run() { # kernel img out
+        qm=$QEMU_MACHINE; QEMU_MACHINE=$SDM
+        run_k "$1" "$3" 90 'SELFTEST (PASS|FAIL)|EXCEPTION' -device sdhci-pci -device sd-card,drive=sd0 -drive "if=none,id=sd0,format=raw,file=$2"
+        QEMU_MACHINE=$qm
+    }
+    for sc in $("$PY" tools/mkfat32.py --list); do
+        img=$T/fat-$sc.img
+        "$PY" tools/mkfat32.py --scenario "$sc" "$img" || { fail "F1 mkfat32.py $sc"; continue; }
+        fat_run "$T/fat/kernel8.$KEXT" "$img" "$T/fat-$sc.txt"
+        tr -d '\r' <"$T/fat-$sc.txt" | grep -aE '^(FAT |fat: )' >"$T/fat-$sc.got"
+        kp=$(grep -ac '^PASS fat ' "$T/fat-$sc.txt")
+        case $sc in
+            fat16|small32|sector1024|nofats|badsig|nopart) grp=F2; want_pass=0 ;;
+            freechain|badcluster|earlyeoc|cyclic|bigsize) grp=F3; want_pass=3 ;;
+            *) grp=F1; want_pass=3 ;;
+        esac
+        if cmp -s "$T/fat-$sc.got" "$img.expected" && [ "$kp" = "$want_pass" ] && ! grep -aqE '^FAIL|EXCEPTION' "$T/fat-$sc.txt" \
+            && grep -aq '^SELFTEST PASS' "$T/fat-$sc.txt"; then
+            pass "$grp fat $sc: $(wc -l <"$img.expected" | tr -d ' ') lines equal the manifest, $kp PASS lines"
+        else
+            fail "$grp fat $sc: output differs from the manifest or no SELFTEST PASS (diff $T/fat-$sc.got $img.expected)"
+            diff "$T/fat-$sc.got" "$img.expected" | head -6
+        fi
+        if [ "$grp" = F1 ] && command -v mcopy >/dev/null 2>&1; then
+            ok=1
+            for f in /CONFIG.TXT /MODELS/ALPHA.BIN; do
+                a=$(mcopy -n -i "$img@@1M" "::$f" - 2>/dev/null | "$PY" -c 'import sys,zlib;print("0x%016x"%(zlib.crc32(sys.stdin.buffer.read())&0xffffffff))')
+                grep -aq "^FAT crc32 $f $a " "$img.expected" || ok=0
+            done
+            if [ "$ok" = 1 ]; then pass "F1 mtools mcopy of two files of $sc equals the manifest crc32"; else fail "F1 mtools cross-check $sc"; fi
+        fi
+        rm -f "$img"
+    done
+    # F4: mutation on the fragmented images (spc8 and frag are removed above; rebuild the small one)
+    "$PY" tools/mkfat32.py --scenario frag "$T/fat-frag.img" || { fail "F4 mkfat32.py frag"; return 1; }
+    fat_run "$T/fatmut/kernel8.$KEXT" "$T/fat-frag.img" "$T/fat-mut.txt"
+    tr -d '\r' <"$T/fat-mut.txt" | grep -aE '^(FAT |fat: )' >"$T/fat-mut.got"
+    if cmp -s "$T/fat-mut.got" "$T/fat-frag.img.expected"; then
+        fail "F4 FAT_MUTATE kernel produced the expected output (mutation not detected)"
+    else
+        pass "F4 FAT_MUTATE (chain ignored) detected: output differs from the manifest on a fragmented image"
+    fi
+    rm -f "$T"/fat-*.img
+}
 case $want in
-    all) g_mem; g_sd ;;
+    all) g_mem; g_sd; g_fat ;;
+    --fat) g_fat ;;
     --mem) g_mem ;;
     --sd) g_sd ;;
-    *) echo "usage: tests/run-sdtests.sh [--mem|--sd]" >&2; exit 2 ;;
+    *) echo "usage: tests/run-sdtests.sh [--mem|--sd|--fat]" >&2; exit 2 ;;
 esac
 echo "sd tests: $npass PASS, $nfail FAIL"
 exit $rc

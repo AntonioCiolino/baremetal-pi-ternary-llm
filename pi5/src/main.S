@@ -47,6 +47,11 @@ main:
     mov     x21, x0
     b       verdict
 #endif
+#ifdef FAT_TEST
+    bl      fat_test                // FAT32 reader test (fattest.S), no self-test
+    mov     x21, x0
+    b       verdict
+#endif
 #ifdef LLM_JOB
     bl      llm_job                 // engine test mode (llmjob.S), no self-test
     mov     x21, x0
