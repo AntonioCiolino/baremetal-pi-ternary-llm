@@ -53,8 +53,8 @@ If the SD card holds a Raspberry Pi OS you want as the usual system, use `pi5-bo
 ## Where the script lives
 
 - Source of truth: this repo, `pi5/scripts/pi5-bootsel` (with this document).
-- Installed copies: `/usr/local/sbin/pi5-bootsel` on the NVMe root and on the SD card root. When the Pi runs from SD the NVMe root is mounted at `/mnt/nvme`.
-- Install or update from the Mac: `scp pi5/scripts/pi5-bootsel aipisd:/tmp/ && ssh aipisd 'sudo install -m 755 /tmp/pi5-bootsel /usr/local/sbin/ && sudo install -m 755 /tmp/pi5-bootsel /mnt/nvme/usr/local/sbin/'` (run while booted from SD with the NVMe mounted at `/mnt/nvme`).
+- Installed copies: `/usr/local/bin/pi5-bootsel` on the NVMe root and on the SD card root. When the Pi runs from SD the NVMe root is mounted at `/mnt/nvme`.
+- Install or update from the Mac: `scp pi5/scripts/pi5-bootsel aipisd:/tmp/ && ssh aipisd 'sudo install -m 755 /tmp/pi5-bootsel /usr/local/bin/ && sudo install -m 755 /tmp/pi5-bootsel /mnt/nvme/usr/local/bin/'` (run while booted from SD with the NVMe mounted at `/mnt/nvme`).
 
 ## Notes and limits
 
