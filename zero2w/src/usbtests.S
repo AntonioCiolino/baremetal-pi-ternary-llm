@@ -601,6 +601,14 @@ usb_tests:
     ldr     x0, =usbt_ring
     bl      usb_ring_free
     CHK     usb_ring_ctrwrap_free, 4
+    // The real rings and the hook seam only run while the driver is off (QEMU, or no USB core):
+    // on the board usb_init has already started it, the TX ring holds the boot output, and the
+    // seam would overwrite the live driver state (usb_on, usb_st, usb_dtr).
+#ifndef USB_OFF
+    ldr     x9, =usb_on
+    ldrb    w9, [x9]
+    cbnz    w9, 99f
+#endif
     // The real rings are empty and sized 16384 and 2048
     ldr     x0, =usb_txring
     bl      usb_ring_free
@@ -672,7 +680,7 @@ usb_tests:
     strb    wzr, [x9, #0]
     strb    wzr, [x9, #1]
 #endif
-    mov     x0, x19
+99: mov     x0, x19
     ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
     ldp     x29, x30, [sp], #80
