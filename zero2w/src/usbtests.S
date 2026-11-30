@@ -611,12 +611,75 @@ usb_tests:
     ldr     x0, =usb_rxring
     bl      usb_ring_free
     CHK     usb_rxring_size, 2048
+#ifndef USB_OFF
+    // Console hook wiring in boot.S: with usb_on forced to 1 (configured, DTR set, EP1 busy so
+    // usb_kick touches no register) uart_putc, uart_putc_text and uart_puts must each feed the
+    // TX ring. usb_on is 0 in QEMU, so only this seam covers the hooks.
+    ldr     x9, =usb_st
+    mov     w0, #3
+    strb    w0, [x9, #0]
+    mov     w0, #1
+    strb    w0, [x9, #1]
+    ldr     x9, =usb_dtr
+    strb    w0, [x9]
+    ldr     x9, =usb_txstall
+    strb    wzr, [x9]
+    ldr     x9, =usb_on
+    strb    w0, [x9]
+    mov     w0, #'U'
+    bl      uart_putc
+    mov     w0, #'S'
+    bl      uart_putc_text
+    mov     w0, #10
+    bl      uart_putc_text
+    adr     x0, usbt_hookstr
+    bl      uart_puts
+    ldr     x9, =usb_on
+    strb    wzr, [x9]
+    ldr     x0, =usb_txring
+    bl      usb_ring_count
+    CHK     usb_hook_ring_count, 7
+    ldr     x0, =usb_txring
+    bl      usb_ring_get
+    CHK     usb_hook_putc_U, 85
+    ldr     x0, =usb_txring
+    bl      usb_ring_get
+    CHK     usb_hook_text_S, 83
+    ldr     x0, =usb_txring
+    bl      usb_ring_get
+    CHK     usb_hook_text_cr, 13
+    ldr     x0, =usb_txring
+    bl      usb_ring_get
+    CHK     usb_hook_text_lf, 10
+    ldr     x0, =usb_txring
+    bl      usb_ring_get
+    CHK     usb_hook_puts_B, 66
+    ldr     x0, =usb_txring
+    bl      usb_ring_get
+    CHK     usb_hook_puts_cr, 13
+    ldr     x0, =usb_txring
+    bl      usb_ring_get
+    CHK     usb_hook_puts_lf, 10
+    // usb_on = 0: nothing may reach the ring
+    mov     w0, #10
+    bl      uart_putc
+    ldr     x0, =usb_txring
+    bl      usb_ring_count
+    CHK     usb_hook_off_no_feed, 0
+    ldr     x9, =usb_dtr
+    strb    wzr, [x9]
+    ldr     x9, =usb_st
+    strb    wzr, [x9, #0]
+    strb    wzr, [x9, #1]
+#endif
     mov     x0, x19
     ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
     ldp     x29, x30, [sp], #80
     ret
 
+.section .rodata
+usbt_hookstr: .asciz "B\r\n"
 .section .data
 .balign 8
 usbt_ring: .word 0, 0, 7, 0

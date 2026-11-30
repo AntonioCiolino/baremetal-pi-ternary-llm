@@ -252,6 +252,15 @@ uart_puts:
 // w0 = character of model text; a '\n' is sent as "\r\n" so serial terminals return to
 // column 0 (decoded tokens carry bare LF). Clobbers x1-x3 like uart_putc.
 uart_putc_text:
+#ifndef USB_OFF
+    ldr     x1, =usb_on
+    ldrb    w1, [x1]
+    cbz     w1, 4f
+    mov     x3, x30
+    bl      usb_h_text              // preserves every register
+    mov     x30, x3
+4:
+#endif
     ldr     x1, =UART0_FR
     ldr     x2, =UART0_DR
     cmp     w0, #'\n'
@@ -267,6 +276,15 @@ uart_putc_text:
 
 // w0 = character
 uart_putc:
+#ifndef USB_OFF
+    ldr     x1, =usb_on
+    ldrb    w1, [x1]
+    cbz     w1, 4f
+    mov     x3, x30
+    bl      usb_h_putc              // preserves every register
+    mov     x30, x3
+4:
+#endif
     ldr     x1, =UART0_FR
     ldr     x2, =UART0_DR
 9:  ldr     w3, [x1]

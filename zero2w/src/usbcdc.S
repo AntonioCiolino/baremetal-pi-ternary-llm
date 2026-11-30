@@ -5,7 +5,7 @@
 // Every wait is bounded by a cntvct deadline or an iteration count. Core 0 only.
 // QEMU raspi3b emulates the DWC2 in host mode only: usb_init then stays off, silently.
 // -DUSB_OFF: stubs only (nothing is hooked, the image links and behaves as before).
-.global usb_on, usb_init, usb_connect, usb_service, usb_kick, cli_usb
+.global usb_st, usb_on, usb_init, usb_connect, usb_service, usb_kick, cli_usb
 .global usb_h_puts, usb_h_putc, usb_h_text, usb_h_poll
 .equ USB_PERI,      0x3F000000
 .equ USB_MBOX,      0x3F00B880
