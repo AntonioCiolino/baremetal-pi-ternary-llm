@@ -6,7 +6,7 @@
 // sizes is the header's H_TOTAL, or up to 2 MiB more: files padded by pack_model.py --pad-2mb). /MODELS/MODELS.TXT (optional, first 4095 bytes read): one entry per
 // line, `STEM [NAME]` (order = slot order, NAME overrides the display name), `#` comments, `boot=NAME` (the
 // model that is active at start); CR/LF both accepted, unknown stems and over-long tokens ignored.
-// Name precedence: MODELS.TXT NAME, header H_NAME, STEM. Card models follow the initramfs models in
+// Name precedence: MODELS.TXT NAME, else the STEM in lower case (the header H_NAME is ignored for card models). Card models follow the initramfs models in
 // slot_tab (base 0 = not resident, size = total bytes) with their bookkeeping in slot_x (model.inc SX_*).
 //
 //   card_boot()      after model_scan: sd_init, fat_mount, scan /MODELS, mem_init, append the card slots.
@@ -301,15 +301,16 @@ card_scan:
     sub     x4, x26, x3
     cmp     x4, #0x200000
     b.hs    23f
-    add     x3, x2, #H_NAME         // display name: the header's, else the stem
-    add     x4, x22, #SX_NAME
-    ldrb    w5, [x3]
-    cbnz    w5, 11f
-    add     x3, x22, #SX_STEM
-11: mov     x5, #0
+    add     x3, x22, #SX_STEM       // display name: the stem in lower case (the header name is not used,
+    add     x4, x22, #SX_NAME       // the card's names belong to the card; MODELS.TXT NAME overrides it later)
+    mov     x5, #0
 12: ldrb    w6, [x3, x5]
     cbz     w6, 13f
-    strb    w6, [x4, x5]
+    sub     w7, w6, #'A'
+    cmp     w7, #25
+    b.hi    11f
+    add     w6, w6, #('a' - 'A')
+11: strb    w6, [x4, x5]
     add     x5, x5, #1
     cmp     x5, #31
     b.lo    12b
@@ -868,7 +869,7 @@ ld_n11:         .skip 16
 ld_tok:         .skip 16
 ld_nm:          .skip 40
 ld_bootname:    .skip 40
-ld_order:       .skip 32
+ld_order:       .skip CARD_MAXCAND
 ld_buf:         .skip 512
 ld_txt:         .skip 4112
 .balign 8

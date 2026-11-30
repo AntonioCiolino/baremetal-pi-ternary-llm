@@ -344,6 +344,6 @@ the first GiB); the loader stays out of them. Loads read at about 23 MB/s (PIO):
 7B coder and 4B chat resident together; `/model 1` switched back in 1.2 s with the conversation kept;
 loading chat4b evicted the least recently used card model (coder15). Speeds match the memory-bound
 estimate (about 6 GB/s of weights per token, from bitnet's 27.3 tok/s).
-Known issues: `/model` shows header names (coder, chat) instead of the MODELS.TXT names, so `/model
-NAME` fails for card models (numbers work); only 8 model slots (5 card models ignored); `/time` state
-is per model.
+Fixed after this run: card models are named after their stem in lower case (MODELS.TXT NAME still
+overrides; header names are not used), so `/model coder15` works; 32 model slots (was 8). `/time` is
+global; it is a toggle, so a second `/time` after a switch turns it off.

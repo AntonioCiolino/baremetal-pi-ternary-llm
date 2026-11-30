@@ -301,6 +301,27 @@ def main():
         g1 = re.findall(rb"CHAT (?:prompt|gen):[ 0-9]*\r\n", c1)
         g2 = re.findall(rb"CHAT (?:prompt|gen):[ 0-9]*\r\n", c2)
         out(len(g1) == 2 and g1 == g2 and c1 == c2, "loader card trace and reply equal the initramfs run of the same model")
+        # names: without a MODELS.TXT NAME the /model name is the stem in lower case, not the header name
+        # (tiny-qwen2's header says "coder"); a bare `STEM` line and no MODELS.TXT at all behave the same
+        for label, txt in (("bare MODELS.TXT line", "myqwen\n"), ("no MODELS.TXT", None)):
+            rn = Run(K("ldr"), img=card(work, "names", [("MYQWEN", tiny(md, "qwen2")), ("TINYBASE", tiny(md, "base"))], txt=txt))
+            lst, _ = rn.cmd("/model")
+            sw, _ = rn.cmd("/model tinybase")
+            good = (re.search(rb"\b\d+ myqwen\b", lst) is not None and re.search(rb"\b\d+ coder\b", lst) is None
+                    and b"card: loading tinybase" in sw and b"EXCEPTION" not in rn.got)
+            rn.close()
+            out(good, f"loader names ({label}): /model lists the stem `myqwen`, not the header name, and `/model tinybase` loads by stem name"
+                + ("" if good else " :: " + repr(lst[-300:])))
+        # slots: 20 card models are all listed (MODEL_SLOTS 32), none `ignored`, and the last one loads by name
+        many = [("M%02d" % i, tiny(md, "base")) for i in range(20)]
+        rm = Run(K("ldr"), img=card(work, "many", many))
+        lst, _ = rm.cmd("/model")
+        sw, _ = rm.cmd("/model m19")
+        listed = set(re.findall(rb"\b\d+ (m\d\d)\b", lst))
+        good = (len(listed) == 20 and b"ignored" not in rm.got and b"card: loading m19" in sw and b"EXCEPTION" not in rm.got)
+        rm.close()
+        out(good, "loader slots: 20 card models are all listed (none ignored) and the 20th loads by name"
+            + ("" if good else f" :: listed {len(listed)} :: " + repr(lst[-300:])))
 
     # ---- split / mutation 2 -----------------------------------------------------------------------------
     if want("split") or want("mutate"):
@@ -355,7 +376,7 @@ def main():
             jimg = card(work, "junk", [("JUNK", junk), ("TINYBASE", tiny(md, "base"))], txt="")
             rr = Run(K("ldr"), img=jimg)
             lst, _ = rr.cmd("/model")
-            good = b"card: JUNK invalid" in rr.boot and b"JUNK" not in lst and b"0 TINYBASE (active)" in lst
+            good = b"card: JUNK invalid" in rr.boot and b"junk" not in lst.lower() and b"0 tinybase (active)" in lst
             rr.close()
             out(good, "loader split: a file that is not a model -> `card: JUNK invalid`, not listed")
         if want("mutate"):

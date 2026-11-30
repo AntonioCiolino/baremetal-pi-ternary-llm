@@ -74,7 +74,7 @@ if [ -n "$MODELS" ]; then
 $MODELS
 EOF
 fi
-[ "$NMODELS" -le 8 ] || { echo "at most 8 models (MODEL_SLOTS)" >&2; exit 2; }
+[ "$NMODELS" -le 32 ] || { echo "at most 32 models (MODEL_SLOTS)" >&2; exit 2; }
 [ "$NMODELS" -le 1 ] || [ "$SPLIT" = 0 ] || { echo "--split cannot be combined with several --model" >&2; exit 2; }
 MODEL=""; [ "$NMODELS" = 1 ] && MODEL=$MODELS
 FATMAX=4294967295             # FAT32 file size limit (4 GiB - 1)

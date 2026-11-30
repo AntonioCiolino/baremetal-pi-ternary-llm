@@ -175,7 +175,7 @@
 // 2 MiB boundary after the previous file, and fills slot_tab (model.S), MODEL_SLOTS entries of
 // SL_SIZE bytes: file base, file size, pointer to the name (header 192), arena start (0 = the
 // slot has not been initialised yet; src/chat.S fills it).
-.equ MODEL_SLOTS, 8
+.equ MODEL_SLOTS, 32
 .equ SL_SIZE,     32
 .equ SL_FSIZE,    8
 .equ SL_NAME,     16
@@ -210,4 +210,4 @@
 .equ SX_NAME,     48              // 32 bytes, NUL-terminated display name (SL_NAME points here)
 .equ SX_OVR,      80              // 32 bytes, MODELS.TXT name override
 .equ SXF_CARD,    1
-.equ CARD_MAXCAND, 16
+.equ CARD_MAXCAND, 32
