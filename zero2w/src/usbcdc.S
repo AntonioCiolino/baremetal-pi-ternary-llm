@@ -103,6 +103,7 @@
 .equ ST_C_SETUP,    40
 .equ ST_C_IN,       44
 .equ ST_C_OUT,      48
+.equ ST_PWR,        52          // usb_i_power result of the boot call (0 ok, else the failing stage)
 .equ ST_SETUPB,     56          // last SETUP packet (8 bytes)
 .section .text
 #ifdef USB_OFF
@@ -163,8 +164,13 @@ usb_delay_ms:
 // Power the USB block through the VideoCore mailbox (tag 0x28001, device 3, ON|WAIT).
 // -> w0 = 1 when the mailbox answered, 0 on timeout. Clobbers x0-x9.
 usb_i_power:
+    // Three tries; each waits up to 1 s for room and for the answer, then checks the firmware's
+    // response code (0x80000000) and the returned power state (bit 0 on). -> w0 = 0 ok, else the
+    // stage of the last try: 1 mailbox full, 2 no answer, 3 other mail only, 4 response code bad,
+    // 5 power state still off. Clobbers x0-x9, x12.
     stp     x29, x30, [sp, #-16]!
-    ldr     x7, =usb_mbox
+    mov     w12, #3
+0:  ldr     x7, =usb_mbox
     adr     x1, usb_mbox_tmpl
     ldp     x2, x3, [x1]
     stp     x2, x3, [x7]
@@ -173,34 +179,49 @@ usb_i_power:
     dc      civac, x7
     dsb     sy
     ldr     x8, =USB_MBOX
-    add     x0, x8, #0x18               // status: bit 31 full
+    mov     w9, #1
+    add     x0, x8, #0x38               // write mailbox status: bit 31 full
     ldr     w1, =0x80000000
     mov     w2, #0
-    mov     w3, #200
+    mov     w3, #1000
     bl      usb_wait
-    cbz     w0, 9f
+    cbz     w0, 8f
     orr     w6, w7, #8                  // buffer address | channel 8
     str     w6, [x8, #0x20]
-    mov     w9, #8
-2:  add     x0, x8, #0x18               // status: bit 30 empty
+    mov     w9, #2
+    mov     w5, #16
+2:  stp     x5, x6, [sp, #-16]!
+    add     x0, x8, #0x18               // read mailbox status: bit 30 empty
     mov     w1, #(1 << 30)
     mov     w2, #0
-    mov     w3, #200
+    mov     w3, #1000
     bl      usb_wait
-    cbz     w0, 9f
+    ldp     x5, x6, [sp], #16
+    cbz     w0, 8f
+    mov     w9, #3
     ldr     w0, [x8]
     cmp     w0, w6
     b.eq    3f
-    subs    w9, w9, #1
+    subs    w5, w5, #1
     b.ne    2b
-    b       9f
+    b       8f
 3:  dsb     sy
     dc      civac, x7
     dsb     sy
-    mov     w0, #1
+    mov     w9, #4
+    ldr     w0, [x7, #4]
+    ldr     w1, =0x80000000
+    cmp     w0, w1
+    b.ne    8f
+    mov     w9, #5
+    ldr     w0, [x7, #24]               // state word of the answer
+    tbz     w0, #0, 8f
+    mov     w0, #0
     ldp     x29, x30, [sp], #16
     ret
-9:  mov     w0, #0
+8:  subs    w12, w12, #1
+    b.ne    0b
+    mov     w0, w9
     ldp     x29, x30, [sp], #16
     ret
 // GUSBCFG: UTMI+ 8 bit, TRDT 5, force device mode. x10 = base. Clobbers x0-x1.
@@ -239,9 +260,17 @@ usb_init:
     ldr     x19, =usb_st
     mov     w0, #64
     strh    w0, [x19, #ST_BULKMPS]
-    mov     w20, #1
-    bl      usb_i_power
-    cbz     w0, 90f                     // reason 1: mailbox did not answer
+    bl      usb_i_power             // USB power domain on (firmware); not fatal: the domain is
+    strb    w0, [x19, #ST_PWR]          // often on already. Stage of a failure kept for /usb.
+    cbz     w0, 1f
+    mov     w1, w0
+    adr     x0, m_usb_pwr
+    bl      uart_puts
+    ldrb    w0, [x19, #ST_PWR]
+    bl      uart_put_dec
+    adr     x0, m_crlf_u
+    bl      uart_puts
+1:
     ldr     x10, =DWC_BASE
     mov     w20, #2
     ldr     w0, [x10, #DWC_GSNPSID]
@@ -989,6 +1018,12 @@ cli_usb:
     ldr     x0, =usb_on
     ldrb    w0, [x0]
     cbnz    w0, 1f
+    adr     x0, m_u_pwr
+    bl      uart_puts
+    ldrb    w0, [x19, #ST_PWR]
+    bl      uart_put_dec
+    adr     x0, m_crlf_u
+    bl      uart_puts
     adr     x0, m_u_off
     bl      uart_puts
     ldrb    w0, [x19, #ST_REASON]
@@ -1063,13 +1098,14 @@ usb_mbox_tmpl:  .word 32, 0, 0x00028001, 8, 0, 3, 3, 0     // set power state: d
 .balign 8
 usb_reason_tab: .quad r_0, r_1, r_2, r_3, r_4, r_5, r_6
 r_0: .asciz "usb: ok\r\n"
-r_1: .asciz "mailbox power-on did not answer\r\n"
+r_1: .asciz "mailbox power-on did not answer (old code)\r\n"
 r_2: .asciz "not a Synopsys DWC2 core\r\n"
 r_3: .asciz "core reset timed out\r\n"
 r_4: .asciz "core did not enter device mode (QEMU raspi3b is host only)\r\n"
 r_5: .asciz "no dedicated TX FIFOs or FIFO RAM too small\r\n"
 r_6: .asciz "usb_init did not run\r\n"
 m_usb_ok:   .asciz "USB: device mode ok, waiting for host\r\n"
+m_usb_pwr:  .asciz "USB: mailbox power-on failed (stage 1 full, 2 no answer, 3 other mail, 4 bad code, 5 still off), going on: "
 m_u_off:    .asciz "usb: off, reason: "
 m_u_on:     .asciz "usb: on  "
 m_u_state:  .asciz "state=0x"
@@ -1092,6 +1128,7 @@ m_u_rxlost: .asciz " rxlost=0x"
 m_u_last:   .asciz "last setup=0x"
 m_u_last2:  .asciz " 0x"
 m_crlf_u:   .asciz "\r\n"
+m_u_pwr:    .asciz "usb: power-on stage "
 .section .data
 usb_on:     .byte 0
 .section .bss
