@@ -230,7 +230,8 @@ uart_init:
     str     w2, [x1]
     ret
 
-// x0 = NUL-terminated string
+// x0 = NUL-terminated string. Clobbers x0-x4 (x4 holds x30 across the USB call; the PL011
+// loop already used w4 as its FR scratch, so the contract is unchanged).
 uart_puts:
 #ifndef USB_OFF
     ldr     x1, =usb_on
