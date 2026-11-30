@@ -158,13 +158,38 @@ cli_reboot_go:                      // x11 = partition (Pi 5: PM_RSTS; virt: ign
 .equ MBOX_BASE,   0x107C013880
 .equ MBOX_TSZ,    148             // mbox_tmpl bytes
 cli_clock:
-    cbnz    x1, 9f
     stp     x29, x30, [sp, #-16]!
 #ifndef PLAT_PI5
     adr     x0, m_clknone
     bl      uart_puts
     b       7f
 #endif
+    cbz     x1, 10f
+    // "/clock max" or "/clock N" (MHz): SET_CLOCK_RATE for the ARM, then the report below
+    mov     x9, #0
+    ldrb    w2, [x0]
+    cmp     w2, #'m'
+    b.eq    12f
+    add     x6, x0, x1
+11: ldrb    w3, [x0], #1
+    sub     w3, w3, #'0'
+    cmp     w3, #9
+    b.hi    13f
+    mov     x4, #10
+    madd    x9, x9, x4, x3
+    cmp     x0, x6
+    b.lo    11b
+    cmp     x9, #100
+    b.lo    13f
+    ldr     x4, =1000000
+    mul     x9, x9, x4
+12: mov     x0, x9
+    bl      clock_set               // 0 = the firmware's maximum
+    b       10f
+13: adr     x0, m_clkuse
+    bl      uart_puts
+    b       7f
+10:
     ldr     x0, =mbox_buf
     adr     x1, mbox_tmpl
     mov     x2, #0
@@ -262,6 +287,110 @@ cli_clock:
     ret
 9:  mov     w0, #0
     ret
+// mbox_call(x0 = 64-byte aligned property buffer, at most 64 bytes): channel 8 request; w0 = 0 when the
+// firmware answered with success, 1 otherwise (bounded waits). Clobbers x0-x6.
+mbox_call:
+    dc      civac, x0
+    dsb     sy
+    ldr     x4, =MBOX_BASE
+    ldr     x5, =10000000
+2:  ldr     w3, [x4, #0x18]
+    tbz     w3, #31, 3f
+    subs    x5, x5, #1
+    b.ne    2b
+    b       8f
+3:  orr     w6, w0, #8
+    str     w6, [x4, #0x20]
+    ldr     x5, =10000000
+4:  ldr     w3, [x4, #0x18]
+    tbz     w3, #30, 5f
+    subs    x5, x5, #1
+    b.ne    4b
+    b       8f
+5:  ldr     w3, [x4]
+    cmp     w3, w6
+    b.ne    4b
+    dsb     sy
+    dc      civac, x0
+    dsb     sy
+    ldr     w3, [x0, #4]
+    mov     w2, #0x80000000
+    cmp     w3, w2
+    b.ne    8f
+    mov     w0, #0
+    ret
+8:  mov     w0, #1
+    ret
+// clock_tag(w0 = tag, w1 = value) -> x0 = the value word of the answer for the ARM clock (id 3), or
+// -1 when the mailbox failed. Tags: 0x30002 get rate, 0x30004 get max rate, 0x38002 set rate
+// (value = Hz, skip_turbo 0). Clobbers x0-x7.
+clock_tag:
+    stp     x29, x30, [sp, #-16]!
+    ldr     x7, =mbox_cbuf
+    mov     w2, #36
+    stp     w2, wzr, [x7]           // size, request
+    mov     w2, #12
+    stp     w0, w2, [x7, #8]        // tag, value buffer size
+    mov     w2, #3
+    stp     wzr, w2, [x7, #16]      // request code, clock id ARM
+    stp     w1, wzr, [x7, #24]      // value, skip_turbo
+    str     wzr, [x7, #32]          // end tag
+    mov     x0, x7
+    bl      mbox_call
+    mov     x1, #-1
+    cbnz    w0, 9f
+    ldr     w1, [x7, #24]
+9:  mov     x0, x1
+    ldp     x29, x30, [sp], #16
+    ret
+// clock_set(x0 = Hz, 0 = the firmware's maximum): sets the ARM clock and prints
+// "clock: arm A -> B MHz (max M)". Clobbers x0-x9.
+.global clock_set
+clock_set:
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    mov     x19, x0
+    ldr     w0, =0x30002
+    mov     w1, #0
+    bl      clock_tag
+    mov     x20, x0                 // clock now
+    ldr     w0, =0x30004
+    mov     w1, #0
+    bl      clock_tag
+    mov     x21, x0                 // max
+    tbnz    x21, #63, 8f
+    cbnz    x19, 1f
+    mov     x19, x21
+1:  ldr     w0, =0x38002
+    mov     w1, w19
+    bl      clock_tag
+    tbnz    x0, #63, 8f
+    ldr     w0, =0x30002            // read back
+    mov     w1, #0
+    bl      clock_tag
+    mov     x22, x0
+    adr     x0, m_cs1
+    bl      uart_puts
+    mov     w0, w20
+    bl      clk_mhz
+    adr     x0, m_cs2
+    bl      uart_puts
+    mov     w0, w22
+    bl      clk_mhz
+    adr     x0, m_cs3
+    bl      uart_puts
+    mov     w0, w21
+    bl      clk_mhz
+    adr     x0, m_cs4
+    bl      uart_puts
+    b       9f
+8:  adr     x0, m_clkfail
+    bl      uart_puts
+9:  ldp     x21, x22, [sp, #32]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #48
+    ret
 // clk_mhz(w0 = Hz) prints MHz.
 clk_mhz:
     ldr     w1, =1000000
@@ -294,7 +423,8 @@ m_help:     .ascii "Commands (a line that is not one of these is sent to the mod
             .ascii "  /fim       code completion (FIM models): paste code with <CURSOR>, then a line /end\r\n"
             .ascii "  /fimmax N  longest completion in tokens (default 256)\r\n"
             .ascii "  /bench     memory and ternary-kernel speed (MB/s)\r\n"
-            .ascii "  /clock     ARM/core/SDRAM clocks, core voltage, temperature, throttle flags\r\n"
+            .ascii "  /clock     ARM/core/SDRAM clocks, core voltage, temperature, throttle flags;\r\n"
+            .ascii "             /clock max or /clock MHz sets the ARM clock (boot sets max)\r\n"
             .asciz "  /reboot N  restart the board, into card partition N (model set) on the Pi 5\r\n"
 m_clk1:     .asciz "clock: arm "
 m_clk2:     .asciz " MHz (max "
@@ -315,6 +445,11 @@ mbox_tmpl:  .word MBOX_TSZ, 0
             .word 0x00030002, 8, 0, 8, 0     // clock rate, SDRAM (value at 120)
             .word 0x00030003, 8, 0, 1, 0     // voltage, core (value at 140, microvolts)
             .word 0
+m_cs1:      .asciz "clock: arm "
+m_cs2:      .asciz " -> "
+m_cs3:      .asciz " MHz (max "
+m_cs4:      .asciz " MHz)\r\n"
+m_clkuse:   .asciz "usage: /clock [max | MHz]\r\n"
 m_clknone:  .asciz "clock: no VideoCore mailbox on this platform\r\n"
 m_reboot:   .asciz "rebooting, partition "
 m_reboot2:  .asciz "...\r\n"
@@ -322,4 +457,6 @@ m_rebootuse: .asciz "usage: /reboot [0..62]\r\n"
 
 .section .bss
 .balign 64
-mbox_buf:   .skip 192              // mailbox property buffer (64-byte aligned, 3 cache lines)
+mbox_buf:   .skip 192
+.balign 64
+mbox_cbuf:  .skip 64               // clock_tag buffer (one cache line)              // mailbox property buffer (64-byte aligned, 3 cache lines)

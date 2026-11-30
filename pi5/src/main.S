@@ -210,6 +210,10 @@ verdict:
     cbnz    x21, 10f
     adr     x0, selftest_pass
     bl      uart_puts
+#if defined(PLAT_PI5) && !defined(LLM_JOB) && !defined(CHAT_TRACE) && !defined(NO_CLOCK_BOOST)
+    mov     x0, #0                  // the firmware leaves the ARM at 1500 MHz: ask for its maximum
+    bl      clock_set               // (helper.S; -DNO_CLOCK_BOOST keeps the firmware's clock)
+#endif
 #ifndef LLM_JOB
     bl      chat_main               // returns at once without a valid model (chat.S)
 #endif

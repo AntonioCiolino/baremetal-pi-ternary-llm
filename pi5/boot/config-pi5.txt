@@ -6,6 +6,13 @@ arm_64bit=1
 # The Pi 5 firmware looks for kernel_2712.img first; name ours explicitly.
 kernel=kernel8.img
 disable_commandline_tags=1
+# CPU clock. Without an OS cpufreq driver the firmware leaves the ARM at 1500 MHz (seen on the board:
+# /clock "arm 1500 MHz (max 2400 MHz)"). arm_boost=1 allows the full rate and force_turbo=1 asks the
+# firmware to run at it from boot (no over_voltage here, so no warranty bit is set). The kernel also
+# sets the maximum through the mailbox at boot (helper.S clock_set; -DNO_CLOCK_BOOST turns that off),
+# and its boot line "clock: arm A -> B MHz" shows A = what these settings gave, B = after the kernel.
+arm_boost=1
+force_turbo=1
 # The firmware initialises and logs on the dedicated 3-pin debug UART (the console of this build).
 uart_2ndstage=1
 # [hdr] Header UART (GPIO14 TX = pin 8, GPIO15 RX = pin 10; src/hdruart.S). That UART is inside the RP1
