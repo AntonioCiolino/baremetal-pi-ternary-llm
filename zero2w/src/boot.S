@@ -180,9 +180,11 @@ uart_init:
     ldr     w3, =((7 << 6) | (7 << 9))
     bic     w2, w2, w3
     str     w2, [x1]
-    // disable pull-up/down on 14 and 15
+    // pull-up on 14 (TX) and 15 (RX): an unconnected RX line (bridge unplugged) idles high
+    // instead of floating, which fed noise bytes into the prompt (seen on the board)
     ldr     x1, =GPPUD
-    str     wzr, [x1]
+    mov     w2, #2
+    str     w2, [x1]
     mov     x3, #150
 3:  subs    x3, x3, #1
     b.ne    3b
@@ -300,6 +302,8 @@ uart_poll:
     ldr     w0, [x1]
     tbnz    w0, #4, 1f              // RXFE: nothing received
     ldr     w0, [x2]
+    tst     w0, #0xF00              // framing/parity/break/overrun: noise, drop it
+    b.ne    uart_poll
     and     w0, w0, #0xFF
     ret
 1:
@@ -342,6 +346,8 @@ uart_getc:
 6:  ret
 #endif
 9:  ldr     w0, [x2]
+    tst     w0, #0xF00              // framing/parity/break/overrun: noise, drop it
+    b.ne    8b
     and     w0, w0, #0xFF
     ret
 // w0 = value, prints 8 hex digits
