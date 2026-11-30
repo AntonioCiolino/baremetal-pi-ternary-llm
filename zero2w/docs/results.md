@@ -210,7 +210,7 @@ Four cores, `gpu_mem=16`, serial console at 115200.
 ## Test suites (Mac, QEMU raspi3b)
 | Suite | Result |
 |---|---|
-| `make test` | 469 PASS, `SELFTEST PASS` (230 before the USB console; the rest are `usb_*` cases) |
+| `make test` | 478 PASS, `SELFTEST PASS` (230 before the USB console; the rest are `usb_*` cases) |
 | `make test-faults` | 11 PASS (10 forbidden accesses plus the `gpu_mem` check) |
 | `make test-model` | 51 PASS |
 | `make test-llm` | 70 PASS in about 5 s |

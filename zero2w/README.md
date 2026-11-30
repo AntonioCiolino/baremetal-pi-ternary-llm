@@ -160,7 +160,7 @@ Details: [docs/commands.md](docs/commands.md).
 ```
 brew install qemu llvm lld
 make                 # build/kernel8.img (38,548 bytes)
-make test            # 469 PASS lines + SELFTEST PASS
+make test            # 478 PASS lines + SELFTEST PASS
 make test-faults     # 11 PASS: forbidden accesses must fault, gpu_mem matches RAM_END
 make test-model      # 51 PASS: model file validation
 make test-llm        # 70 PASS in about 5 s: engine, tokenizer, prompt loop on tiny models
