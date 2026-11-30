@@ -1,0 +1,20 @@
+{
+  "project_type": "Bare-metal AArch64 assembly kernel for Raspberry Pi Zero 2 W (BCM2710A1/BCM2837 peripherals at 0x3F000000), ternary LLM engine, tested under QEMU raspi3b; host tools in Python",
+  "language": "AArch64 GNU assembly (.S, clang integrated assembler with C preprocessor); Python 3 and sh for tools/tests; no C, no libc",
+  "build_system": "make in zero2w/ (SRCS := $(wildcard src/*.S), so new src/*.S files link automatically); clang --target=aarch64-none-elf + ld.lld + llvm-objcopy from brew llvm/lld (keg-only, build.sh adds PATH); -D flags via EXTRA_CFLAGS; BUILD=dir for separate output",
+  "test_framework": "QEMU shell suites in zero2w/tests/run-*.sh wired as make targets; self-test PASS lines produced by main.S 'check' (w0 got, w1 want, x2 name, x3 kind) returning x0=1 on failure",
+  "build_command": "cd zero2w && ./build.sh",
+  "test_command": "cd zero2w && make test && make test-faults && make test-model && make test-llm && make test-sboot && make test-usb (new). Stream long output: make test-llm > /tmp/llm.log 2>&1",
+  "verification_instructions": "docs/testing-notes.md 'How to test a change': fastest check that answers the question; kernel features with tiny models in make test-llm; real-model QEMU only in make test-llm-real (do not run). Real hardware is the user's sign-off, never driven by the agent.",
+  "snapshot_or_generated_files": "none checked in; build/ is generated. New: tests/run-usbtests.sh, tools/usb_desc_check.py, tools/usb_regcheck.py, tools/usb_console_test.py",
+  "environment_constraints": "Work only in /Users/antoniociolino/baremetal-pi-ternary-llm/.worktrees/zero2w-usb-cdc/zero2w; never touch pi5/ and never use the Pi 5 as a test host; QEMU raspi3b emulates DWC2 host mode only so usb_init must skip silently there and every wait must be bounded (cntvct deadlines); never push; real model files live on /Volumes/FastDisk (not needed here); wired debug console is the XIAO ESP32-S3 bridge /dev/cu.usbmodem8DB3AD3ABCC81 115200 on GPIO14/15",
+  "contribution_requirements": "Assembly only, no code copied from any project (Circle is GPL, TinyUSB MIT, Linux GPL-2: design reference only); keep PL011 console working unchanged with no host attached; existing suites must still pass; update docs with new counts; commit locally on branch zero2w-usb-cdc",
+  "key_patterns": "boot.S uart_puts/uart_putc/uart_putc_text/uart_poll/uart_getc have strict clobber contracts (putc x1-x3, getc/poll x1-x2, puts x0-x4): hooks must save the rest; fault_handler in vectors.S turns the MMU off before printing; cli_table in helper.S maps '/cmd' strings to handlers (cli_xxx, x1 = argument or 0, returns w0=1 when handled); mailbox call pattern with dc civac cache maintenance and bounded polls in helper.S cli_clock (MBOX_BASE 0x3F00B880, channel 8); deadlines via cntvct_el0/cntfrq_el0 as in chat.S chat_escpoll; UART IRQ wake: wfi with PSTATE.I masked, ENABLE_IRQS at PERI_BASE+0xB210 (IRQs_1) / 0xB214 (IRQs_2); selftest groups called from main.S before 'verdict:' adding return counts into x21; -D mutation flags (UART_MUTATE_RTIM style) prove tests detect bugs",
+  "relevant_files": [
+    "zero2w/src/boot.S", "zero2w/src/vectors.S", "zero2w/src/helper.S", "zero2w/src/main.S", "zero2w/src/chat.S", "zero2w/src/mmu.S",
+    "zero2w/Makefile", "zero2w/tests/run-selftest.sh", "zero2w/tests/run-sboottests.sh", "zero2w/scripts/prep-sd.sh", "zero2w/scripts/pi-run.sh",
+    "zero2w/boot/config.txt", "zero2w/docs/hardware-bringup.md", "zero2w/docs/commands.md", "zero2w/docs/testing-notes.md", "zero2w/docs/debugging.md", "zero2w/README.md",
+    "/Users/antoniociolino/baremetal-pi-ternary-llm/.agents/tasks/zero2w-usb-cdc/plan.md"
+  ],
+  "directory_structure": "zero2w/src/*.S kernel, linker/link.ld (text/rodata/data must fit first 2 MB at 0x80000), boot/config.txt, scripts/ (prep-sd.sh, pi-run.sh, run-qemu.sh), tests/ (run-*.sh), tools/ (python host tools, sboot.py, hw_echo_test.py), docs/ (hardware-bringup.md etc.)"
+}

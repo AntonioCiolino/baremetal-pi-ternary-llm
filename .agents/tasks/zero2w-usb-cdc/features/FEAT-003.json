@@ -1,0 +1,25 @@
+{
+  "id": "FEAT-003",
+  "type": "docs",
+  "description": "Scripts and documentation (plan.md item 4): prep-sd.sh --no-usb, step-by-step hardware test in hardware-bringup.md with the exact prep-sd/pi-run commands, /usb in commands.md, test notes and counts, README, hardware helper tool. Depends on FEAT-002.",
+  "status": "completed",
+  "steps": [
+    "zero2w/scripts/prep-sd.sh: add --no-usb (adds -DUSB_OFF to the kernel build flags like the other build options; update usage header and the help text); check how --single-core adds its flag and follow it.",
+    "zero2w/docs/hardware-bringup.md: new section 'USB console (CDC-ACM) over the micro-USB port' using the 'Commands for the user' list in plan.md: prep-sd.sh /Volumes/BOOT --kernel-only, scripts/pi-run.sh --port /dev/cu.usbmodem8DB3AD3ABCC81, power from PWR first, cable to USB port, ls /dev/cu.usbmodem*, screen /dev/cu.usbmodemZERO2W01* 115200, /help, /usb, Falcon chat turn, unplug/replug, close/reopen screen, single-cable power test with /clock throttled bits, troubleshooting via /usb and the PL011 USB: lines. State clearly that nothing is verified on hardware yet.",
+    "zero2w/docs/commands.md: document /usb. zero2w/docs/testing-notes.md: make test-usb, what QEMU cannot test (DWC2 device mode), new selftest PASS count (take the number from the run). zero2w/README.md: index entry for USB console, usb-gadget-findings.md and -DUSB_OFF; update any stated 'make test' PASS counts.",
+    "Create zero2w/tools/usb_console_test.py (pyserial, finds /dev/cu.usbmodemZERO2W01*, sends /help, expects a reply, exit code 0/1; --help works without hardware)."
+  ],
+  "acceptance_criteria": [
+    "scripts/prep-sd.sh --no-usb --dry-run mentions -DUSB_OFF and sh -n passes",
+    "hardware-bringup.md contains the numbered hardware test with the done check (screen shows banner and prompt over USB, Falcon turn works, unplug/replug recovers)",
+    "Documented PASS counts equal what make test prints",
+    "make test and make test-usb still pass; pi5/ untouched"
+  ],
+  "verification": [
+    "cd zero2w && sh -n scripts/prep-sd.sh && scripts/prep-sd.sh /tmp/usbcard --no-usb --dry-run | head -20",
+    "cd zero2w && python3 tools/usb_console_test.py --help",
+    "cd zero2w && make test > /tmp/usb-feat3-test.log 2>&1; tail -5 /tmp/usb-feat3-test.log; make test-usb > /tmp/usb-feat3-usb.log 2>&1; tail -5 /tmp/usb-feat3-usb.log"
+  ],
+  "blocked_reason": null,
+  "findings": "make test = 469 PASS + SELFTEST PASS (was 230); README/testing-notes updated (README 'make test' line, test-usb line). make test-usb PASS. prep-sd.sh --no-usb adds -DUSB_OFF (dry-run shows it; needs --no-model or model file present for --dry-run). New docs: hardware-bringup.md section 'USB console (CDC-ACM) over the micro-USB port' (marked unverified), commands.md /usb, testing-notes.md section. tools/usb_console_test.py added (pyserial, --help works). Not touched: make test-faults/model/llm/sboot (FEAT-002 ran them). pi5/ untouched. README does not list -DUSB_OFF beyond the Part 2 table row and prep-sd.sh help."
+}

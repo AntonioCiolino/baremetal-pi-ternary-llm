@@ -1,0 +1,7 @@
+{
+  "task_id": "task-zero2w-usb-cdc",
+  "task_description": "Zero 2 W only: USB CDC-ACM serial console over the micro-USB port marked USB (DWC2 device mode, BCM2837 0x3F980000), assembly only, hooked under uart_puts/uart_putc/uart_getc/uart_poll with the PL011 kept, build flag -DUSB_OFF, host-side and self-test checks, findings doc with prior art, hardware bring-up doc. Full design: /Users/antoniociolino/baremetal-pi-ternary-llm/.agents/tasks/zero2w-usb-cdc/plan.md. Do not touch pi5/.",
+  "status": "pending",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003"],
+  "blocked_reason": null
+}

@@ -1,0 +1,29 @@
+{
+  "id": "FEAT-002",
+  "type": "feat",
+  "description": "DWC2 device-mode driver and console hooks (plan.md item 3). Depends on FEAT-001 (usbdesc.S rings and usb_ctrl_request). Hardware cannot be tested by the agent; QEMU suites must stay green with USB on and bounded.",
+  "status": "completed",
+  "steps": [
+    "Create zero2w/src/usbcdc.S: .equ DWC2 register offsets (base 0x3F980000, confirmed in findings), usb_init (mailbox USB power-on with bounded polls modelled on helper.S cli_clock, GSNPSID check, GUSBCFG force device mode + UTMI 8-bit, core soft reset with cntvct deadlines, CurMod==0 check, GHWCFG4 dedicated-FIFO check, FIFO layout RX 512 / EP0 32 / EP1 256 / EP2 32 words, flush, masks, ENABLE_IRQS_1 bit 9, SftDiscon stays set, usb_on=1, one PL011 line 'USB: device mode ok, waiting for host'; silent skip when not a DWC2 device-mode core, as under QEMU), usb_connect (clear SftDiscon), usb_service (USBRst, EnumDone, RxFLvl, IEPInt, OEPInt, USBSusp, WkUp; EP0 state machine calling usb_ctrl_request; bulk IN/OUT PIO; fully register-preserving), usb_kick, TX policy (overwrite-oldest until DTR, 10 ms bounded wait then drop and usb_txstall), cli_usb (/usb diagnostics).",
+    "Edit zero2w/src/boot.S: bl usb_init after bl uart_init; hooks in uart_puts, uart_putc_text, uart_putc, uart_poll, uart_getc preserving the existing clobber contracts (fast path touches only x1; slow path saves x0-x15,x29,x30; core 0 only); uart_getc loops PL011, RX ring, usb_service, wfi. Wrap with #ifndef USB_OFF and define stubs under USB_OFF so the image links.",
+    "Edit zero2w/src/vectors.S (store 0 to usb_on at the top of fault_handler), zero2w/src/helper.S (cli_table '/usb' entry, m_help text), zero2w/src/main.S (bl usb_connect right before bl chat_main on the pass path).",
+    "Create zero2w/tools/usb_regcheck.py (independent DWC2 offset/bit table versus the .equ lines in usbcdc.S) and add it to zero2w/tests/run-usbtests.sh.",
+    "Run the full existing suites on the default (USB on) build and on -DUSB_OFF; fix hooks, never the expected output of old tests. Record counts in findings."
+  ],
+  "acceptance_criteria": [
+    "make test, make test-faults, make test-model, make test-llm, make test-sboot pass with USB on exactly as before (no new output lines under QEMU)",
+    "make test-usb passes including regcheck",
+    "Building with EXTRA_CFLAGS=-DUSB_OFF links and make test passes",
+    "Every USB wait in usbcdc.S is bounded by a cntvct deadline or poll count; no wfi or loop can hang with no host attached",
+    "No code copied from any project; assembly only; pi5/ untouched"
+  ],
+  "verification": [
+    "cd zero2w && ./build.sh && make test > /tmp/usb-feat2-test.log 2>&1; tail -5 /tmp/usb-feat2-test.log",
+    "cd zero2w && make test-faults > /tmp/usb-feat2-faults.log 2>&1; make test-model > /tmp/usb-feat2-model.log 2>&1; make test-sboot > /tmp/usb-feat2-sboot.log 2>&1; tail -3 /tmp/usb-feat2-faults.log /tmp/usb-feat2-model.log /tmp/usb-feat2-sboot.log",
+    "cd zero2w && make test-llm > /tmp/usb-feat2-llm.log 2>&1; tail -5 /tmp/usb-feat2-llm.log",
+    "cd zero2w && make test-usb > /tmp/usb-feat2-usb.log 2>&1; tail -20 /tmp/usb-feat2-usb.log",
+    "cd zero2w && make clean && make EXTRA_CFLAGS=-DUSB_OFF && make test EXTRA_CFLAGS=-DUSB_OFF > /tmp/usb-feat2-off.log 2>&1; tail -5 /tmp/usb-feat2-off.log (then make clean && make)"
+  ],
+  "blocked_reason": null,
+  "findings": "Implemented zero2w/src/usbcdc.S (DWC2 device-mode driver, hooks, /usb), hooks in boot.S, usb_on=0 in fault_handler, /usb in helper.S, usb_connect before chat_main in main.S, tools/usb_regcheck.py (68 constants) wired into tests/run-usbtests.sh. Results: make test 469 PASS + SELFTEST PASS (unchanged output, no USB line under QEMU: usb_init stops with reason 4, host mode); test-faults, test-model, test-sboot pass; test-llm 70 PASS, 0 FAIL; test-usb passes (regcheck 68, 239 usb PASS, mutants 1,2 detected, regcheck mutation detected); -DUSB_OFF builds and make test passes; kernel8.img 69,872 bytes. Notes for later steps: (1) run make with llvm on PATH (build.sh does it); plain make fails otherwise. (2) /usb prints state, cfg, addr, dtr, stall, hs, GINTSTS, DSTS, GOTGCTL, DCFG, DCTL, resets, setups, in, out, txlost, rxlost, last setup bytes; when off it prints the reason (1 mailbox, 2 not DWC2, 3 reset timeout, 4 not device mode (QEMU), 5 no dedicated FIFOs, 6 not run). (3) B-valid override (BVALOEN|BVALOVAL) is on by default in usb_init (decision D7); remove the 4 marked lines to drop it. (4) Deviations from the plan text: USBTrdTim 5 at init and 9 at EnumDone (Circle); suspend sets state 4 but keeps DTR, wakeup restores state from cfg/addr (plan said DTR 0 and state 1); a TX timeout refuses the byte (counted in txlost) and sets usb_txstall. (5) EP0 data stage ends without a ZLP when a reply is an exact multiple of 64 bytes shorter than wLength: not reachable with the current descriptors (75, 18, strings). (6) Setup packets are processed on the RX FIFO SETUP-complete entry; DOEPINT.SetUp is only acknowledged. (7) uart_getc uses wfi after servicing USB; no host attached: USB IRQ never fires, PL011 RXIM/RTIM as before. All hardware behaviour (PHY, power, enumeration, HS vs FS, IRQ 9 wake) is unverified."
+}
