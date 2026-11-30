@@ -236,6 +236,7 @@ verdict:
     adr     x0, selftest_pass
     bl      uart_puts
 #ifndef LLM_JOB
+    bl      usb_connect             // let the USB host see the console now (no-op without USB)
     bl      chat_main               // returns at once without a valid model (chat.S)
 #endif
     b       11f

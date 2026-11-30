@@ -15,6 +15,8 @@ vector_table:
 
 .section .text
 fault_handler:
+    ldr     x0, =usb_on             // never enter USB code from a fault
+    strb    wzr, [x0]
     mrs     x19, esr_el1
     mrs     x20, far_el1
     mrs     x21, elr_el1

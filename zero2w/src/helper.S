@@ -315,12 +315,14 @@ cli_table:
     .quad   n_bench, cli_bench
     .quad   n_clock, cli_clock
     .quad   n_model, cli_model
+    .quad   n_usb, cli_usb
     .quad   0, 0
 n_help:     .asciz "/help"
 n_reboot:   .asciz "/reboot"
 n_bench:    .asciz "/bench"
 n_clock:    .asciz "/clock"
 n_model:    .asciz "/model"
+n_usb:      .asciz "/usb"
 .balign 8
 model_tab:  .quad   mn_falcon, 0
             .quad   mn_bitnet, 2
@@ -358,6 +360,7 @@ m_help:     .ascii "Commands (a line that is not one of these is sent to the mod
             .ascii "  /bench     memory and ternary-kernel speed (MB/s)\r\n"
             .ascii "  /clock     ARM/core/SDRAM clocks, core voltage, temperature, throttle flags\r\n"
             .ascii "  /model     list the models on the card; /model NAME reboots into one\r\n"
+            .ascii "  /usb       USB console state and counters\r\n"
             .asciz "  /reboot    restart the board; /reboot N passes partition N (0..62) to the firmware\r\n"
 m_clk1:     .asciz "clock: arm "
 m_clk2:     .asciz " MHz (max "

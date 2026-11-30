@@ -124,6 +124,9 @@ _start:
     sev
 #endif
     bl      uart_init
+#ifndef USB_OFF
+    bl      usb_init                // DWC2 device mode console (usbcdc.S); silent when absent
+#endif
     bl      main
 // Cores 1-3 (entered from the spin table at EL2 or EL1, MMU and caches off). Same EL drop,
 // NEON and vectors as core 0, own stack, then wait for core 0 to finish building the page
@@ -227,6 +230,15 @@ uart_init:
 
 // x0 = NUL-terminated string
 uart_puts:
+#ifndef USB_OFF
+    ldr     x1, =usb_on
+    ldrb    w1, [x1]
+    cbz     w1, 4f
+    mov     x4, x30
+    bl      usb_h_puts              // preserves every register
+    mov     x30, x4
+4:
+#endif
     ldr     x1, =UART0_FR
     ldr     x2, =UART0_DR
 5:  ldrb    w3, [x0], #1
@@ -272,17 +284,45 @@ uart_poll:
     ldr     w0, [x2]
     and     w0, w0, #0xFF
     ret
-1:  mov     w0, #-1
+1:
+#ifndef USB_OFF
+    ldr     x1, =usb_on
+    ldrb    w1, [x1]
+    cbz     w1, 2f
+    mov     x2, x30
+    bl      usb_h_poll              // RX ring byte (services USB first), w0 = byte or -1
+    mov     x30, x2
     ret
-// Blocks until a byte arrives (checks UARTFR.RXFE, sleeps in wfi until the RX interrupt
-// is pending), returns it in w0. Clobbers x1-x2.
+2:
+#endif
+    mov     w0, #-1
+    ret
+// Blocks until a byte arrives (PL011 or the USB RX ring; checks UARTFR.RXFE, services USB,
+// sleeps in wfi until the PL011 RX or the USB interrupt is pending), returns it in w0.
+// Clobbers x1-x2.
 uart_getc:
     ldr     x1, =UART0_FR
     ldr     x2, =UART0_DR
 8:  ldr     w0, [x1]
     tbz     w0, #4, 9f
+#ifndef USB_OFF
+    ldr     x0, =usb_on
+    ldrb    w0, [x0]
+    cbz     w0, 7f
+    mov     x2, x30
+    bl      usb_h_poll
+    mov     x30, x2
+    cmn     w0, #1
+    b.ne    6f
+    ldr     x1, =UART0_FR
+    ldr     x2, =UART0_DR
+7:
+#endif
     wfi                         // RXFE: sleep until the RX interrupt line rises
     b       8b
+#ifndef USB_OFF
+6:  ret
+#endif
 9:  ldr     w0, [x2]
     and     w0, w0, #0xFF
     ret

@@ -4,7 +4,8 @@
 #     QEMU self-test must print SELFTEST PASS with the usb_* PASS lines and no FAIL;
 #  2. mutants (-DUSB_MUTATE=1 wrong wTotalLength, =2 wrong union slave), each in its own BUILD
 #     dir: the checker must fail and the QEMU self-test must print SELFTEST FAIL and FAIL usb_.
-# QEMU raspi3b has no DWC2 device mode, so the register driver (FEAT-002) is not covered here.
+#  3. tools/usb_regcheck.py: the DWC_ .equ lines in src/usbcdc.S against an independent table.
+# QEMU raspi3b has no DWC2 device mode, so the register driver runs on hardware only.
 cd "$(dirname "$0")/.." || exit 1
 export PATH="/opt/homebrew/bin:$(brew --prefix llvm 2>/dev/null)/bin:$(brew --prefix lld 2>/dev/null)/bin:$PATH"
 T=build/usbtest
@@ -28,6 +29,7 @@ run_qemu() {
 }
 
 make >/dev/null || exit 1
+python3 tools/usb_regcheck.py src/usbcdc.S || fail "register constants differ from the DWC2 table"
 python3 tools/usb_desc_check.py build || fail "descriptor check on the default build"
 : > $T/default.txt
 run_qemu build/kernel8.img $T/default.txt
