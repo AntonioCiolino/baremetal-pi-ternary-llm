@@ -101,7 +101,7 @@
 .equ FIM_IDS,    (TOK_MAXTEXT + 8)  // ids of one FIM prompt: at most one per text byte
 .equ FIM_TEXT,   (FIM_BUF + CHAT_TMPL_MAX + 16)
 .equ SLOT_NRANGES, 8
-.equ SLOT_SZ,     (S_STATE_SZ + 656 + CHAT_GRP_SZ + 24 + CHAT_LOGMAX * 4 + 8 + CHAT_HIST * 4 + SYSC_SZ)
+.equ SLOT_SZ,     (S_STATE_SZ + 664 + CHAT_GRP_SZ + 24 + CHAT_LOGMAX * 4 + 8 + CHAT_HIST * 4 + SYSC_SZ)
 .global chat_main
 .global chat_slot_name
 .global slot_evict_lru
@@ -2626,7 +2626,7 @@ chat_sys_ids:  .skip (SYS_IDS * 4)  // ids of the system part (BOS included)
 .balign 8
 slot_ranges:
     .quad   model_state, S_STATE_SZ
-    .quad   engine_state, 656           // E_SIZE (engine.S)
+    .quad   engine_state, 664           // E_SIZE (engine.S)
     .quad   chat_kind, CHAT_GRP_SZ
     .quad   chat_samp, 24
     .quad   chat_ctxlog, (CHAT_LOGMAX * 4)

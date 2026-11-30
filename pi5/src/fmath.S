@@ -36,6 +36,32 @@
 .global dot_f32_i4
 .global axpy_i4
 .section .text
+// EXPF4: v0 = expf(v0) per lane, the operations of expf (below -87.3 or NaN -> 0, min 88, k =
+// round(x log2 e), r = x - k ln2_hi - k ln2_lo fused, degree-7 Horner, times 2^k). Needs v18-v23
+// = -87.3, 88, log2(e), ln2_hi, ln2_lo, 1/5040 and x4 -> exp_tab + 20 (the next coefficients).
+// Clobbers v1-v7, v24-v28.
+.macro EXPF4
+    fcmge   v24.4s, v0.4s, v18.4s   // keep: x >= -87.3 (false for NaN)
+    fmin    v0.4s, v0.4s, v19.4s
+    fmul    v2.4s, v0.4s, v20.4s
+    frintn  v2.4s, v2.4s
+    fcvtzs  v25.4s, v2.4s           // k
+    mov     v4.16b, v0.16b
+    fmls    v4.4s, v2.4s, v21.4s    // x - k * ln2_hi
+    fmls    v4.4s, v2.4s, v22.4s    // r
+    mov     v5.16b, v23.16b
+    .irp off, 4, 8, 12, 16, 20, 24, 28
+    ldr     s1, [x4, #\off]
+    dup     v1.4s, v1.s[0]
+    fmla    v1.4s, v5.4s, v4.4s     // c + p * r (fmadd s5, s5, s4, s1)
+    mov     v5.16b, v1.16b
+    .endr
+    movi    v26.4s, #127
+    add     v25.4s, v25.4s, v26.4s
+    shl     v25.4s, v25.4s, #23     // 2^k
+    fmul    v0.4s, v5.4s, v25.4s
+    and     v0.16b, v0.16b, v24.16b
+.endm
 // float expf(float x /*s0*/) -> s0. Clobbers v0-v5, w9, w10.
 expf:
     adr     x9, exp_tab
@@ -93,6 +119,9 @@ silu:
     ldp     x29, x30, [sp], #32
     ret
 // void softmax(float *x /*x0, in place*/, uint64_t n /*x1*/)
+// Four lanes at a time: max (order does not matter for fmax), e = expf(x - max) with EXPF4 (the same
+// operations as expf per lane), the sum added lane by lane in index order (as the scalar loop did),
+// then x / sum. Bit-identical to the scalar version. Clobbers x2-x5, v0-v7, v16-v28.
 softmax:
     cbz     x1, 9f
     stp     x29, x30, [sp, #-64]!
@@ -100,18 +129,50 @@ softmax:
     stp     d8, d9, [sp, #32]
     mov     x19, x0
     mov     x20, x1
-    ldr     s8, [x19]
+    ldr     s8, [x19]               // max
+    lsr     x3, x20, #2
     mov     x2, x19
-    sub     x3, x20, #1
+    cbz     x3, 12f
+    dup     v16.4s, v8.s[0]
+11: ldr     q0, [x2], #16
+    fmax    v16.4s, v16.4s, v0.4s
+    subs    x3, x3, #1
+    b.ne    11b
+    fmaxv   s8, v16.4s
+12: and     x3, x20, #3
     cbz     x3, 2f
-1:  ldr     s0, [x2, #4]!
+13: ldr     s0, [x2], #4
     fmax    s8, s8, s0
     subs    x3, x3, #1
-    b.ne    1b
-2:  movi    d9, #0
+    b.ne    13b
+2:  movi    d9, #0                  // sum
+    dup     v17.4s, v8.s[0]
+    adr     x4, exp_tab
+    ld1r    {v18.4s}, [x4], #4      // -87.3
+    ld1r    {v19.4s}, [x4], #4      // 88.0
+    ld1r    {v20.4s}, [x4], #4      // log2(e)
+    ld1r    {v21.4s}, [x4], #4      // ln2_hi
+    ld1r    {v22.4s}, [x4], #4      // ln2_lo
+    ld1r    {v23.4s}, [x4]          // 1/5040
     mov     x2, x19
-    mov     x3, x20
-3:  ldr     s0, [x2]
+    lsr     x3, x20, #2
+    cbz     x3, 31f
+3:  ldr     q0, [x2]
+    fsub    v0.4s, v0.4s, v17.4s
+    EXPF4
+    str     q0, [x2], #16
+    fadd    s9, s9, s0              // sum in index order
+    mov     s1, v0.s[1]
+    fadd    s9, s9, s1
+    mov     s1, v0.s[2]
+    fadd    s9, s9, s1
+    mov     s1, v0.s[3]
+    fadd    s9, s9, s1
+    subs    x3, x3, #1
+    b.ne    3b
+31: and     x3, x20, #3
+    cbz     x3, 33f
+32: ldr     s0, [x2]
     fsub    s0, s0, s8
     stp     x2, x3, [sp, #48]
     bl      expf
@@ -119,15 +180,24 @@ softmax:
     str     s0, [x2], #4
     fadd    s9, s9, s0
     subs    x3, x3, #1
-    b.ne    3b
+    b.ne    32b
+33: dup     v1.4s, v9.s[0]
     mov     x2, x19
-    mov     x3, x20
-4:  ldr     s0, [x2]
+    lsr     x3, x20, #2
+    cbz     x3, 42f
+41: ldr     q0, [x2]
+    fdiv    v0.4s, v0.4s, v1.4s
+    str     q0, [x2], #16
+    subs    x3, x3, #1
+    b.ne    41b
+42: and     x3, x20, #3
+    cbz     x3, 44f
+43: ldr     s0, [x2]
     fdiv    s0, s0, s9
     str     s0, [x2], #4
     subs    x3, x3, #1
-    b.ne    4b
-    ldp     x19, x20, [sp, #16]
+    b.ne    43b
+44: ldp     x19, x20, [sp, #16]
     ldp     d8, d9, [sp, #32]
     ldp     x29, x30, [sp], #64
 9:  ret

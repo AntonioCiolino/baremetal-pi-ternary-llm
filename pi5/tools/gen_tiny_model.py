@@ -44,7 +44,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import modelfile as mf
 
-VARIANTS = ("base", "gqa", "untied", "nosubln", "odd", "oddf", "smallctx", "bigctx", "int4", "int4odd", "falcon", "instruct", "instructsmall",
+VARIANTS = ("base", "gqa", "gqa4", "untied", "nosubln", "odd", "oddf", "smallctx", "bigctx", "int4", "int4odd", "falcon", "instruct", "instructsmall",
             "llama", "llamaodd", "llamainst", "qwen2", "qwen3", "qwen2i4", "llamai4", "i4bad", "fim")
 
 
@@ -117,6 +117,8 @@ def make(variant="base", seed=1):
         L, H, F, NH, NKV, HD, V, CTX = 2, 64, 128, 6, 2, 16, 300, 128
     elif variant == "int4":      # untied GQA, INT4 embedding and head, group 16 (4 groups)
         L, H, F, NH, NKV, HD, V, CTX = 2, 64, 128, 4, 2, 16, 300, 128
+    elif variant == "gqa4":      # 16 heads on 2 kv heads (8:1): attn4 runs 4 heads of one kv head together
+        L, H, F, NH, NKV, HD, V, CTX = 2, 128, 128, 16, 2, 16, 300, 128
     elif variant == "int4odd":   # tied INT4 embedding/head, hidden 96 group 32 (3 groups), HD 24
         L, H, F, NH, NKV, HD, V, CTX = 2, 96, 144, 4, 2, 24, 300, 128
     else:
