@@ -22,6 +22,7 @@ main:
     stp     x23, x24, [sp, #48]
     stp     x25, x26, [sp, #64]
     stp     x27, x28, [sp, #80]
+    bl      st_mode                 // quiet self-test unless the cmdline says debug
     adr     x0, banner
     bl      uart_puts
     movi    v0.16b, #0              // would trap if NEON were disabled
@@ -233,7 +234,17 @@ main:
     add     x21, x21, x0
 verdict:
     cbnz    x21, 10f
-    adr     x0, selftest_pass
+    ldr     x0, =st_quiet
+    ldr     w0, [x0]
+    cbz     w0, 12f
+    adr     x0, st_sum1             // quiet: one line instead of the PASS lines
+    bl      uart_puts
+    ldr     x0, =st_npass
+    ldr     w0, [x0]
+    bl      uart_put_dec
+    adr     x0, st_sum2
+    bl      uart_puts
+12: adr     x0, selftest_pass
     bl      uart_puts
 #ifndef LLM_JOB
     bl      usb_connect             // let the USB host see the console now (no-op without USB)
@@ -537,6 +548,79 @@ pack_w:
 
 // check(w0 = got, w1 = want, x2 = name, x3 = kind string) -> x0 = 1 on failure else 0
 .global check
+// st_mode: st_quiet = 1 on card kernels (quiet by default) unless the firmware command line (cmdline.txt,
+// mailbox tag 0x50001) contains "debug" (e.g. "debug=on"); test kernels keep every PASS line.
+st_mode:
+#if (defined(SERIAL_BOOT) || defined(QUIET_SELFTEST)) && !defined(VERBOSE_SELFTEST)
+    stp     x29, x30, [sp, #-16]!
+    ldr     x7, =st_mbox
+    mov     w0, #256
+    str     w0, [x7]
+    str     wzr, [x7, #4]
+    ldr     w0, =0x00050001
+    str     w0, [x7, #8]
+    mov     w0, #232
+    stp     w0, wzr, [x7, #12]      // value buffer size, request
+    strb    wzr, [x7, #20]          // empty string until answered
+    str     wzr, [x7, #252]         // end tag (after the value buffer)
+    mov     x0, x7
+    add     x1, x7, #256
+1:  dc      civac, x0
+    add     x0, x0, #64
+    cmp     x0, x1
+    b.lo    1b
+    dsb     sy
+    ldr     x8, =0x3F00B880
+    ldr     x5, =10000000
+2:  ldr     w3, [x8, #0x38]         // write mailbox status: bit 31 full
+    tbz     w3, #31, 3f
+    subs    x5, x5, #1
+    b.ne    2b
+    b       8f
+3:  orr     w6, w7, #8
+    str     w6, [x8, #0x20]
+    ldr     x5, =10000000
+4:  ldr     w3, [x8, #0x18]         // read mailbox status: bit 30 empty
+    tbz     w3, #30, 5f
+    subs    x5, x5, #1
+    b.ne    4b
+    b       8f
+5:  ldr     w3, [x8]
+    cmp     w3, w6
+    b.ne    4b
+    dsb     sy
+    mov     x0, x7
+1:  dc      civac, x0
+    add     x0, x0, #64
+    cmp     x0, x1
+    b.lo    1b
+    dsb     sy
+    ldr     w3, [x7, #4]
+    ldr     w2, =0x80000000
+    cmp     w3, w2
+    b.ne    8f
+    add     x0, x7, #20             // search "debug" in the answer (at most 230 bytes)
+    add     x1, x7, #250
+    ldr     x2, =0x6775626564       // "debug" little endian (5 bytes)
+6:  cmp     x0, x1
+    b.hs    8f
+    ldrb    w3, [x0]
+    cbz     w3, 8f
+    ldr     x3, [x0]
+    and     x3, x3, #0xFFFFFFFFFF
+    cmp     x3, x2
+    b.eq    7f
+    add     x0, x0, #1
+    b       6b
+7:  ldr     x0, =st_quiet           // debug: verbose
+    str     wzr, [x0]
+    b       9f
+8:  ldr     x0, =st_quiet
+    mov     w1, #1
+    str     w1, [x0]
+9:  ldp     x29, x30, [sp], #16
+#endif
+    ret
 check:
     stp     x29, x30, [sp, #-48]!
     stp     x19, x20, [sp, #16]
@@ -547,6 +631,13 @@ check:
     mov     x22, x3
     cmp     w19, w20
     b.ne    1f
+    ldr     x0, =st_npass           // count every pass; print it unless the self-test is quiet
+    ldr     w1, [x0]
+    add     w1, w1, #1
+    str     w1, [x0]
+    ldr     x0, =st_quiet
+    ldr     w0, [x0]
+    cbnz    w0, 3f
     adr     x0, pass_s
     bl      uart_puts
     mov     x0, x21
@@ -555,7 +646,7 @@ check:
     bl      uart_puts
     adr     x0, nl
     bl      uart_puts
-    mov     x0, #0
+3:  mov     x0, #0
     b       2f
 1:  adr     x0, fail_s
     bl      uart_puts
@@ -603,6 +694,8 @@ kind_i8:     .asciz " i8"
 kind_packed: .asciz " packed"
 kind_x4:    .asciz " packed x4"
 selftest_pass: .asciz "SELFTEST PASS\r\n"
+st_sum1: .asciz "self-test: "
+st_sum2: .asciz " checks passed (add debug to cmdline.txt for every PASS line)\r\n"
 selftest_skipped: .asciz "SELFTEST SKIPPED\r\n"
 selftest_fail: .asciz "SELFTEST FAIL\r\n"
 
@@ -656,3 +749,11 @@ act_buf:  .skip ACT_SZ
 w_buf:    .skip ACT_SZ
 pack_buf: .skip PACK_SZ
 name_buf: .skip 64
+
+.section .bss
+.balign 64
+st_mbox:  .skip 256                 // mailbox buffer for st_mode
+.global st_quiet
+.global st_npass
+st_quiet: .skip 4
+st_npass: .skip 4

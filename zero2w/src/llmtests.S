@@ -842,13 +842,20 @@ llt_result:
     mov     x19, x0
     mov     x20, x1
     cbnz    x19, 1f
+    ldr     x0, =st_npass
+    ldr     w1, [x0]
+    add     w1, w1, #1
+    str     w1, [x0]
+    ldr     x0, =st_quiet
+    ldr     w0, [x0]
+    cbnz    w0, 3f
     adr     x0, s_pass
     bl      uart_puts
     mov     x0, x20
     bl      uart_puts
     adr     x0, s_nl
     bl      uart_puts
-    mov     x0, #0
+3:  mov     x0, #0
     b       2f
 1:  adr     x0, s_fail
     bl      uart_puts

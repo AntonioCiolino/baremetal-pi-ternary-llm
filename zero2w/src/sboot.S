@@ -84,6 +84,12 @@ sboot_stub:
     b.hi    94f
     movz    x27, #0x8, lsl #16      // destination 0x80000
     mov     x28, x25
+    movz    x13, #0x3F20, lsl #16   // GPIO: ACT LED = GPIO 29, active low (bcm2710-rpi-zero-2-w.dts)
+    ldr     w14, [x13, #0x08]       // GPFSEL2: pin 29 = bits 27-29, 001 output
+    bic     w14, w14, #(7 << 27)
+    orr     w14, w14, #(1 << 27)
+    str     w14, [x13, #0x08]
+    movz    w15, #0x2000, lsl #16   // bit 29
     mov     w19, #-1                // CRC-32 (reflected, poly 0xEDB88320, as zlib.crc32)
     movz    w10, #0x8320
     movk    w10, #0xEDB8, lsl #16
@@ -98,8 +104,16 @@ sboot_stub:
     eor     w19, w19, w10
 8:  subs    x9, x9, #1
     b.ne    7b
-    subs    x28, x28, #1
+    tst     x28, #0xFFF             // every 4 KiB: LED toggles (blinks while the kernel arrives)
+    b.ne    9f
+    tst     x28, #0x1000
+    mov     x14, #0x28              // GPCLR0: on
+    mov     x9, #0x1C               // GPSET0: off
+    csel    x14, x14, x9, ne
+    str     w15, [x13, x14]
+9:  subs    x28, x28, #1
     b.ne    6b
+    str     w15, [x13, #0x1C]       // LED off
     mvn     w19, w19
     cmp     w19, w26
     b.ne    96f
