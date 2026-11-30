@@ -72,7 +72,7 @@ test-hdr:
 	PLATFORM=virt tests/run-hdrtests.sh
 test-sd:
 	PLATFORM=virt tests/run-sdtests.sh
-test-virt: test test-faults test-model test-llm test-hdr
+test-virt: test test-faults test-model test-llm test-hdr test-sd
 # Platform addresses as shell assignments (from src/platform.inc via linker/consts.S).
 print-consts:
 	@mkdir -p $(BUILD)

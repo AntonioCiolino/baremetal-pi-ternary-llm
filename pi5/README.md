@@ -66,6 +66,8 @@ Several files share one card and `/model` switches between them (they must fit t
 scripts/prep-sd-pi5.sh /Volumes/BOOT --model Qwen2.5-Coder-7B.bin --model Qwen3-4B-Instruct-2507.bin
 ```
 
+### Card models (SD loader)
+The firmware loads only the kernel and one small model (`initramfs`, bitnet 221 MB). The kernel has its own SD driver and FAT32 reader and loads the other models from `/MODELS` when `/model NAME` asks (4 GiB models in 1 GiB pieces, least-recently-used eviction, `/mem` shows the map). `scripts/prep-sd-pi5-card.sh /dev/diskN --dry-run` prints the plan and the card tree. QEMU only, nothing verified on a Pi 5: docs/hardware-bringup-pi5.md, section "SD model loader".
 ## How to try it
 
 You need a Pi 5 (8 GB; on a 4 GB board use `--ram-mb 3072`), a micro SD card, the 27 W USB-C supply,
@@ -156,7 +158,7 @@ make test-llm        # 111 PASS: engine, tokenizer, prompt loop on tiny models
 make test-llm-real   # slow tier: the real packed models that are present (hours with the Qwen files)
 tests/run-llmtests.sh --multi-real   # 7B coder + 4B chat resident together, greedy vs ref_engine, /model
 tests/run-llmtests.sh --fim-real     # one FIM completion through tools/pi5_client.py on the 7B coder
-make test-virt       # all five suites
+make test-virt       # all six suites (adds make test-sd: SD driver, FAT32, loader, memory map)
 ```
 
 ## Credits

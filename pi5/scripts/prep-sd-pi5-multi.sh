@@ -1,4 +1,7 @@
 #!/bin/sh
+# LEGACY: superseded by scripts/prep-sd-pi5-card.sh (kernel-side SD loader: one FAT32 partition, models read
+# from /MODELS on demand). This script (one partition per model set, /reboot N) still works.
+#
 # Multi-set Pi 5 card for /model (macOS): ERASES the whole card, then writes one FAT32 partition per
 # model set. Each partition is a full prep-sd-pi5.sh boot partition (kernel, device tree, config.txt,
 # its models as m0.bin, m1.bin, ...). The models of one set are loaded together (instant /model

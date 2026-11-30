@@ -2,7 +2,7 @@
   "id": "FEAT-005",
   "type": "chore",
   "description": "Card-prep script, docs, steering, final regression and push. Design decisions are in /Users/antoniociolino/baremetal-pi-ternary-llm/.agents/tasks/pi5-sd-loader/plan.md (read the Decisions section first).",
-  "status": "pending",
+  "status": "completed",
   "steps": [
     "scripts/prep-sd-pi5-card.sh TARGET [--model STEM:FILE ...] [--boot-model FILE] [--dry-run] [--yes] (new): refuse anything diskutil does not report as removable Secure Digital media (copy the checks from scripts/prep-sd-pi5-multi.sh); call scripts/prep-sd-pi5.sh for kernel8.img, config.txt, DTB and the small initramfs model (bitnet, 221 MB); create /MODELS; copy each model with an 8.3 uppercase STEM, splitting files larger than 1 GiB into 1 GiB pieces STEM.BIN, STEM.B01, ...; write MODELS.TXT (default entries: coder7b Qwen2.5-Coder-7B, chat4b Qwen3-4B-Instruct-2507, plus the user's others, order = list); verify by shasum of the re-concatenated pieces against the source; print the final tree. Check how prep-sd-pi5.sh takes its arguments before calling it.",
     "scripts/prep-sd-pi5-multi.sh: add a header comment marking it legacy (superseded by prep-sd-pi5-card.sh); keep it working.",
@@ -20,5 +20,5 @@
     "cd .. && git diff --stat origin/main -- zero2w  (empty)"
   ],
   "blocked_reason": null,
-  "findings": ""
+  "findings": "FEAT-005 done (QEMU only, nothing verified on a Pi 5). scripts/prep-sd-pi5-card.sh /dev/diskN [--model STEM:FILE[:NAME]] [--boot-model F] [--ram-mb N] [--dry-run] [--yes]: refuses non-SD/non-removable media (and unknown disks: /dev/disk99 --dry-run prints 'diskutil does not know this disk; refusing'); with a faked diskutil the dry run prints the plan and tree (default 12 card models, 1 GiB pieces, falconcoder/tinyllama names via MODELS.TXT); the real write path (prep-sd-pi5.sh call, dd pieces, shasum verify) is untested without a card. Does not format: needs a mounted MBR FAT32 partition ${DISK}s1. prep-sd-pi5-multi.sh marked legacy. Docs: hardware-bringup-pi5.md section 'SD model loader' + unverified item 16, README, commands.md (/mem, /model), testing-notes.md, project-context.md. Makefile: test-virt now includes test-sd. make test-virt green (log /Volumes/FastDisk/ai/bitnet-baremetal/logs/feat005-virt.log): make test 248 PASS + SELFTEST PASS (the '249' counts SELFTEST PASS), faults 11, model 66, llm 111, hdr 18, sd 64 PASS 0 FAIL. sd_diag is not wired to a UART command (documented; failure prints rc only). zero2w untouched."
 }

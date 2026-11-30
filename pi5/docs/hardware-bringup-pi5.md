@@ -221,6 +221,41 @@ on the real A76 (same integers as under QEMU, speed unknown); UART paste pacing 
 | Reset during a long reply | Power or heat. Use the 27 W supply, add cooling, try `--single-core`. |
 | `EXCEPTION ...` line | Copy it whole; `elr` names the instruction. |
 
+## SD model loader
+Why: the Pi 5 firmware's `initramfs` loaded only the 221 MB file (a 2.27 GB file and the 6.6 GB chain were skipped, limit probably about 740 MB). The kernel therefore has its own SD driver (`src/sdhci.S`), FAT32 reader (`src/fat32.S`) and loader (`src/loader.S`): the firmware loads only the kernel and one small model; every other model is read from the card into RAM when `/model` asks for it. All of it is tested under QEMU only (virt + `sdhci-pci`), nothing is verified on a Pi 5.
+
+Card layout (one MBR with one FAT32 partition, `scripts/prep-sd-pi5-card.sh`):
+```
+kernel8.img  config.txt  bcm2712-rpi-5-b.dtb  bitnet_b1_58-large.bin (initramfs, 221 MB, slot 0)
+MODELS/CODER7B.BIN .B01 .B02 .B03   Qwen2.5-Coder-7B in 1 GiB pieces (8.3 upper-case names)
+MODELS/CHAT4B.BIN .B01 .B02         Qwen3-4B-Instruct-2507
+MODELS/...                          the other models (at most 16 files in /MODELS)
+MODELS/MODELS.TXT                   `STEM [NAME]` per line, order = /model order, `boot=NAME`, `#` comments
+```
+Prepare: format the card with one MBR FAT32 partition and mount it (the script never formats), then
+```
+scripts/prep-sd-pi5-card.sh /dev/diskN --dry-run          # plan and final tree, writes nothing
+scripts/prep-sd-pi5-card.sh /dev/diskN                    # default model list, asks for "yes"
+scripts/prep-sd-pi5-card.sh /dev/diskN --model coder7b:Qwen2.5-Coder-7B --model chat4b:Qwen3-4B-Instruct-2507
+```
+It refuses anything diskutil does not report as removable Secure Digital media, calls `prep-sd-pi5.sh` for the kernel, `config.txt`, DTB and the bitnet `initramfs`, copies each model (a file over 1 GiB as 1 GiB pieces), writes `MODELS.TXT` and compares a shasum of the re-read pieces with each source. `scripts/prep-sd-pi5-multi.sh` (one partition per set, `/reboot N`) is legacy.
+
+What to expect on the UART:
+- after the self-test and `model_scan`: `SD: ...` only on a problem (`SD: no controller`, `SD: init failed rc N`, `fat: <reason>`, `card: no MODELS directory`, `card: STEM incomplete`, `card: more than 16 files ...`). Any of these leaves the initramfs path unchanged, so the board still boots into bitnet.
+- `/model` lists every model: initramfs and card models, resident or still on the card.
+- `/model NAME` on a card model prints `card: loading NAME 4096 MiB`, then `10%` .. `100%` and ` ok S.S s`, `model: NAME` and `ctx=`. When RAM is short it first prints `evicted NAME` (the least recently used card model that is not active; initramfs models are never evicted); `no room for NAME` changes nothing.
+- `/mem` prints `mem free X MiB largest Y MiB` and one `free|rsv|slot N 0xS-0xE` line per run.
+
+If `SD: init failed rc N` appears, please paste the line and `/mem`. `rc`: 1 no controller, 2 no card, 3 reset timeout, 4 clock, 5 command timeout, 6 inhibit/busy timeout, 7 command/data error, 8 ACMD41 timeout, 9 CMD8 mismatch, 10 request outside the card, 11 not initialised, 12 bad CSD. The register dump `sd_diag` (`src/sdhci.S`) exists but no UART command calls it yet: a follow-up if init fails and the rc is not enough.
+
+Unverified on the board (all of this came from the device tree, the Linux driver and QEMU):
+1. The controller base 0x10_00ff_f000 (`sdio1`, `mmc@fff000` under `soc@107c000000`) and the Brcm config block at +0x400, with the card-detect override (`SDCD_N_TEST_EN`, as `sdhci_brcmstb_cfginit_2712`).
+2. `sd_init` first adopts the firmware's state (clock on, card present, LBA 0 reads with 0x55AA); whether that works, or the full init (reset, 3.3 V, 400 kHz, CMD0/8/ACMD41/2/3/7, ACMD6, 25 MHz) is needed, is unobserved. The 1.8 V state the firmware may leave the card in is not handled (no voltage switching, no CMD6 high speed).
+3. The Brcm SDHCI clock registers, base clock value and divisor behaviour.
+4. Speed: reads are PIO, one 32-bit register access at a time. QEMU's emulated PIO ran about 1.5 MiB/s, which says nothing about the board. If loading a 4 GiB model is too slow, ADMA2/SDMA is the follow-up; please report the `ok S.S s` times.
+5. The ranges the firmware reserves: the kernel honours the DTB's `/memory`, `/reserved-memory`, memreserve and initrd range and invents no other guard. What `/mem` prints on the board is unobserved.
+6. Firmware loading only a 221 MB initramfs file is the measured part (2026-11-29); everything about the card path is not.
+
 ## Unverified assumptions
 All of these come from documents, device trees or QEMU. None was observed on a Pi 5.
 1. The debug UART PL011 is at 0x10_7d00_1000 and the firmware leaves it at 115200 baud.
@@ -239,6 +274,7 @@ All of these come from documents, device trees or QEMU. None was observed on a P
 
 14. The header UART (section "Header UART with the ESP32-S3 bridge"): `pciex4_reset=0` leaves RP1 reachable at 0x1f_0000_0000, the UART clock, SError routing, pad fields, pin levels. Nothing about it was observed on a Pi 5.
 15. Memory map (`/mem`, src/memmap.S, task pi5-sd-loader FEAT-001, QEMU only): the kernel treats everything outside the firmware DTB's `/memory` ranges, the memreserve block, `/reserved-memory` children with a `reg`, the DTB blob itself and the `/chosen` initrd range as unusable, and takes slot arenas from the rest in 2 MiB granules. Whether the Pi 5 firmware DTB lists its own reservations that way, and what `/mem` prints on the board (free MiB, the `rsv` runs), is unobserved. Please report the output of `/mem` after boot.
+16. SD model loader (task pi5-sd-loader, QEMU only): the controller address, adopt versus full init, 1.8 V state, Brcm clock quirk, PIO speed and the firmware reservations are listed in the section "SD model loader". Please report `SD:` lines, the load times and `/mem`.
 ## What to report back
 The first 30 lines of serial output (with the firmware log if `uart_2ndstage` printed one), the
 `SMP cores=` line, `SELFTEST PASS` or the first failing line, the `MODEL ok` line, one `/time` line

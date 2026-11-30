@@ -95,6 +95,8 @@ Coverage table (every check at 40e2e9f, tier now):
 | `--real` greedy on each real model | slow (`--slow`, also `--real`) |
 | `--chat` real turns, sentence-stop mutation (continuation models) | slow (`--slow`, also `--chat`) |
 | tokenizer and greedy on TinyLlama-1.1B-Chat (39/39) and Falcon-E-3B-Instruct (74/74) | slow, `PLATFORM=virt` only |
+## SD loader tests (task pi5-sd-loader, QEMU virt + sdhci-pci)
+`make test-sd` = `tests/run-sdtests.sh` (all groups, 64 PASS lines, 0 FAIL): `--mem` 19 (DTB memory map, allocator, mmu_set_ro/rw, mutation), `--sd` 7 (SDHCI driver on 256 MiB and 4 GiB pattern images, no card, no controller, mutations), `--fat` 24 (FAT32 reader on tools/mkfat32.py images, mtools cross-check when installed, FAT16 and damaged images, mutation), `--loader` 14 (tools/card_test.py with tiny models: card vs initramfs, split pieces, eviction, DTB reservation, no card, two mutations). `make test-virt` now includes it; the whole suite is a few minutes. `tests/run-sdtests.sh --real` (slow, started by hand, log to /Volumes/FastDisk/ai/bitnet-baremetal/logs): bitnet from the card and Qwen2.5-Coder-7B + Qwen3-4B from an 8 GiB image, equal to their initramfs runs; it took 4439 s under QEMU (emulated PIO, host swapping) and says nothing about the board. `scripts/prep-sd-pi5-card.sh /dev/diskN --dry-run` needs a real SD card to get past the media check (a non-existent disk is refused, nothing written).
 ## Pi 5 code under QEMU virt (slow tiers)
 The Pi 5 code runs under `qemu-system-aarch64 -M virt,virtualization=on -cpu cortex-a76 -smp 4 -m 8G`
 (`tests/platform.sh`). Set `PLATFORM=virt` in front of any test script; unset means the Zero 2 W.
