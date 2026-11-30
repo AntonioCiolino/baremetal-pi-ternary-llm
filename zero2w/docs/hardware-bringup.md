@@ -141,6 +141,21 @@ comparison. Record:
 QEMU numbers (5.1 tok/s BitNet, about 2 tok/s Falcon on 4 cores) are emulation speed on the Mac and
 say nothing about the Pi.
 
+## USB console (CDC-ACM) over the micro-USB port
+**Nothing in this section is verified on hardware yet.** The code (`src/usbcdc.S`, `src/usbdesc.S`) passes the QEMU descriptor, register-table and self-test checks (`make test-usb`), but QEMU cannot emulate the DWC2 in device mode. Background and sources: [usb-gadget-findings.md](usb-gadget-findings.md).
+
+What it does: the Zero 2 W's data micro-USB port (marked USB, not PWR) shows up on the Mac as a second serial port, `/dev/cu.usbmodemZERO2W01*`, next to the bridge. Output goes to both consoles; input is accepted from either. The PL011 console (GPIO14/15 bridge) is unchanged and works with no USB host attached. The USB side is connected after `SELFTEST PASS`, so enumeration starts when the prompt loop does. A closed terminal or unplugged cable never slows the PL011 console (a full USB output buffer drops bytes). With no model, `chat_main` returns at once and USB is not serviced.
+
+Steps (the bridge stays on `/dev/cu.usbmodem8DB3AD3ABCC81`, 115200, and shows the `USB:` diagnostics):
+1. Install the kernel. Card with firmware and model already on it: `scripts/prep-sd.sh /Volumes/BOOT --kernel-only` (USB is on by default; add `--no-usb` for a kernel without it; on a multi-model card repeat per boot partition). Without swapping the card, if it already has the serial boot stub: `scripts/pi-run.sh --port /dev/cu.usbmodem8DB3AD3ABCC81` (quit with Ctrl-]); the kernel runs until the next reset.
+2. Power the Zero from the PWR port first, bridge on GPIO14/15, then connect a data-capable micro-USB cable from the port marked USB to the Mac.
+3. On the bridge terminal wait for `SELFTEST PASS` and `USB: device mode ok, waiting for host`. Then `ls /dev/cu.usbmodem*` shows a second port `/dev/cu.usbmodemZERO2W01*`, and `system_profiler SPUSBDataType` lists the device (`1209:0001`).
+4. `screen /dev/cu.usbmodemZERO2W01* 115200`. It shows the end of the boot output and the prompt (`falcon> ` on the default card). Type `/help`, `/usb`, then a Falcon chat turn. Quit `screen` with Ctrl-A then K. Optional check without `screen`: `tools/usb_console_test.py` (sends `/help`, expects a reply).
+5. **Done check:** `screen` shows the banner tail and the prompt over USB, the Falcon turn answers, and the `/usb` counters rise.
+6. Unplug the USB cable and replug: the port reappears, `screen` again shows the prompt, and `/usb` shows a new reset count. Also close and reopen `screen` (DTR drops and rises). The PL011 console must keep working throughout (type on the bridge).
+7. Single-cable power test, last: remove the PWR cable and run from the USB port only. Watch `/clock` for `throttled` under-voltage bits. Use a data-capable cable and a Mac port that supplies 0.5 A.
+
+If nothing enumerates: run `/usb` on the bridge terminal (state, GINTSTS, DSTS, GOTGCTL, and the reason when the driver is off), read the `USB:` lines on the PL011, and see the VBUS fallback (`GOTGCTL.BVALOEN|BVALOVAL`) in usb-gadget-findings.md. A build made with `--no-usb` answers `/usb` with `usb: disabled in this build (-DUSB_OFF)`.
 ## Verified and pending
 Verified on hardware: boot path (EL2 to EL1, MMU, caches, W^X), cores 1-3, `gpu_mem=16`, a 453 MiB
 `initramfs` file, UART TX and RX, the watchdog reset behind `/reboot` (plain), timing for two models.

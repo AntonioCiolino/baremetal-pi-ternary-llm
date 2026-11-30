@@ -2,7 +2,7 @@
 # Prepare the FAT boot partition of a micro SD card for the Pi Zero 2 W.
 #
 #   scripts/prep-sd.sh TARGET [--model FILE | --no-model] [--split MB] [--gpu-mem 16|32]
-#                             [--single-core] [--no-serial-boot] [--kernel-only] [--no-throttle]
+#                             [--single-core] [--no-usb] [--no-serial-boot] [--kernel-only] [--no-throttle]
 #                             [--overclock MHZ] [--core-freq MHZ] [--sdram-freq MHZ] [--over-voltage N]
 #                             [--stock-clocks]
 #                             [--debug-fw] [--dry-run]
@@ -27,6 +27,8 @@
 # --gpu-mem N    16 (default, RAM_END 496 MB) or 32 (fallback if the board does not boot with 16).
 #                The kernel is rebuilt with the matching GPU_MEM_MB.
 # --single-core  build with -DSINGLE_CORE (timing comparison only; 4 cores is the default).
+# --no-usb       build with -DUSB_OFF: no USB CDC-ACM console on the micro-USB port (default: on;
+#                the PL011 console is unchanged either way). See docs/hardware-bringup.md.
 # --no-serial-boot  leave out the serial boot stub (src/sboot.S). By default the card kernel
 #                listens 1.5 s at boot for a kernel sent by scripts/pi-run.sh, then boots itself.
 # --kernel-only  copy only kernel8.img (the card already has firmware, config.txt and the model),
@@ -64,6 +66,7 @@ while [ $# -gt 0 ]; do
         --split) SPLIT=$2; shift 2 ;;
         --gpu-mem) GPU=$2; shift 2 ;;
         --single-core) CFLAGS="$CFLAGS -DSINGLE_CORE"; shift ;;
+        --no-usb) CFLAGS="$CFLAGS -DUSB_OFF"; shift ;;
         --no-serial-boot) SB=""; shift ;;
         --kernel-only) KONLY=1; shift ;;
         --no-throttle) NT=1; shift ;;
@@ -74,7 +77,7 @@ while [ $# -gt 0 ]; do
         --stock-clocks) STOCK=1; shift ;;
         --debug-fw) DBG=1; shift ;;
         --dry-run) DRY=1; shift ;;
-        -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,54p' "$0"; exit 0 ;;
         -*) echo "unknown option $1" >&2; exit 2 ;;
         *) TARGET=$1; shift ;;
     esac

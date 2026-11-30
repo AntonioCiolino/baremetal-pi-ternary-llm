@@ -136,6 +136,7 @@ Details: [docs/commands.md](docs/commands.md).
 | Tests | [docs/testing-notes.md](docs/testing-notes.md) |
 | Hardware bring-up and findings | [docs/hardware-bringup.md](docs/hardware-bringup.md) |
 | Stress test, thermal and stability research (2026-11-29) | [docs/hardware-bringup.md](docs/hardware-bringup.md) section "Stress test and stability" |
+| USB CDC-ACM console (micro-USB port, `/usb`, `-DUSB_OFF`; unverified on hardware) | [docs/usb-gadget-findings.md](docs/usb-gadget-findings.md), [docs/hardware-bringup.md](docs/hardware-bringup.md) section "USB console", `src/usbdesc.S`, `src/usbcdc.S`, `src/usbtests.S` |
 | Measured results | [docs/results.md](docs/results.md) |
 | QEMU and GDB | [docs/debugging.md](docs/debugging.md) |
 
@@ -159,12 +160,13 @@ Details: [docs/commands.md](docs/commands.md).
 ```
 brew install qemu llvm lld
 make                 # build/kernel8.img (38,548 bytes)
-make test            # 230 PASS lines + SELFTEST PASS
+make test            # 469 PASS lines + SELFTEST PASS
 make test-faults     # 11 PASS: forbidden accesses must fault, gpu_mem matches RAM_END
 make test-model      # 51 PASS: model file validation
 make test-llm        # 70 PASS in about 5 s: engine, tokenizer, prompt loop on tiny models
 make test-llm-real   # slow tier: the real packed models (minutes)
 make test-sboot      # serial boot stub under QEMU (seconds)
+make test-usb        # USB console descriptors, register table, mutants (QEMU has no DWC2 device mode)
 ```
 
 ## Related work and credits
