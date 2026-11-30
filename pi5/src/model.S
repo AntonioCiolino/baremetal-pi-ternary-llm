@@ -287,6 +287,54 @@ model_load:
 9:  ldp     x29, x30, [sp], #16
     ret
 
+// model_known_name(x1 = header, x5 = header name pointer) -> x5 = the name of a known model, recognised
+// by vocab, layers, hidden size and heads (mid_tab), or x5 unchanged (an empty name: "model<N>").
+// Names match the card stems in lower case (prep-sd-pi5-card.sh). Clobbers x6-x12.
+model_known_name:
+    ldr     w6, [x1, #H_VOCAB]
+    ldr     w7, [x1, #H_LAYERS]
+    ldr     w8, [x1, #H_HIDDEN]
+    ldr     w9, [x1, #H_HEADS]
+    adr     x10, mid_tab
+1:  ldr     x11, [x10, #16]
+    cbz     x11, 9f
+    ldp     w11, w12, [x10]
+    cmp     w11, w6
+    b.ne    2f
+    cmp     w12, w7
+    b.ne    2f
+    ldp     w11, w12, [x10, #8]
+    cmp     w11, w8
+    b.ne    2f
+    cmp     w12, w9
+    b.ne    2f
+    ldr     x5, [x10, #16]
+    ret
+2:  add     x10, x10, #24
+    b       1b
+9:  ret
+.balign 8
+mid_tab:    // vocab, layers, hidden, heads -> name
+    .word   32002, 24, 1536, 16
+    .quad   mn_bitnet
+    .word   32768, 24, 2048, 16
+    .quad   mn_falcon1b
+    .word   32768, 32, 2048, 16
+    .quad   mn_falcon3b
+    .word   50304, 24, 1280, 20
+    .quad   mn_tri560
+    .word   50304, 24, 1536, 24
+    .quad   mn_tri830
+    .word   32000, 22, 2048, 32
+    .quad   mn_tinyllama
+    .quad   0, 0, 0
+mn_bitnet:    .asciz "bitnet"
+mn_falcon1b:  .asciz "falcon1b"
+mn_falcon3b:  .asciz "falcon3b"
+mn_tri560:    .asciz "trilm560"
+mn_tri830:    .asciz "trilm830"
+mn_tinyllama: .asciz "tinyllama"
+.balign 4
 // model_scan(x0 = first file base, x1 = window end) -> w0 = number of valid models (also in slot_n).
 // Walks files placed back to back: each next file starts at align_up(base + total size, 2 MiB). A
 // word that is not the magic ends the scan quietly (zero fill, end of the card's files); a header
@@ -315,6 +363,10 @@ model_scan:
     add     x4, x22, x21, lsl #5
     stp     x1, x2, [x4]
     add     x5, x1, #H_NAME
+    ldrb    w6, [x5]                // no name in the header: the kernel's table of known models
+    cbnz    w6, 94f
+    bl      model_known_name
+94:
 #ifdef HAVE_SETS
     // sidecar names (sets.inc slot_names, written at card-prep time) win over the header name
     ldr     x6, =slot_names
