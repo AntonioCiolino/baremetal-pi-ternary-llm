@@ -35,7 +35,13 @@ main:
     str     x1, [x0]
 #endif
     bl      fdt_report              // DTB address and the initramfs range from /chosen (fdt.S)
+    bl      fdt_memmap              // /memory, /reserved-memory and memreserve ranges (fdt.S)
     bl      model_report
+#ifdef MEM_TEST
+    bl      mem_test                // memory map and allocator unit run (memtest.S), no self-test
+    mov     x21, x0
+    b       verdict
+#endif
 #ifdef LLM_JOB
     bl      llm_job                 // engine test mode (llmjob.S), no self-test
     mov     x21, x0

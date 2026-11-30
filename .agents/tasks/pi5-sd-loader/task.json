@@ -1,0 +1,13 @@
+{
+  "task_id": "pi5-sd-loader",
+  "task_description": "Kernel-side model loader for the Pi 5 bare-metal kernel: SDHCI driver (BCM2712 sdio1), FAT32 reader, DTB memory map and allocator, on-demand /model loading from /MODELS on the SD card with LRU residency; all AArch64 assembly in pi5/.",
+  "status": "pending",
+  "feature_order": [
+    "FEAT-001",
+    "FEAT-002",
+    "FEAT-003",
+    "FEAT-004",
+    "FEAT-005"
+  ],
+  "blocked_reason": null
+}

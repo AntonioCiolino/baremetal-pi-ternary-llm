@@ -1,0 +1,30 @@
+{
+  "id": "FEAT-003",
+  "type": "feat",
+  "description": "FAT32 reader and the host-side FAT32 image builder. Needs FEAT-002 (sd_read). Design decisions are in /Users/antoniociolino/baremetal-pi-ternary-llm/.agents/tasks/pi5-sd-loader/plan.md (read the Decisions section first).",
+  "status": "pending",
+  "steps": [
+    "Read plan.md decision 9 and 10.",
+    "tools/mkfat32.py (extend): writes an MBR + FAT32 image from a directory spec with options: cluster size (1, 8, 64 sectors), fragmented cluster allocation (interleave files), directories spanning several clusters, LFN entries (checksum correct) and deleted entries (0xE5), 8.3 case-flag byte, /MODELS directory, files up to several GB written sparsely or from a source file, split helper, JSON manifest with size and crc32 per file; negative modes: FAT16 image, bad BPB (bytes/sector 1024, zero FATs), bad signature, truncated chain (FAT entry 0 / bad cluster mid-file), cyclic chain. Python crc32 via zlib.",
+    "src/fat32.S (new): fat_mount(): read LBA 0, check 0x55AA, take the first partition entry of type 0x0B or 0x0C (else `fat: no FAT32 partition`), read the BPB, validate every field (bytes/sector == 512, sectors/cluster power of two <= 128, reserved >= 1, FATs 1..2, FATSz32 > 0, FATSz16 == 0, root cluster >= 2, cluster count >= 65525 else `fat: not FAT32`), compute fat_start, data_start, cluster count; state in bss. fat_next(cluster) with one cached FAT sector, rejects values < 2, bad cluster (0x0FFFFFF7), beyond count. fat_find(dir_cluster, name11) -> first cluster, size, attr (compare 11 raw bytes uppercase; skip LFN (0x0F), deleted (0xE5), volume labels; stop at 0x00; follow the directory's own chain, bounded by cluster count). fat_dir_next iterator for the loader. fat_read(first_cluster, size, dest, progress_cb): walk the chain, coalesce contiguous clusters into one sd_read each (cap 2048 blocks per call), stop exactly at size, fail on a chain shorter than size or longer chain loop (visited counter bounded by cluster count). Never read outside the partition.",
+    "main.S under -DSD_TEST (or a new -DFAT_TEST): mount, list /MODELS, find, read each manifest file, print `FAT crc32 NAME 0xXXXXXXXX size N` (add a crc32 helper in assembly, table-less bitwise is fine for tests) The kernel prints the values and the script compares them with the manifest. Negative images print the specific `fat: ...` message and SELFTEST continues. -DFAT_MUTATE (e.g. off-by-one cluster index or ignore the FAT chain, treat contiguous) must fail.",
+    "tests/run-sdtests.sh --fat: build images (cluster-size variants, fragmented, big directory, LFN/deleted entries, FAT16, bad BPB, cyclic chain), run QEMU, compare listing and crc32 with the manifest, expect the exact error message for each negative image and no hang. Cross-check images with `mdir -i IMG ::` when mtools is installed.",
+    "Commit locally (git pull --rebase --autostash first, stage only pi5/ and .agents/)."
+  ],
+  "acceptance_criteria": [
+    "tests/run-sdtests.sh --fat passes: every manifest file's crc32 and size equal the kernel's, fragmented chains read correctly, FAT16/bad BPB/cyclic chain rejected with the message and no hang, mutation detected.",
+    "A file of several MB reads through the coalesced path with the same crc32 as the Python manifest."
+  ],
+  "verification": [
+    "cd pi5 && tests/run-sdtests.sh --fat  (all PASS, exit 0)",
+    "cd pi5 && tests/run-sdtests.sh --sd",
+    "cd pi5 && make test",
+    "cd pi5 && make test-faults",
+    "cd pi5 && make test-model",
+    "cd pi5 && make test-llm",
+    "cd pi5 && make test-hdr",
+    "cd pi5 && make   (PLATFORM=pi5 build succeeds)"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

@@ -238,6 +238,7 @@ All of these come from documents, device trees or QEMU. None was observed on a P
 13. The UART keeps up with a pasted `/fim` block at 115200 with the client's pacing.
 
 14. The header UART (section "Header UART with the ESP32-S3 bridge"): `pciex4_reset=0` leaves RP1 reachable at 0x1f_0000_0000, the UART clock, SError routing, pad fields, pin levels. Nothing about it was observed on a Pi 5.
+15. Memory map (`/mem`, src/memmap.S, task pi5-sd-loader FEAT-001, QEMU only): the kernel treats everything outside the firmware DTB's `/memory` ranges, the memreserve block, `/reserved-memory` children with a `reg`, the DTB blob itself and the `/chosen` initrd range as unusable, and takes slot arenas from the rest in 2 MiB granules. Whether the Pi 5 firmware DTB lists its own reservations that way, and what `/mem` prints on the board (free MiB, the `rsv` runs), is unobserved. Please report the output of `/mem` after boot.
 ## What to report back
 The first 30 lines of serial output (with the firmware log if `uart_2ndstage` printed one), the
 `SMP cores=` line, `SELFTEST PASS` or the first failing line, the `MODEL ok` line, one `/time` line

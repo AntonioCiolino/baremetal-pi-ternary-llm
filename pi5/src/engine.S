@@ -30,6 +30,8 @@
 //                                       2 out of memory. Needs a loaded model.
 //   engine_arena     (variable, 0 by default) start of the arena engine_init carves from, set by
 //                    src/chat.S for each model slot; 0 keeps the heap_start rule.
+//   engine_arena_end (variable, 0 by default) end of that arena (exclusive); 0 means RAM_END. The
+//                    scratch areas and the KV cache clamp to it (src/memmap.S allocates the arena).
 //   engine_reset()   position and sampler state to 0, engine not ready (model_unload
 //                    calls it). Clobbers x3-x5 only.
 //   engine_forward(w0 = token, w1 = pos) -> x0 = logits (vocab floats), 0 on error
@@ -126,6 +128,7 @@
 .equ PF_B,      8
 .global engine_init
 .global engine_arena
+.global engine_arena_end
 .global engine_state
 .global engine_reset
 .global engine_forward
@@ -141,6 +144,13 @@
     add     \xd, \xd, \xt
 .endm
 // Bump allocation of x0 bytes at x21 into engine_state field \off (x20 = engine_state).
+.macro ARENA_LIMIT dst, tmp         // end of the arena: engine_arena_end, or RAM_END when 0
+    ldr     \dst, =engine_arena_end
+    ldr     \dst, [\dst]
+    ldr     \tmp, =RAM_END
+    cmp     \dst, #0
+    csel    \dst, \tmp, \dst, eq
+.endm
 .macro ALLOC off
     str     x21, [x20, #\off]
     add     x21, x21, x0
@@ -385,7 +395,7 @@ engine_init:
     lsl     x0, x0, #8
     mov     x22, x0
     ALLOC   E_LTAB
-    ldr     x1, =RAM_END
+    ARENA_LIMIT x1, x2
     cmp     x21, x1
     b.hs    92f
     ldr     x0, [x20, #E_LTAB]
@@ -562,7 +572,7 @@ engine_init:
     ldr     x0, =TOK_WORK
     ALLOC   E_TOKW
     // KV cache: per token n_layers * (2 * kv_dim bytes + 2 * n_kv_heads * 4 bytes).
-    ldr     x0, =RAM_END
+    ARENA_LIMIT x0, x1
     cmp     x21, x0
     b.hs    92f
     sub     x1, x0, x21
@@ -600,7 +610,7 @@ engine_init:
     mul     x0, x0, x25
     lsl     x0, x0, #2
     ALLOC   E_VS
-    ldr     x0, =RAM_END
+    ARENA_LIMIT x0, x1
     cmp     x21, x0
     b.hi    92f
     str     x21, [x20, #E_HEND]
@@ -1756,4 +1766,5 @@ m_nl:    .asciz "\r\n"
 .balign 64
 engine_state: .skip E_SIZE
 .balign 8
+engine_arena_end: .skip 8             // end of the arena (exclusive), 0 = RAM_END; set per slot by chat.S
 engine_arena: .skip 8              // arena start for engine_init (0: heap_start); set per slot by chat.S

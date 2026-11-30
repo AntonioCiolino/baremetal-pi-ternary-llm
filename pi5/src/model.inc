@@ -182,3 +182,6 @@
 .equ SL_ARENA,    24
 .equ TOK_MAXTEXT, 16384
 .equ TOK_WORK,    (36 * TOK_MAXTEXT + 256)
+// Slot arena (src/chat.S slot_arena_get): bytes asked from the memory map for a slot's scratch,
+// tokenizer work area and prefill buffers on top of its KV cache (ctx * kv bytes per token).
+.equ ARENA_SLACK, (48 << 20)

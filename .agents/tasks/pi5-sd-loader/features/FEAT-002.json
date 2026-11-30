@@ -1,0 +1,32 @@
+{
+  "id": "FEAT-002",
+  "type": "feat",
+  "description": "SDHCI driver for the BCM2712 SD slot plus QEMU attachment (independent of FEAT-001). PIO block reads with bounded waits, adopt-then-full-init, test coverage through QEMU sdhci-pci. Design decisions are in /Users/antoniociolino/baremetal-pi-ternary-llm/.agents/tasks/pi5-sd-loader/plan.md (read the Decisions section first).",
+  "status": "pending",
+  "steps": [
+    "Read plan.md decisions 7 and 8. Pattern for bounded device access: src/hdruart.S (HDR_SPIN-bounded polls, guarded accessors).",
+    "src/platform.inc: add SD_BASE (pi5 0x1000fff000), SD_CFG (SD_BASE+0x400), SD_* timeouts; virt: SD base is found at run time (PCI shim). src/mmu.S: make the pi5 0x1000000000 1 GB Device block (currently inside #if defined(HDR_ENABLED) && defined(PLAT_PI5), lines ~104-115) unconditional on PLAT_PI5 (keep the RP1 block under HDR_ENABLED).",
+    "src/sdhci.S (new): sd_init -> w0 status (0 ok, nonzero code per failure) with sd_info (bss: capacity blocks, ccs, rca, adopted flag, base). Registers (SDHCI spec, 32-bit accesses only): SDMA 0, BLOCK 4/6, ARG 8, TRANSFER_MODE 0xC, COMMAND 0xE, RESPONSE 0x10, BUFFER 0x20, PRESENT 0x24, HOST_CTRL 0x28 (4-bit bit1), POWER 0x29, CLOCK 0x2C, TIMEOUT 0x2E, SW_RESET 0x2F, INT_STATUS 0x30, INT_ENABLE 0x34, SIGNAL 0x38, CAPS 0x40, VENDOR 0x78 (read as 32-bit words and shift/mask). Brcm: cfg+0 CTRL set bit31 SDCD_N_TEST_EN, clear bit30. Flow: sd_probe (PCI shim on virt; fixed base on pi5, print `SD: no controller` only on pi5), try adopt (CLOCK enabled, card present, CMD17 LBA 0 gives 0x55AA at byte 510), else full init (SW_RESET all, POWER 3.3 V, 400 kHz clock via power-of-2 divisor from the CAPS base clock, CMD0, CMD8, ACMD41 loop with HCS (bounded 1 s), CMD2, CMD3, CMD7, ACMD6 4-bit, 25 MHz). Errors: reset CMD and DAT lines (SW_RESET bits 1,2), up to 3 retries per command group.",
+    "sd_read(x0 lba, x1 count, x2 dest) -> w0 0 ok / error code: CMD18 with TRANSFER_MODE multi+read+block-count+auto-CMD12, BLOCK_COUNT up to 2048 blocks per command, PIO: poll BUFFER_READ_READY per 512 bytes, 128 x ldr w from 0x20, clear flags, wait TRANSFER_COMPLETE; bounds check lba+count against capacity before issuing; all waits via a cntvct_el0 deadline helper (sd_wait). Add sd_diag printing the key registers (used by the later /sd command).",
+    "virt-only PCI shim (#ifdef PLAT_VIRT): ECAM 0x3f000000 (machine option highmem-ecam=off, verify it works on QEMU 11.1.3, otherwise map the high ECAM 0x4010000000 in mmu.S for virt), scan bus 0 devices 0..31 for vendor 0x1b36 device 0x0007, program BAR0 = 0x10000000, command register mem+bus master. Returns 0 (not found) silently.",
+    "main.S: under -DSD_TEST run self-tests after the banner: init (full), read LBA 0 and a patterned block, multi-block read of 1, 2, 255, 2048 and 4097 blocks equal to the pattern, last block, read past the end fails quickly, second sd_init with controller state kept takes the adopt path (print which path), PASS/FAIL lines like the existing cases. -DSD_MUTATE (e.g. drop auto-CMD12 or reverse the word order) must fail.",
+    "tools/mkfat32.py (new, first part only): `--raw-pattern IMG SIZE` writes a sparse image whose block i holds a known function of i (also used to compute expected sums in Python). tests/run-sdtests.sh --sd: runs QEMU with `-M virt,virtualization=on,highmem-ecam=off ... -device sdhci-pci -device sd-card,drive=sd0 -drive if=none,id=sd0,format=raw,file=IMG`, a no-card run (sdhci-pci without sd-card, bounded within the test timeout), and the mutation run.",
+    "Commit locally (git pull --rebase --autostash first, stage only pi5/ and .agents/)."
+  ],
+  "acceptance_criteria": [
+    "tests/run-sdtests.sh --sd passes, covers full-init and adopt paths, multi-block patterns, out-of-range and no-card failures in bounded time, mutation detected.",
+    "Without an sdhci device the existing suites print the same output (silent probe on virt).",
+    "PLATFORM=pi5 `make` builds with sdhci.S linked; SD_BASE block mapped Device in the pi5 page tables regardless of HDR_OFF."
+  ],
+  "verification": [
+    "cd pi5 && tests/run-sdtests.sh --sd  (all PASS, exit 0)",
+    "cd pi5 && make test",
+    "cd pi5 && make test-faults",
+    "cd pi5 && make test-model",
+    "cd pi5 && make test-llm",
+    "cd pi5 && make test-hdr",
+    "cd pi5 && make   (PLATFORM=pi5 build succeeds)"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

@@ -1,0 +1,37 @@
+{
+  "id": "FEAT-004",
+  "type": "feat",
+  "description": "Loader and /model integration: card scan, on-demand load into allocator memory, LRU residency, split pieces, MODELS.TXT, boot flow, progress. Needs FEAT-001 and FEAT-003. Design decisions are in /Users/antoniociolino/baremetal-pi-ternary-llm/.agents/tasks/pi5-sd-loader/plan.md (read the Decisions section first).",
+  "status": "pending",
+  "steps": [
+    "Read plan.md decisions 3-6, 10-12 and the chat.S Digest row.",
+    "src/model.inc: add slot_x layout offsets (SX_SIZE 64: flags/pinned, tick, stem[12], npieces, total, name[32] as chosen), ARENA_SLACK if not yet added.",
+    "src/loader.S (new): card_scan(): fat_find /MODELS (8.3 name `MODELS`), iterate entries, accept `*.BIN` models; count pieces `STEM.B01`.. consecutive; total = sum of piece sizes; read the first 256 header bytes via a 1-sector read to get H_TOTAL (must equal total, else `card: STEM incomplete`) and H_NAME, check magic; parse /MODELS/MODELS.TXT if present (lines `STEM [NAME]`, `#` comments, `boot=NAME`, CR/LF tolerated, bounded line length, unknown stems ignored); append card-only slots after the initramfs slots (max MODEL_SLOTS, extra ones ignored with a printed note); fill slot_tab base 0, size total, name pointer into slot_x name copy, arena 0. card_load(slot): mem_alloc(total rounded to 2 MiB, owner), evicting per decision 5 until it fits; read the pieces one after another into consecutive memory (each piece starts where the previous ended, so pieces must be multiples of 2 MiB except the last; reject otherwise), print progress (decision 11), run model_check(base, total) (invalid -> free and `card: STEM invalid`), mmu_set_ro on the range, record base/size in slot_tab.",
+    "src/chat.S: slot_switch(x0 slot): if the slot is card-only, call card_load first, then the existing first-use path (arena via mem_alloc, slot_init); on any failure free what was allocated and keep the previous slot active (message `no room for NAME` or the error). Set the use tick on every switch-in. Eviction helper slot_evict_lru() (decision 5): skips pinned, active, and card-less slots; mmu_set_rw, mem_free_owner, clear SL_BASE/SL_ARENA, zero its saved state slot, print `evicted NAME`. chat_model_cmd list (label 20:): print `N NAME resident ctx=P/N` for resident slots (keep `(active)`) and `N NAME card NNN MiB` for card-only slots; /model N|NAME works for card-only slots (name match loop at 5:..9: already iterates slot_n). chat_main: after model_scan call sd_init/fat_mount/card_scan when a controller exists, run slot 0 as before (or the boot= model: load from the card, then slot_init), chat loop starts if any model exists (the `cbz w0, 99f` early exit must consider card models).",
+    "Keep HAVE_SETS code paths compiling (sets.inc names / set_tab reboot) or remove only if nothing else references them; the multi-set script is marked legacy in FEAT-005.",
+    "tools/gen_tiny_model.py: add --pad-mib N (zero tail inside H_TOTAL, multiple of 64) so a tiny model can be split into 2 MiB-multiple pieces. tools/mkfat32.py: `--models` mode that copies model files into /MODELS with 8.3 names, splits files into STEM.BIN/.B01.. pieces (piece size argument, multiple of 2 MiB), writes MODELS.TXT, supports a 16 GiB sparse image for the large cases.",
+    "tests/run-sdtests.sh --loader (fast, tiny models): (1) card with tiny-base, tiny-instruct, tiny-qwen2: /model lists `card`, `/model NAME` loads on demand with progress lines and the chat output equals the simulation (use tools/chat_test.py as the llm chat tests do); (2) residency: after switching back and forth no reload (`card: loading` printed once per model); (3) eviction: kernel built with -DRAM_MB_SET so only two models plus arenas fit -> the least recently used unpinned model is evicted and `/model` list shows it as `card`, reloading it works and its conversation restarted; the active slot and an initramfs slot are never evicted; no evictable slot -> `no room for NAME` and the previous model stays active; (4) split: padded tiny model in 3 pieces equals the unsplit trace; missing STEM.B01 -> `card: STEM incomplete`, piece not multiple of 2 MiB -> rejected; (5) MODELS.TXT: names, order, boot= model active at start, bad lines ignored; (6) card load trace equals the initramfs trace of the same tiny model; (7) DTB reservation inside the would-be model region is skipped by the loader; (8) no SD device -> initramfs path unchanged; (9) mutation -DLOADER_MUTATE (e.g. skip eviction or load pieces at wrong offsets) must fail.",
+    "Slow tier tests/run-sdtests.sh --real (SKIP when files are absent): bitnet_b1_58-large on the card (`--real` also runs it as initramfs) gives identical CHAT trace token ids; Qwen3-4B-Instruct-2507 (2.27 GB, 2 pieces) and Qwen2.5-Coder-7B (4.29 GB, 3 pieces) from a 16 GiB sparse image: both resident at once (6.6 GB + arenas), trace ids equal their initramfs runs (the existing `tests/run-llmtests.sh --multi-real` shows how to run the initramfs side with files over 1 GiB via tools/qemu_load.py), no `clamp` line, `/model` switches between them without reloading. Run it once at the end, log to /Volumes/FastDisk/ai/bitnet-baremetal/logs, poll the log.",
+    "Commit locally (git pull --rebase --autostash first, stage only pi5/ and .agents/)."
+  ],
+  "acceptance_criteria": [
+    "tests/run-sdtests.sh --loader passes all cases and the mutation is detected.",
+    "A model on the card produces the same CHAT trace as the same model through initramfs.",
+    "/model lists resident and card-only models; LRU eviction frees memory and the evicted model reloads; initramfs slots and the active slot are never evicted.",
+    "Existing suites keep their counts (the no-SD path is silent on virt); PLATFORM=pi5 builds.",
+    "tests/run-sdtests.sh --real passes for bitnet, Qwen3-4B and Qwen2.5-Coder-7B (or SKIP with a message when the files are absent)."
+  ],
+  "verification": [
+    "cd pi5 && tests/run-sdtests.sh --loader  (all PASS, exit 0)",
+    "cd pi5 && make test-sd",
+    "cd pi5 && make test",
+    "cd pi5 && make test-faults",
+    "cd pi5 && make test-model",
+    "cd pi5 && make test-llm",
+    "cd pi5 && make test-hdr",
+    "cd pi5 && make   (PLATFORM=pi5 build succeeds)",
+    "cd pi5 && tests/run-sdtests.sh --real  (slow, once)"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

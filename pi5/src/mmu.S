@@ -72,6 +72,9 @@
 .global mmu_init
 .global mmu_enable
 .global heap_start
+.global mmu_set_ro
+.global mmu_set_rw
+.global l2_table
 
 .section .text
 mmu_init:
@@ -244,6 +247,43 @@ mmu_init:
     mov     x0, #1
     bl      mmu_enable
     ret     x14
+// mmu_set_ro / mmu_set_rw (x0 = start, x1 = end): rewrite the L2 block descriptors of the 2 MB
+// blocks [start, end) as read-only or read-write (both no execute), then dsb ish; tlbi vmalle1is;
+// dsb ish; isb. Both addresses must be 2 MB aligned, start at or above MODEL_BASE (the first blocks
+// are 4KB pages and the kernel's) and end at or below RAM_END; otherwise nothing changes.
+// -> w0 0 done, 1 refused. Clobbers x0-x6.
+mmu_set_ro:
+    ldr     x2, =D_RO_BLK
+    b       mmu_set_attr
+mmu_set_rw:
+    ldr     x2, =D_RW_BLK
+mmu_set_attr:
+    orr     x3, x0, x1
+    ldr     x4, =0x1FFFFF
+    tst     x3, x4
+    b.ne    8f
+    ldr     x3, =MODEL_BASE
+    cmp     x0, x3
+    b.lo    8f
+    ldr     x3, =RAM_END
+    cmp     x1, x3
+    b.hi    8f
+    ldr     x3, =l2_table
+1:  cmp     x0, x1
+    b.hs    2f
+    l2idx   x5, x0
+    orr     x6, x0, x2
+    str     x6, [x3, x5]
+    add     x0, x0, #0x200000
+    b       1b
+2:  dsb     ish
+    tlbi    vmalle1is
+    dsb     ish
+    isb
+    mov     w0, #0
+    ret
+8:  mov     w0, #1
+    ret
 // Translation registers, caches and MMU on, with the tables mmu_init built. x0 != 0: first
 // clean and invalidate the D cache by set/way (core 0, which may inherit firmware state).
 // x0 == 0: secondary cores, whose caches start invalid, only invalidate I cache and TLBs.

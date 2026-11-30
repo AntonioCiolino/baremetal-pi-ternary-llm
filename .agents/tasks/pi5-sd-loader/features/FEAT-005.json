@@ -1,0 +1,24 @@
+{
+  "id": "FEAT-005",
+  "type": "chore",
+  "description": "Card-prep script, docs, steering, final regression and push. Design decisions are in /Users/antoniociolino/baremetal-pi-ternary-llm/.agents/tasks/pi5-sd-loader/plan.md (read the Decisions section first).",
+  "status": "pending",
+  "steps": [
+    "scripts/prep-sd-pi5-card.sh TARGET [--model STEM:FILE ...] [--boot-model FILE] [--dry-run] [--yes] (new): refuse anything diskutil does not report as removable Secure Digital media (copy the checks from scripts/prep-sd-pi5-multi.sh); call scripts/prep-sd-pi5.sh for kernel8.img, config.txt, DTB and the small initramfs model (bitnet, 221 MB); create /MODELS; copy each model with an 8.3 uppercase STEM, splitting files larger than 1 GiB into 1 GiB pieces STEM.BIN, STEM.B01, ...; write MODELS.TXT (default entries: coder7b Qwen2.5-Coder-7B, chat4b Qwen3-4B-Instruct-2507, plus the user's others, order = list); verify by shasum of the re-concatenated pieces against the source; print the final tree. Check how prep-sd-pi5.sh takes its arguments before calling it.",
+    "scripts/prep-sd-pi5-multi.sh: add a header comment marking it legacy (superseded by prep-sd-pi5-card.sh); keep it working.",
+    "docs/hardware-bringup-pi5.md: new section `SD model loader` with the card layout, the prep command, what to expect on the UART (`SD: ...`, `card: loading ...`, `/mem`, `/model`), the diagnostics to paste back if sd_init fails (register dump from sd_diag), the unverified list (adopt vs full init on the real controller, 1.8 V state left by the firmware, Brcm cfg quirk, PIO speed (measure; ADMA2/SDMA is the follow-up), firmware-reserved ranges as printed by /mem). pi5/README.md and docs/commands.md (/mem, /model residency), docs/testing-notes.md (test-sd groups and runtime), .kiro/steering/project-context.md (Pi 5 paragraph: new counts, decisions 1-12 in short, unverified list).",
+    "Makefile: append test-sd to test-virt. Final regression: make test-virt, tests/run-sdtests.sh --real was run in FEAT-004. Confirm `git status` shows no change under zero2w/. git pull --rebase --autostash, stage only pi5/, .agents/tasks/pi5-sd-loader/ and .kiro/steering/project-context.md, commit, git push origin main."
+  ],
+  "acceptance_criteria": [
+    "The prep script's --dry-run prints the exact steps and the final card tree without writing.",
+    "Docs and steering state the new counts and the unverified list; no claim of hardware verification.",
+    "make test-virt passes; zero2w/ untouched; commit pushed to main."
+  ],
+  "verification": [
+    "cd pi5 && make test-virt",
+    "cd pi5 && scripts/prep-sd-pi5-card.sh /dev/disk99 --dry-run  (prints the plan or refuses a non-existent disk without writing)",
+    "cd .. && git diff --stat origin/main -- zero2w  (empty)"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}

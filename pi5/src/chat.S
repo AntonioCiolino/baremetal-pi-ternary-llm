@@ -299,12 +299,10 @@ chat_main:
 #endif
     bl      model_scan              // every model file of the chain into slot_tab
     cbz     w0, 99f                 // no valid model: nothing to do
-    ldr     x0, =heap_start         // slot 0 arena: the heap above the last model file
-    ldr     x0, [x0]
-    ldr     x1, =engine_arena
-    str     x0, [x1]
-    ldr     x1, =slot_tab
-    str     x0, [x1, #SL_ARENA]
+    bl      mem_init                // memory map: DTB /memory, reservations, the model chain
+    mov     x0, #0                  // slot 0 arena from the allocator
+    bl      slot_arena_get
+    cbz     x0, 94f
     mov     x0, #0
     bl      slot_init
     cmp     w0, #1
@@ -317,9 +315,8 @@ chat_main:
     bl      engine_info
     mov     x20, x0
     mov     x21, #0                 // pos
-    ldr     x2, [x20, #E_HEND]
-    ldr     x3, =slot_next
-    str     x2, [x3]
+    mov     x0, #0
+    bl      slot_arena_trim
     bl      chat_status
     ldr     x27, =chat_ids_buf
     ldr     x28, =chat_gen_buf
@@ -374,6 +371,10 @@ chat_main:
     mov     x0, x23                 // /model (slots)
     mov     x1, x22
     bl      chat_model_cmd
+    cbnz    w0, 10b
+    mov     x0, x23                 // /mem (memory map, memmap.S)
+    mov     x1, x22
+    bl      chat_mem_cmd
     cbnz    w0, 10b
     mov     x0, x23                 // /temp, /topk, /seed (sampler)
     mov     x1, x22
@@ -792,6 +793,9 @@ chat_main:
     cbz     x0, 80b
 #endif
     b       20b
+94: adr     x0, m_noarena
+    bl      uart_puts
+    b       99f
 90: adr     x0, m_loadfail
     bl      uart_puts
     b       99f
@@ -813,8 +817,8 @@ chat_main:
     ret
 // ---- Model slots (FEAT-003). model_scan (model.S) lists the model files of the card in slot_tab.
 // Slot 0 is initialised at boot, the others the first time /model switches to them. Each slot owns an
-// arena (scratch, tokenizer work area, KV cache) carved by engine_init from engine_arena; slot_next
-// is where the next new arena starts. The singletons model_state, engine_state and the conversation
+// arena (scratch, tokenizer work area, KV cache) carved by engine_init from engine_arena; the arena
+// comes from the memory map (memmap.S, slot_arena_get). The singletons model_state, engine_state and the conversation
 // globals below belong to the active slot; slot_switch copies them out to slot_save and the target's
 // in (a few KB plus the 16 KB token log). KV caches never move. x21 (chat_main's position) is
 // saved in slot_pos.
@@ -896,6 +900,10 @@ slot_switch:
     cbz     x2, 3f
     ldr     x3, =engine_arena       // already initialised: copy its state in
     str     x2, [x3]
+    mov     x0, x2
+    bl      mem_run_end             // the arena's end bounds engine_init if the context resets
+    ldr     x3, =engine_arena_end
+    str     x0, [x3]
     mov     x0, x19
     bl      slot_save_of
     mov     w1, #1
@@ -910,33 +918,35 @@ slot_switch:
 3:  mov     x0, #0                  // first use: zero the singletons, init from a new arena
     mov     w1, #2
     bl      slot_copy
-    ldr     x0, =slot_next
-    ldr     x2, [x0]
-    ldr     x3, =engine_arena
-    str     x2, [x3]
-    ldr     x1, =slot_tab
-    add     x1, x1, x19, lsl #5
-    str     x2, [x1, #SL_ARENA]
+    mov     x0, x19
+    bl      slot_arena_get
+    cbz     x0, 6f
     mov     x0, x19
     bl      slot_init
     cbnz    w0, 6f
-    ldr     x0, =engine_state
-    ldr     x2, [x0, #E_HEND]
-    ldr     x3, =slot_next
-    str     x2, [x3]
+    mov     x0, x19
+    bl      slot_arena_trim
     bl      chat_samp_init
     mov     x21, #0
     str     x19, [x20]
     mov     w0, #0
     b       9f
-6:  ldr     x1, =slot_tab           // failed: forget the arena, bring the previous slot back
+6:  ldr     x1, =slot_tab           // failed: give the arena back, bring the previous slot back
     add     x1, x1, x19, lsl #5
+    ldr     x0, [x1, #SL_ARENA]
+    cbz     x0, 61f
     str     xzr, [x1, #SL_ARENA]
-    ldr     x1, =slot_tab
+    mov     x1, #0
+    bl      mem_shrink
+61: ldr     x1, =slot_tab
     add     x1, x1, x22, lsl #5
     ldr     x2, [x1, #SL_ARENA]
     ldr     x3, =engine_arena
     str     x2, [x3]
+    mov     x0, x2
+    bl      mem_run_end
+    ldr     x3, =engine_arena_end
+    str     x0, [x3]
     mov     x0, x22
     bl      slot_save_of
     mov     w1, #1
@@ -945,6 +955,75 @@ slot_switch:
 9:  ldr     x22, [sp, #32]
     ldp     x19, x20, [sp, #16]
     ldp     x29, x30, [sp], #48
+    ret
+// slot_arena_get(x0 = slot) -> x0 = arena base, 0 when memory is exhausted. Asks the memory map
+// (memmap.S, owner slot + 1) for ctx_len * kv bytes per token (header fields) + ARENA_SLACK; when
+// that does not fit it takes the largest free extent and lets engine_init clamp the context. Sets
+// engine_arena, engine_arena_end and SL_ARENA. Preserves x19-x28.
+slot_arena_get:
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    str     x21, [sp, #32]
+    mov     x19, x0
+    ldr     x1, =slot_tab
+    add     x1, x1, x19, lsl #5
+    ldr     x1, [x1]
+    ldr     w2, [x1, #H_LAYERS]
+    ldr     w3, [x1, #H_KVHEADS]
+    ldr     w4, [x1, #H_HEADDIM]
+    ldr     w5, [x1, #H_CTX]
+    mul     x6, x3, x4
+    lsl     x6, x6, #1
+    add     x6, x6, x3, lsl #3      // 2 * kv_dim + 8 * n_kv_heads
+    mul     x6, x6, x2
+    mul     x6, x6, x5
+    ldr     x7, =ARENA_SLACK
+    add     x20, x6, x7
+    mov     x0, x20
+    add     x1, x19, #1
+    bl      mem_alloc
+    cbnz    x0, 1f
+    bl      mem_largest
+    mov     x20, x1
+    mov     x0, x1
+    add     x1, x19, #1
+    bl      mem_alloc
+    cbz     x0, 9f
+1:  mov     x21, x0
+    ldr     x1, =engine_arena
+    str     x21, [x1]
+    ldr     x3, =0x1FFFFF
+    add     x2, x20, x3
+    bic     x2, x2, x3
+    add     x2, x21, x2
+    ldr     x1, =engine_arena_end
+    str     x2, [x1]
+    ldr     x1, =slot_tab
+    add     x1, x1, x19, lsl #5
+    str     x21, [x1, #SL_ARENA]
+9:  ldr     x21, [sp, #32]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #48
+    ret
+// slot_arena_trim(x0 = slot): after a successful engine_init of that slot, returns the granules above
+// E_HEND to the memory map and sets engine_arena_end to what the slot keeps. Preserves x19-x28.
+slot_arena_trim:
+    stp     x29, x30, [sp, #-32]!
+    stp     x19, x20, [sp, #16]
+    ldr     x1, =slot_tab
+    add     x1, x1, x0, lsl #5
+    ldr     x20, [x1, #SL_ARENA]
+    ldr     x1, =engine_state
+    ldr     x2, [x1, #E_HEND]
+    sub     x1, x2, x20
+    mov     x0, x20
+    bl      mem_shrink
+    mov     x0, x20
+    bl      mem_run_end
+    ldr     x1, =engine_arena_end
+    str     x0, [x1]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #32
     ret
 // chat_slot_name(x0 = slot): prints its name (header 192, at most 31 characters), or "model<N>" when
 // the file has none. Clobbers x0-x3 and what uart_putc clobbers.
@@ -2014,6 +2093,7 @@ m_ctxend:   .asciz "\r\n--- end ---\r\n"
 m_encfail:  .asciz "CHAT encode failed\r\n"
 m_fwdfail:  .asciz "CHAT forward failed\r\n"
 m_loadfail: .asciz "CHAT model load failed\r\n"
+m_noarena:  .asciz "CHAT no free memory for the model arena\r\n"
 m_tmplfail: .asciz "CHAT template too long\r\n"
 m_engfail:  .asciz "CHAT engine init failed "
 s_fim:      .ascii "/fim"
@@ -2088,4 +2168,3 @@ slot_save:      .skip (MODEL_SLOTS * SLOT_SZ)
 .balign 8
 slot_pos:       .skip (MODEL_SLOTS * 8)
 slot_active:    .skip 8
-slot_next:      .skip 8
