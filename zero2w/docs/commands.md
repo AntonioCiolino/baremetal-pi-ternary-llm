@@ -39,3 +39,6 @@ with splitmix64; the start seed comes from `cntvct_el0`. Tests: the chat-sample 
 
 ## Version
 `zero2w/VERSION` holds the release number (now 1.0.0). Every build prints `version: zero2w X.Y.Z git HASH[-dirty] built YYYY-MM-DD HH:MM` after the banner, and `/version` prints the same line. `-dirty` means zero2w/ had uncommitted changes when it was built. Bump VERSION for a release the user names.
+
+## Editor completion (`/paste`, `tools/zero_complete_server.py`)
+`/paste` prints `PASTE-READY`, reads a raw block (no echo) until a line `/end` (at most 1016 bytes), empties the context, prints `PASTE-BEGIN` and continues the block as plain text with the continuation rules for every model (no chat template; ends at a newline after text, a sentence end, eos or 64 tokens), then `ctx=`. `python3 tools/zero_complete_server.py` serves llama.cpp's `/health` and `/infill` on `http://127.0.0.1:8013` and answers each request with one `/paste` of the last 600 characters before the cursor (suffix unused: no fill-in-middle). Kiro/VS Code llama-vscode settings: `"llama-vscode.endpoint": "http://127.0.0.1:8013"`, `"llama-vscode.t_max_predict_ms": 60000`, `"llama-vscode.t_max_prompt_ms": 60000`, `"llama-vscode.ring_n_chunks": 0`, `max_parallel_completions` 1. Tested under QEMU (tiny model) only.

@@ -477,7 +477,9 @@ chat_main:
     ldr     x27, =chat_ids_buf
     ldr     x28, =chat_gen_buf
     bl      chat_samp_init
-10: bl      model_name              // "falcon> " etc. for the four known models, "> " otherwise
+10: ldr     x0, =chat_raw          // a /paste turn is over
+    str     wzr, [x0]
+    bl      model_name              // "falcon> " etc. for the four known models, "> " otherwise
     cbz     x0, 101f
     bl      uart_puts
 101: adr    x0, m_prompt
@@ -557,6 +559,17 @@ chat_main:
     bl      chat_cat
     ldr     x0, =chat_prev_n
     str     x22, [x0]
+    cmp     x22, #6                 // "/paste": raw continuation block (editor completion)
+    b.ne    165f
+    ldr     w0, [x23]
+    ldr     w1, =0x7361702f         // "/pas"
+    cmp     w0, w1
+    b.ne    165f
+    ldrh    w0, [x23, #4]
+    mov     w1, #0x6574             // "te"
+    cmp     w0, w1
+    b.eq    300f
+165:
     mov     x0, x23                 // /help, /reboot (helper.S)
     mov     x1, x22
     bl      cli_dispatch
@@ -824,7 +837,11 @@ chat_main:
     bl      chat_t_mid              // /time: prompt fed
     ldr     x0, =chat_kind
     ldr     w0, [x0]
+    ldr     x1, =chat_raw           // /paste: continuation rules for every model
+    ldr     w1, [x1]
+    cbnz    w1, 171f
     cbnz    w0, 70f                 // instruct model: its own generation loop
+171:
     // generate
     mov     x25, #0                 // generated count
     mov     x19, #0                 // non-space bytes printed this turn
@@ -918,6 +935,83 @@ chat_main:
     ldr     x23, =chat_line
     b       10b
 80: adr     x0, m_fwdfail
+    bl      uart_puts
+    b       10b
+    // "/paste": prints PASTE-READY, reads a raw block (no echo; tab kept; CR, LF, CR LF -> '\n';
+    // other control bytes dropped) until a line that is exactly "/end", empties the context (so
+    // requests are stateless), prints PASTE-BEGIN and continues the block as plain text with the
+    // continuation rules (BOS, no template, ends at a newline after text, a sentence end, eos or
+    // CHAT_MAXGEN), then ctx= as usual. For editor completion (tools/zero_complete_server.py).
+300: adr    x0, m_pready
+    bl      uart_puts
+    ldr     x23, =chat_text
+    mov     x22, #0                 // bytes stored
+    mov     x25, #0                 // chars of "/end" matched on this line (255: no match)
+    mov     w26, #0                 // previous byte was CR
+    mov     x24, #0                 // block longer than the buffer
+301: bl     uart_getc
+    mov     w1, w26
+    mov     w26, #0
+    cmp     w0, #'\n'
+    b.ne    302f
+    cbnz    w1, 301b                // LF right after CR: same newline
+    b       304f
+302: cmp    w0, #'\r'
+    b.ne    303f
+    mov     w26, #1
+    b       304f
+303: cmp    w0, #9
+    b.eq    305f
+    cmp     w0, #32
+    b.lo    301b
+    cmp     w0, #127
+    b.eq    301b
+305: cmp    x25, #4
+    b.hs    306f
+    adr     x1, s_pend
+    ldrb    w2, [x1, x25]
+    cmp     w0, w2
+    b.ne    306f
+    add     x25, x25, #1
+    b       308f
+306: mov    x25, #255
+    b       308f
+304: cmp    x25, #4
+    b.eq    310f
+    mov     x25, #0
+    mov     w0, #'\n'
+308: mov    x1, #(CHAT_TEXT - 8)
+    cmp     x22, x1
+    b.hs    309f
+    strb    w0, [x23, x22]
+    add     x22, x22, #1
+    b       301b
+309: mov    x24, #1
+    b       301b
+310: cbnz   x24, 312f
+    sub     x22, x22, #4            // drop "/end" and the newline before it
+    cbz     x22, 311f
+    sub     x22, x22, #1
+311: cbz    x22, 10b
+    ldr     x0, =model_state        // stateless: empty the context first
+    bl      engine_init
+    cbnz    w0, 80b
+    mov     x21, #0
+    ldr     x0, =chat_hist_n
+    str     xzr, [x0]
+    ldr     x0, =chat_sys_pos       // position 0 is overwritten: system-turn cache gone
+    stp     xzr, xzr, [x0]
+    ldr     x0, =chat_raw
+    mov     w1, #1
+    str     w1, [x0]
+    adr     x0, m_pbegin
+    bl      uart_puts
+    mov     x0, x23
+    mov     x1, x22
+    mov     x2, x27
+    mov     x3, #CHAT_IDS_I
+    b       44b
+312: adr    x0, m_plong
     bl      uart_puts
     b       10b
     // instruct turn text: [separator] + prefix + line + suffix (x23 = line, x22 = length)
@@ -1608,6 +1702,10 @@ s_clear:    .ascii "/clear"
 s_context:  .ascii "/context"
 s_system:   .ascii "/system"
 s_time:     .ascii "/time"
+s_pend:     .ascii "/end"
+m_pready:   .asciz "PASTE-READY\r\n"
+m_pbegin:   .asciz "PASTE-BEGIN\r\n"
+m_plong:    .asciz "paste block too long (1016 bytes)\r\n"
 m_timeon:   .asciz "timing on\r\n"
 s_temp:     .ascii "/temp"
 s_topk:     .ascii "/topk"
@@ -1681,6 +1779,7 @@ chat_hist_n:   .skip 8              // tokens fed since the context was last emp
 chat_hist:     .skip (CHAT_HIST * 4)
 chat_sys_try:  .skip 8              // set while building a pos-0 turn that starts with the system turn
 chat_sys_tlen: .skip 8              // bytes of that system part of chat_text
+chat_raw:      .skip 8              // 1 during a /paste turn
 chat_sys_pos:  .skip 8              // system-turn KV cache: positions 0..pos-1 hold it (0: none)
 chat_sys_pend: .skip 8              // snapshot when this many prompt ids are fed (0: none)
 chat_sys_hn:   .skip 8              // chat_hist_n and chat_hist right after the system turn
