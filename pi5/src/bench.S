@@ -1,3 +1,4 @@
+#include "model.inc"
 // /bench (helper.S): is token generation limited by memory bandwidth or by the ternary kernel?
 // Prints MB/s for
 //   read  1 core / 4 cores          plain NEON loads over the loaded model file (DRAM bandwidth)
@@ -7,6 +8,10 @@
 //                                   rows (what a matvec over the whole model can reach)
 //   i4 sdot L1 / DRAM 1 core / 4 cores   i4_dot_g64 (FEAT-002, INT4 group 64 x int8 activations)
 //                                   on the same buffers as 2048-weight rows of 1024 bytes
+//   dispatch 4 cores                microseconds per smp_run of an empty job (paid per matvec/attention/head)
+//   matvec L0 up / down 4 cores     the engine's real path (bitlin) for the active model's layer 0
+//                                   projections: MB/s of weight bytes (T_BYTES) and us per call
+// The model lines use the active model (/model switches it), not only the initramfs one.
 // The ternary lines run ternary_dot_packed2, which is the tbl + sdot kernel on the Pi 5 (FEAT-002).
 // MB/s counts packed weight bytes (2 bits per weight) for the ternary lines, 4 bits for the i4 lines. A token reads roughly
 // the whole model once, so tok/s is at most (ternary DRAM 4 cores MB/s) / (model MB). Timing uses
@@ -24,8 +29,10 @@ bench_run:
     stp     x19, x20, [sp, #16]
     stp     x21, x22, [sp, #32]
     stp     x23, x24, [sp, #48]
-    bl      model_locate            // w0 status, x1 base, x2 size
-    cbnz    w0, 90f
+    ldr     x1, =model_state        // the active model (initramfs or card slot)
+    ldr     x1, [x1]
+    cbz     x1, 90f
+    ldr     x2, [x1, #H_TOTAL]
     mov     x19, x1
     and     x20, x2, #-4096         // whole 2048-weight rows in each quarter
     adr     x0, m_b0
@@ -119,6 +126,33 @@ bench_run:
     adr     x0, m_e4
     lsl     x1, x23, #2
     bl      bench_rate
+    // dispatch: 2000 empty smp_run jobs
+    mov     x20, #2000
+    mrs     x21, cntvct_el0
+7:  adr     x0, bench_nop
+    bl      smp_run
+    subs    x20, x20, #1
+    b.ne    7b
+    mrs     x0, cntvct_el0
+    sub     x0, x0, x21
+    mov     x1, #2000
+    bl      bench_us
+    mov     x20, x0
+    adr     x0, m_disp
+    bl      uart_puts
+    mov     x0, x20
+    adr     x1, m_usc
+    bl      bench_print_tenths
+    // the engine's real matvec (bitlin: ternary, INT4 or INT8 path of the active model) on layer 0
+    // up and down, 20 calls each
+    mov     x0, #20
+    mov     x1, #0
+    adr     x2, m_mvu
+    bl      bench_mv
+    mov     x0, #20
+    mov     x1, #1
+    adr     x2, m_mvd
+    bl      bench_mv
     adr     x0, m_done
     bl      uart_puts
     b       99f
@@ -149,6 +183,83 @@ bench_rate:
     adr     x0, m_mbs
     bl      uart_puts
     ldp     x29, x30, [sp], #16
+    ret
+// bench_mv(x0 = reps, x1 = 0 up / 1 down, x2 = label): "<label><MB/s> MB/s, <t> us/call".
+bench_mv:
+    stp     x29, x30, [sp, #-48]!
+    stp     x21, x22, [sp, #16]
+    stp     x23, x24, [sp, #32]
+    mov     x23, x0
+    mov     x24, x2
+    bl      engine_bench            // x0 ticks, x1 bytes per call
+    cbz     x0, 9f
+    mov     x22, x0
+    mul     x1, x1, x23
+    mrs     x21, cntvct_el0
+    sub     x21, x21, x22           // start tick so bench_rate measures the calls
+    stp     x22, xzr, [sp, #-16]!
+    mov     x0, x24
+    bl      bench_rate_noeol
+    adr     x0, m_mv2
+    bl      uart_puts
+    ldp     x0, xzr, [sp], #16
+    mov     x1, x23
+    bl      bench_us
+    adr     x1, m_usc
+    bl      bench_print_tenths
+9:  ldp     x23, x24, [sp, #32]
+    ldp     x21, x22, [sp, #16]
+    ldp     x29, x30, [sp], #48
+    ret
+// bench_rate_noeol: bench_rate without the line end.
+bench_rate_noeol:
+    mrs     x22, cntvct_el0
+    sub     x22, x22, x21
+    cmp     x22, #1
+    csinc   x22, x22, xzr, hs
+    mov     x24, x1
+    stp     x29, x30, [sp, #-16]!
+    bl      uart_puts
+    mov     x1, #1000
+    udiv    x0, x24, x1
+    mrs     x2, cntfrq_el0
+    mul     x0, x0, x2
+    udiv    x0, x0, x22
+    udiv    x0, x0, x1
+    bl      uart_put_dec
+    adr     x0, m_mbs0
+    bl      uart_puts
+    ldp     x29, x30, [sp], #16
+    ret
+// bench_us(x0 = ticks, x1 = calls) -> x0 = tenths of microseconds per call.
+bench_us:
+    ldr     x2, =10000000
+    mul     x0, x0, x2
+    mrs     x2, cntfrq_el0
+    udiv    x0, x0, x2
+    udiv    x0, x0, x1
+    ret
+bench_nop:
+    ret
+// bench_print_tenths(x0 = tenths, x1 = suffix): prints "<n>.<d><suffix>".
+bench_print_tenths:
+    stp     x29, x30, [sp, #-32]!
+    stp     x19, x20, [sp, #16]
+    mov     x20, x1
+    mov     x2, #10
+    udiv    x19, x0, x2
+    msub    x2, x19, x2, x0
+    stp     x2, xzr, [sp, #-16]!
+    mov     w0, w19
+    bl      uart_put_dec
+    mov     w0, #'.'
+    bl      uart_putc
+    ldp     x0, xzr, [sp], #16
+    bl      uart_put_dec
+    mov     x0, x20
+    bl      uart_puts
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #32
     ret
 // bench_read(x0 = share, x1 = base, x2 = chunk): NEON loads over [base + share*chunk, + chunk).
 // chunk is a multiple of 64. smp_run job contract: clobbers x0-x4, v0-v3, v16.
@@ -250,6 +361,12 @@ m_i4:      .asciz "i4 sdot L1         4 cores  "
 m_e1:      .asciz "i4 sdot DRAM       1 core   "
 m_e4:      .asciz "i4 sdot DRAM       4 cores  "
 m_mbs:     .asciz " MB/s\r\n"
+m_disp:    .asciz "dispatch           4 cores  "
+m_mvu:     .asciz "matvec L0 up       4 cores  "
+m_mvd:     .asciz "matvec L0 down     4 cores  "
+m_mv2:     .asciz ", "
+m_usc:     .asciz " us/call\r\n"
+m_mbs0:    .asciz " MB/s"
 m_done:    .asciz "bench: done\r\n"
 m_nomodel: .asciz "bench: no model loaded\r\n"
 .section .bss

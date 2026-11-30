@@ -706,6 +706,46 @@ prep_act:
     str     s0, [x19, #E_ASC]
     ldp     x29, x30, [sp], #16
     ret
+// engine_bench(x0 = reps, x1 = 0 up / 1 down) -> x0 = ticks for reps calls of bitlin on layer 0's
+// projection (the real matvec path of the active model, after one prep_act of E_XB), x1 = weight
+// bytes per call (T_BYTES). x0 = 0 without a ready engine. Activations are whatever is in the buffers.
+.global engine_bench
+engine_bench:
+    stp     x29, x30, [sp, #-48]!
+    stp     x19, x20, [sp, #16]
+    stp     x21, x22, [sp, #32]
+    ldr     x19, =engine_state
+    mov     x20, x0
+    ldr     x0, [x19, #E_READY]
+    cbz     x0, 8f
+    ldr     x22, [x19, #E_LTAB]
+    cmp     x1, #0
+    mov     x2, #(R_UP * 8)
+    mov     x3, #(R_DOWN * 8)
+    csel    x2, x2, x3, eq
+    ldr     x21, [x22, x2]
+    ldr     x0, [x19, #E_XB]        // up reads hidden-size E_XB, down ffn-size E_HB (as the forward pass)
+    ldr     x3, [x19, #E_HB]
+    csel    x0, x0, x3, eq
+    ldr     w1, [x21, #T_COLS]
+    bl      prep_act
+    isb
+    mrs     x22, cntvct_el0
+1:  mov     x0, x21
+    ldr     x1, [x19, #E_HB2]
+    bl      bitlin
+    subs    x20, x20, #1
+    b.ne    1b
+    isb
+    mrs     x0, cntvct_el0
+    sub     x0, x0, x22
+    ldr     x1, [x21, #T_BYTES]
+    b       9f
+8:  mov     x0, #0
+9:  ldp     x19, x20, [sp, #16]
+    ldp     x21, x22, [sp, #32]
+    ldp     x29, x30, [sp], #48
+    ret
 // bitlin(x0 = ternary tensor entry, x1 = float out): out = W . act (from prep_act) * scale.
 bitlin:
     stp     x29, x30, [sp, #-16]!
