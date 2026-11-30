@@ -23,9 +23,16 @@ else
   OBJCOPY := llvm-objcopy
 endif
 
-CFLAGS += $(EXTRA_CFLAGS)
+CFLAGS += $(EXTRA_CFLAGS) -I$(BUILD)
+# Version string printed at boot and by /version: VERSION file + git commit (+ "-dirty" when zero2w/ has uncommitted changes) + build time.
+# $(BUILD)/version.inc is rewritten only when the text changes (minute resolution).
+VERSION_STR := zero2w $(shell cat VERSION 2>/dev/null || echo 0.0.0) git $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)$(shell git diff --quiet HEAD -- . 2>/dev/null || echo -dirty) built $(shell date '+%Y-%m-%d %H:%M')
 all: $(BUILD)/kernel8.img
 
+$(BUILD)/version.inc: FORCE | $(BUILD)
+	@printf '.asciz "%s"\n' "$(VERSION_STR)" > $@.tmp; cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
+FORCE:
+$(BUILD)/main.o $(BUILD)/helper.o: $(BUILD)/version.inc
 $(BUILD)/%.o: src/%.S $(wildcard src/*.inc) | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 

@@ -36,3 +36,6 @@ the top-k logits (ties keep the lower index, so top-k 1 equals greedy), weights 
 with splitmix64; the start seed comes from `cntvct_el0`. Tests: the chat-sample group of `make test-llm`
 (settings, bad values, top-k 1 equals greedy, samples inside the reference top-k, repeatable seeds,
 `-DSAMP_MUTATE` detected). Sampling has not been tried on hardware or with real models.
+
+## Version
+`zero2w/VERSION` holds the release number (now 0.1.0). Every build prints `version: zero2w X.Y.Z git HASH[-dirty] built YYYY-MM-DD HH:MM` after the banner, and `/version` prints the same line. `-dirty` means zero2w/ had uncommitted changes when it was built. Bump VERSION for a release the user names.

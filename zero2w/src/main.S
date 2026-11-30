@@ -25,6 +25,12 @@ main:
     bl      st_mode                 // quiet self-test unless the cmdline says debug
     adr     x0, banner
     bl      uart_puts
+    adr     x0, m_ver               // "version: zero2w X.Y.Z git HASH built DATE"
+    bl      uart_puts
+    ldr     x0, =kernel_version
+    bl      uart_puts
+    adr     x0, nl
+    bl      uart_puts
     movi    v0.16b, #0              // would trap if NEON were disabled
     adr     x0, neon_ok
     bl      uart_puts
@@ -678,6 +684,10 @@ gp1: .asciz "guard_w_"
 gp2: .asciz "guard_act_unal_"
 gp3: .asciz "guard_w_unal_"
 banner:  .asciz "Hello from bare-metal Pi Zero 2 W\r\n"
+m_ver:   .asciz "version: "
+.global kernel_version
+kernel_version:
+#include "version.inc"
 #ifdef KERNEL_TAG_B
 m_tag_b: .asciz "KERNEL B\r\n"
 #endif

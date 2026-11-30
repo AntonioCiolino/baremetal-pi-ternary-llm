@@ -54,6 +54,20 @@ cli_dispatch:
     b       1b
 8:  mov     w0, #0
     ret
+cli_version:
+    cbnz    x1, 9f
+    stp     x29, x30, [sp, #-16]!
+    adr     x0, m_verp
+    bl      uart_puts
+    ldr     x0, =kernel_version
+    bl      uart_puts
+    adr     x0, m_vernl
+    bl      uart_puts
+    ldp     x29, x30, [sp], #16
+    mov     w0, #1
+    ret
+9:  mov     w0, #0
+    ret
 cli_help:
     cbnz    x1, 9f                  // "/help something" goes to the model
     stp     x29, x30, [sp, #-16]!
@@ -316,8 +330,12 @@ cli_table:
     .quad   n_clock, cli_clock
     .quad   n_model, cli_model
     .quad   n_usb, cli_usb
+    .quad   n_version, cli_version
     .quad   0, 0
 n_help:     .asciz "/help"
+n_version:  .asciz "/version"
+m_verp:     .asciz "version: "
+m_vernl:    .asciz "\r\n"
 n_reboot:   .asciz "/reboot"
 n_bench:    .asciz "/bench"
 n_clock:    .asciz "/clock"
@@ -349,6 +367,7 @@ m_models:   .asciz "models: falcon (partition 1, default), bitnet (2), trilm560 
 m_nomodel_h: .asciz "unknown model; /model lists them\r\n"
 m_help:     .ascii "Commands (a line that is not one of these is sent to the model):\r\n"
             .ascii "  /help      this list\r\n"
+            .ascii "  /version   kernel version, git commit and build time\r\n"
             .ascii "  /context   print the whole current context as text\r\n"
             .ascii "  /clear     empty the context\r\n"
             .ascii "  /time      toggle prompt/reply timing after each reply\r\n"
