@@ -93,3 +93,20 @@ Emulation on an M2 Mac with other work running; nothing here was measured on a P
 
 - Every greedy miss is on a prompt that ends in whitespace (`  two leading spaces`, `trailing spaces   `), several tokens in. At the 7B miss `ref_engine` has 1752 at 16.539 and 17693 at 16.512 (margin 0.027 logits) and the engine takes 17693; at the 4B miss the margin is 0.19 of 11.6. The engine and `ref_engine` share the integer matmul arithmetic, but attention, softmax and norms sum floats in a different order (the tiny-model tolerance is 1e-4 of max|logit|), and over 28-36 layers that moves near ties. The slow tier's documented minimums: 7B, 4B, 1.5B, 1.7B 5; 0.5B 3 (16 tokens per prompt, three misses with engine margins 0.055-0.305; the engine's own top-2 margins at every miss are in docs/model-notes.md section 16). `make test-llm-real` (2026-11-29): all 11 present models PASS (the 0.5B after its minimum was set to 3 from that run; rerun alone PASS).
 - Load: QEMU loads files over 1 GiB in 1 GiB pieces (`tools/qemu_load.py`). Boot `ENGINE ok`: 7B kv 0x7380000 (115.5 MiB at ctx 4096), arena 119.4 MiB; 4B kv 0x12900000 (297 MiB), arena 299 MiB; heap from 0x1C8000000 (virt), below RAM_END.
+
+## Real hardware: Pi 5 8 GB, and the comparison with Linux + llama.cpp (2026-11-30)
+
+Bare-metal kernel on the board (2.4 GHz, no throttling, 69.7 C): bitnet_b1_58-large 28.8 tok/s reply,
+84 tok/s prompt; Qwen2.5-Coder-1.5B 6.1 tok/s; Qwen2.5-Coder-7B 1.3 tok/s (178 s SD load); Qwen3-4B
+2.3 tok/s. `/bench`: read 13,864 MB/s on 1 core but 7,414 MB/s on 4; `ternary sdot` 20.5 GB/s and
+`i4 sdot` 24.4 GB/s on 4 cores in L1, both about 7.3 GB/s from DRAM. The kernels are not the limit;
+the four-core DRAM read pattern is. Under Linux the same board reads 13.0 GB/s on 4 threads, so the
+loss is in the bare-metal setup (cause not found).
+
+Stock llama.cpp (commit 559afe3) on Linux on the same board, Qwen2.5-Coder-1.5B: Q4_0 12.9 tok/s reply,
+110 tok/s prompt; Q4_K_M 11.8 / 62; IQ4_XS (4.25 bits per weight) 13.4 / 39. llama.cpp is at the memory
+limit on Q4_0, about twice the bare-metal engine. Qwen2.5-Coder-7B-Instruct: 2.35 tok/s plain, 3.22 tok/s
+with the 0.5B as a draft model; an M2 Pro with LM Studio runs it at 52.8 tok/s.
+
+Decision (user): close the Pi 5 bare-metal project; the board runs as a Linux + llama.cpp code-completion
+appliance. Full tables, scripts and the usage guide: [../linux/README.md](../linux/README.md).

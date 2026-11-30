@@ -5,8 +5,12 @@ no C, that boots the Pi 5 from the SD card and runs a language model on the seri
 ternary (1.58-bit) models, conventional int8 models and 4-bit Qwen models (a code-completion model
 and an instruct model on one card).
 
-**Status: tested under an emulator only. Nothing has run on a real Pi 5 yet.** The Zero 2 W version,
-which does run on hardware, is in [`../zero2w`](../zero2w/README.md). The two directories share no files.
+**Status: closed (2026-11-30).** The bare-metal kernel runs on a real Pi 5 (self-test, header UART,
+SD model loader; bitnet 27.3 tok/s, Qwen2.5-Coder-1.5B 6.1 tok/s, 7B 1.3 tok/s). Stock llama.cpp on
+Linux runs the same 1.5B at 12.9 tok/s, so the usable result is a **Linux code-completion appliance**:
+**[linux/README.md](linux/README.md) explains how to use it, switch models and rebuild the card.**
+The kernel below is kept as it is and is no longer developed. The Zero 2 W version is in
+[`../zero2w`](../zero2w/README.md). The two directories share no files.
 
 This README has two parts. **Part 1** is for anyone who wants to know what it is and try it. **Part 2**
 is for engineers.

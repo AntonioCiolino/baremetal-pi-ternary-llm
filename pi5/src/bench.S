@@ -60,6 +60,35 @@ bench_run:
     adr     x0, m_r4
     lsl     x1, x23, #2
     bl      bench_rate
+    // 2b. read, 4 cores, shares interleaved in 4 KB blocks (core c reads blocks c, c+4, ...)
+    mrs     x21, cntvct_el0
+    adr     x0, bench_read_il
+    mov     x1, x19
+    mov     x2, x23
+    mov     x3, #4096
+    bl      smp_run
+    adr     x0, m_ri4
+    lsl     x1, x23, #2
+    bl      bench_rate
+    // 2c. same with 64 KB blocks
+    mrs     x21, cntvct_el0
+    adr     x0, bench_read_il
+    mov     x1, x19
+    mov     x2, x23
+    mov     x3, #65536
+    bl      smp_run
+    adr     x0, m_ri64
+    lsl     x1, x23, #2
+    bl      bench_rate
+    // 2d. read, 1 core again (after the 4-core runs: is the first 1-core figure a cold-start artefact?)
+    mrs     x21, cntvct_el0
+    mov     x0, #0
+    mov     x1, x19
+    mov     x2, x20
+    bl      bench_read
+    adr     x0, m_r1b
+    mov     x1, x20
+    bl      bench_rate
     // 3. ternary, L1, 1 core
     mrs     x21, cntvct_el0
     mov     x0, #0
@@ -276,6 +305,30 @@ bench_read:
     cmp     x3, x4
     b.lo    1b
     ret
+// bench_read_il(x0 = share, x1 = base, x2 = quarter, x3 = block): the same loads as bench_read over
+// [base, base + 4*quarter), but core c reads blocks c, c+4, c+8, ... of `block` bytes (a multiple
+// of 64), so all four cores stream neighbouring memory at once. Same job contract as bench_read.
+bench_read_il:
+    lsl     x2, x2, #2
+    add     x2, x1, x2              // end of the region
+    madd    x4, x0, x3, x1          // first block of this share
+    lsl     x0, x3, #2
+    sub     x0, x0, x3              // skip: 3 blocks belong to the other cores
+    movi    v16.16b, #0
+1:  add     x1, x4, x3              // end of this block
+    cmp     x1, x2
+    b.hi    3f
+2:  ldp     q0, q1, [x4], #32
+    ldp     q2, q3, [x4], #32
+    eor     v16.16b, v16.16b, v0.16b
+    eor     v16.16b, v16.16b, v1.16b
+    eor     v16.16b, v16.16b, v2.16b
+    eor     v16.16b, v16.16b, v3.16b
+    cmp     x4, x1
+    b.lo    2b
+    add     x4, x4, x0
+    b       1b
+3:  ret
 // bench_tl1(x0 = share, x1 = reps): reps passes of ternary_dot_packed2 over this share's 16 KB
 // weight buffer (L1-resident) with one 2048-byte activation vector.
 bench_tl1:
@@ -352,6 +405,9 @@ m_b0:      .asciz "bench: model "
 m_b1:      .asciz " bytes\r\n"
 m_r1:      .asciz "read               1 core   "
 m_r4:      .asciz "read               4 cores  "
+m_ri4:     .asciz "read il 4K         4 cores  "
+m_ri64:    .asciz "read il 64K        4 cores  "
+m_r1b:     .asciz "read (again)       1 core   "
 m_t1:      .asciz "ternary sdot L1    1 core   "
 m_t4:      .asciz "ternary sdot L1    4 cores  "
 m_d1:      .asciz "ternary sdot DRAM  1 core   "

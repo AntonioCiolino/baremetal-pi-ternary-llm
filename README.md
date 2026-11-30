@@ -11,7 +11,7 @@ no files, so work on one board cannot change the other.
 | Directory | Board | Models | Status |
 |---|---|---|---|
 | [`zero2w/`](zero2w/README.md) | Raspberry Pi Zero 2 W (4x Cortex-A53, 512 MB) | ternary (1.58-bit): Falcon-E-1B-Instruct, bitnet_b1_58-large, TriLM 560M / 830M | runs on real hardware: Falcon 1.1 tok/s, bitnet 2.4 tok/s |
-| [`pi5/`](pi5/README.md) | Raspberry Pi 5, 8 GB (4x Cortex-A76) | ternary plus conventional int8 models (TinyLlama-1.1B-Chat, Falcon-E-3B-Instruct) | tested under QEMU `virt` only; not yet run on a Pi 5 |
+| [`pi5/`](pi5/README.md) | Raspberry Pi 5, 8 GB (4x Cortex-A76) | ternary, int8 and 4-bit Qwen models | closed: the kernel runs on the board (bitnet 27 tok/s, Qwen2.5-Coder-1.5B 6.1 tok/s); the usable result is a Linux + llama.cpp code-completion appliance, see [`pi5/linux/README.md`](pi5/linux/README.md) |
 
 Deployment is by SD card for both boards: `zero2w/scripts/prep-sd.sh` (or `prep-sd-multi.sh` for
 one partition per model and `/model`), and `pi5/scripts/prep-sd-pi5.sh`. Each script builds its

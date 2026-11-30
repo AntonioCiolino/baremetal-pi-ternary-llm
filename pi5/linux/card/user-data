@@ -1,0 +1,32 @@
+#cloud-config
+hostname: aipi-sd
+manage_etc_hosts: true
+ssh_pwauth: false
+users:
+  - default
+  - name: admin
+    gecos: LLM appliance admin
+    groups: [sudo, adm, dialout, plugdev, video, render, input, netdev]
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ssh-ed25519 AAAA...your-public-key... you@mac
+runcmd:
+  - [ systemctl, enable, --now, ssh ]
+write_files:
+  - path: /etc/NetworkManager/system-connections/usb0.nmconnection
+    permissions: '0600'
+    owner: root:root
+    content: |
+      [connection]
+      id=usb0
+      type=ethernet
+      interface-name=usb0
+      autoconnect=true
+      [ipv4]
+      method=link-local
+      [ipv6]
+      method=link-local
+bootcmd:
+  - [ sh, -c, "nmcli connection reload || true" ]

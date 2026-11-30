@@ -1,0 +1,14 @@
+#!/bin/sh
+# llm-model            list models and show the one the server is running
+# llm-model NAME       switch llama-server to models/NAME (a .gguf file; a unique part of the name is enough)
+D=/mnt/nvme/srv/llm/models; U=/etc/systemd/system/llama-server.service
+cur=$(sed -n 's#.*-m [^ ]*/\([^ ]*\.gguf\).*#\1#p' $U)
+if [ -z "$1" ]; then
+  for f in $(ls $D | grep '\.gguf$'); do [ "$f" = "$cur" ] && echo "* $f" || echo "  $f"; done; exit 0
+fi
+m=$(ls $D | grep '\.gguf$' | grep -i -- "$1")
+[ "$(echo "$m" | grep -c .)" = 1 ] || { echo "no single match for '$1':"; echo "$m"; exit 1; }
+sudo sed -i "s#-m $D/[^ ]*#-m $D/$m#; s#--alias [^ ]*#--alias ${m%.gguf}#" $U
+sudo systemctl daemon-reload && sudo systemctl restart llama-server
+for i in $(seq 1 60); do curl -sf localhost:8012/health >/dev/null && { echo "now serving $m"; exit 0; }; sleep 1; done
+echo "server did not come up: journalctl -u llama-server -n 30"; exit 1

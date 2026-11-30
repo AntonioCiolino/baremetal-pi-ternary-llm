@@ -1,0 +1,7 @@
+[Unit]
+Description=Hold the Pi 5 fan at full speed
+[Service]
+ExecStart=/usr/local/bin/fan-max.sh
+Restart=always
+[Install]
+WantedBy=multi-user.target
