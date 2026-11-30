@@ -2,11 +2,11 @@
 """Code completion from the Pi Zero 2 W for editors with the llama.vscode extension (Kiro, VS Code).
 
   python3 tools/zero_complete_server.py [--port /dev/cu.usbmodemZERO2W01...] [--listen 127.0.0.1:8013]
-                                        [--max-chars 600] [--sample]
+                                        [--max-chars 200] [--sample]
 
 Serves a small part of llama.cpp's HTTP API on the Mac and answers it with the Zero over its USB
 console (or the bridge): GET /health, GET /v1/models, POST /infill (llama.vscode) and POST /completion.
-Each request becomes one "/paste" block on the Zero: the last --max-chars characters before the
+Each request becomes one "/paste" block on the Zero: the last --max-chars characters (default 200: Falcon prefills about 4 tokens/s on the Zero, so 600 chars took about 30 s) before the
 cursor (input_prefix + prompt, cut at a line start), then "/end". The kernel empties its context,
 continues the text with the continuation rules (ends at a newline after text, a sentence end, eos
 or 64 tokens) and prints it between PASTE-BEGIN and the ctx= line. One request at a time (a lock);
@@ -124,7 +124,7 @@ def main():
         return d
     port = opt("--port")
     listen = opt("--listen", "127.0.0.1:8013")
-    max_chars = int(opt("--max-chars", "600"))
+    max_chars = int(opt("--max-chars", "200"))
     sample = "--sample" in a
     if not port:
         ports = sorted(glob.glob("/dev/cu.usbmodemZERO2W01*"))
