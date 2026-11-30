@@ -103,18 +103,21 @@ mmu_init:
     ldr     x0, =DEV_BASE
     lsr     x0, x0, #30
     str     x1, [x9, x0, lsl #3]
-#if defined(HDR_ENABLED) && defined(PLAT_PI5)
-    // Header UART (hdruart.S): two more 1GB Device-nGnRnE blocks, the RP1 window (CPU
-    // 0x1f00000000, L1 slot 124) and the PCIe root complex registers (0x1000120000, slot 64).
-    // Device-nGnRnE loads are non-posted, so an unreachable window aborts at the load.
-    ldr     x1, =(D_DEVICE_BLK | RP1_BASE)
-    ldr     x0, =RP1_BASE
-    lsr     x0, x0, #30
-    str     x1, [x9, x0, lsl #3]
+#ifdef PLAT_PI5
+    // PCIe root complex registers and the SD controller (sdhci.S, SD_BASE 0x1000fff000) share the 1GB
+    // Device block at 0x1000000000 (L1 slot 64), on every Pi 5 build (hdruart.S needs it only with
+    // HDR_ENABLED). Device-nGnRnE loads are non-posted, so an unreachable window aborts at the load.
     ldr     x1, =(D_DEVICE_BLK | (PCIE_RC_BASE & ~0x3FFFFFFF))
     ldr     x0, =PCIE_RC_BASE
     lsr     x0, x0, #30
     str     x1, [x9, x0, lsl #3]
+#ifdef HDR_ENABLED
+    // Header UART (hdruart.S): the RP1 window (CPU 0x1f00000000, L1 slot 124) as one more 1GB block.
+    ldr     x1, =(D_DEVICE_BLK | RP1_BASE)
+    ldr     x0, =RP1_BASE
+    lsr     x0, x0, #30
+    str     x1, [x9, x0, lsl #3]
+#endif
 #endif
     // L2: 2MB RW blocks for [RAM_BASE, RAM_END), everything else invalid.
     ldr     x2, =D_RW_BLK

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SD loader tests (task pi5-sd-loader), QEMU virt. One group per feature, run with
-#   tests/run-sdtests.sh [--mem]        (no argument: every group that exists)
+#   tests/run-sdtests.sh [--mem|--sd]   (no argument: every group that exists)
 #
 # Group mem (FEAT-001: memory map and allocator, src/fdt.S fdt_memmap, src/memmap.S, src/memtest.S,
 # mmu_set_ro/rw, tools/mkfdt.py):
@@ -15,6 +15,17 @@
 #   M4  chat kernel with a DTB that reserves the place of the first slot arena plus two tiny models:
 #       the conversation equals the single-model simulation (tools/multi_test.py), and /mem shows the
 #       arena above the reservation (without the DTB it follows the chain directly)
+# Group sd (FEAT-002: SDHCI driver src/sdhci.S, test kernel src/sdtest.S, tools/mkfat32.py --raw-pattern):
+#   D1  256 MiB pattern image (QEMU makes it a byte-addressed card, ccs 0): full init, single and multi-block reads
+#       (1, 2, 255, 2048, 2049, 4097 blocks) equal the pattern, last blocks, out-of-range requests fail fast,
+#       the second sd_init takes the adopt path; capacity equals the image size; the sum of 4097 blocks equals
+#       the one computed in Python
+#   D2  the same on a 4 GiB image (block-addressed card, ccs 1)
+#   D3  sdhci-pci without a card: sd_init returns 2 in bounded time; D4 without any controller: returns 1, silent
+#   D5  mutations -DSD_MUTATE=1 (no capacity check) and =2 (bytes reversed) are detected
+#   D6  PLATFORM=pi5 builds with sdhci.S linked, also with -DHDR_OFF, and the 0x1000000000 block (PCIE_RC_BASE
+#       literal in mmu.o) is present in the HDR_OFF build
+# QEMU needs `highmem-ecam=off` so the PCI shim finds the host bridge at 0x3f000000 (sdhci.S).
 # Prints PASS / FAIL lines and a summary; exits 0 only if everything passed.
 cd "$(dirname "$0")/.." || exit 1
 . tests/platform.sh || exit 1
@@ -157,9 +168,91 @@ EOF
         fail "M4 /mem with the DTB: arena '$a_dtb' not above $resend (see $T/mem-dtb.txt)"
     fi
 }
+g_sd() {
+    SDM=$(echo "$QEMU_MACHINE" | sed 's/virtualization=on/virtualization=on,highmem-ecam=off/')
+    bld sd -DSD_TEST &
+    bld sdm1 -DSD_TEST -DSD_MUTATE=1 &
+    bld sdm2 -DSD_TEST -DSD_MUTATE=2 &
+    wait
+    for n in sd sdm1 sdm2; do [ -f "$T/$n/kernel8.$KEXT" ] || return 1; done
+    "$PY" tools/mkfat32.py --raw-pattern "$T/pat256m.img" 256M || { fail "D1 mkfat32.py 256M"; return 1; }
+    "$PY" tools/mkfat32.py --raw-pattern "$T/pat4g.img" 4G || { fail "D2 mkfat32.py 4G"; return 1; }
+    want_sum=$("$PY" tools/mkfat32.py --sum 7 4097)
+    # sd_run kernel img out [secs]: img is a card image, "none" (sdhci-pci without a card) or "nodev"
+    sd_run() {
+        k=$1; img=$2; out=$3; secs=${4:-40}
+        qm=$QEMU_MACHINE
+        QEMU_MACHINE=$SDM
+        case $img in
+            none)  run_k "$k" "$out" "$secs" 'SELFTEST (PASS|FAIL)|EXCEPTION' -device sdhci-pci ;;
+            nodev) run_k "$k" "$out" "$secs" 'SELFTEST (PASS|FAIL)|EXCEPTION' ;;
+            *)     run_k "$k" "$out" "$secs" 'SELFTEST (PASS|FAIL)|EXCEPTION' -device sdhci-pci -device sd-card,drive=sd0 -drive "if=none,id=sd0,format=raw,file=$img" ;;
+        esac
+        QEMU_MACHINE=$qm
+    }
+    for spec in "D1:pat256m.img:268435456:0" "D2:pat4g.img:4294967296:1"; do
+        id=${spec%%:*}; r=${spec#*:}; img=${r%%:*}; r=${r#*:}; size=${r%%:*}; ccs=${r#*:}
+        sd_run "$T/sd/kernel8.$KEXT" "$T/$img" "$T/$id.txt"
+        tr -d '\r' <"$T/$id.txt" >"$T/$id.clean"
+        np=$(grep -c '^PASS sd ' "$T/$id.clean")
+        cap=$(sed -n 's/^SDTEST capacity 0x//p' "$T/$id.clean" | head -1)
+        capb=$(( 0x${cap:-0} * 512 ))
+        sum=$(sed -n 's/^SDTEST sum lba 7 count 4097 0x0*//p' "$T/$id.clean" | head -1)
+        wsum=$(printf '%x' "$want_sum")
+        paths=$(sed -n 's/^SDTEST path //p' "$T/$id.clean" | tr '\n' ' ')
+        if [ "$np" = 15 ] && ! grep -q '^FAIL' "$T/$id.clean" && grep -q '^SELFTEST PASS' "$T/$id.clean" \
+            && grep -q "^SDTEST ccs $ccs\$" "$T/$id.clean" && [ "$capb" = "$size" ] && [ "$sum" = "$wsum" ] \
+            && [ "$paths" = "full adopt " ]; then
+            pass "$id sd $((size >> 20)) MiB image (ccs $ccs): $np PASS, capacity $capb bytes, 4097-block sum 0x$sum equals Python, paths: $paths"
+        else
+            fail "$id sd image $img: $np PASS (want 15), capacity $capb, sum '$sum' (want $wsum), paths '$paths' (see $T/$id.clean)"
+            grep -aE '^FAIL|^SDTEST' "$T/$id.clean" | head -12
+        fi
+    done
+    # D3: no card
+    t0=$(date +%s)
+    sd_run "$T/sd/kernel8.$KEXT" none "$T/D3.txt" 20
+    t1=$(date +%s)
+    tr -d '\r' <"$T/D3.txt" >"$T/D3.clean"
+    if grep -q '^SDTEST init rc 2$' "$T/D3.clean" && grep -q '^PASS sd init without card or controller' "$T/D3.clean" \
+        && grep -q '^SELFTEST PASS' "$T/D3.clean" && [ $((t1 - t0)) -lt 15 ]; then
+        pass "D3 sdhci-pci without a card: sd_init returns 2 in bounded time ($(sed -n 's/^SDTEST init ms //p' "$T/D3.clean") ms in the guest)"
+    else
+        fail "D3 no card (see $T/D3.clean)"; head -12 "$T/D3.clean"
+    fi
+    # D4: no controller, silent
+    sd_run "$T/sd/kernel8.$KEXT" nodev "$T/D4.txt" 20
+    tr -d '\r' <"$T/D4.txt" >"$T/D4.clean"
+    if grep -q '^SDTEST init rc 1$' "$T/D4.clean" && grep -q '^SELFTEST PASS' "$T/D4.clean" && ! grep -q 'SD: ' "$T/D4.clean"; then
+        pass "D4 no controller: sd_init returns 1, nothing printed"
+    else
+        fail "D4 no controller (see $T/D4.clean)"; head -12 "$T/D4.clean"
+    fi
+    # D5: mutations
+    for m in 1 2; do
+        sd_run "$T/sdm$m/kernel8.$KEXT" "$T/pat256m.img" "$T/D5-$m.txt" 90
+        if grep -aq '^FAIL sd' "$T/D5-$m.txt" && ! grep -aq '^SELFTEST PASS' "$T/D5-$m.txt"; then
+            pass "D5 SD_MUTATE=$m detected ($(grep -ac '^FAIL sd' "$T/D5-$m.txt") FAIL lines)"
+        else
+            fail "D5 SD_MUTATE=$m not detected (see $T/D5-$m.txt)"
+        fi
+    done
+    # D6: pi5 build
+    if make PLATFORM=pi5 BUILD="$T/pi5" EXTRA_CFLAGS="" >"$T/build-pi5.log" 2>&1 \
+        && make PLATFORM=pi5 BUILD="$T/pi5off" EXTRA_CFLAGS="-DHDR_OFF" >"$T/build-pi5off.log" 2>&1 \
+        && llvm-nm "$T/pi5/kernel8.elf" | grep -q ' T sd_init$' && llvm-nm "$T/pi5off/kernel8.elf" | grep -q ' T sd_read$' \
+        && [ "$(llvm-objdump -s "$T/pi5off/mmu.o" | grep -c '00001200 10000000')" -ge 1 ]; then
+        pass "D6 PLATFORM=pi5 builds with sdhci.S (also HDR_OFF); the 0x1000000000 Device block is built in without the header UART"
+    else
+        fail "D6 pi5 build or SD block mapping (see $T/build-pi5.log, $T/build-pi5off.log)"
+    fi
+    rm -f "$T/pat4g.img" "$T/pat256m.img"
+}
 case $want in
-    all|--mem) g_mem ;;
-    *) echo "usage: tests/run-sdtests.sh [--mem]" >&2; exit 2 ;;
+    all) g_mem; g_sd ;;
+    --mem) g_mem ;;
+    --sd) g_sd ;;
+    *) echo "usage: tests/run-sdtests.sh [--mem|--sd]" >&2; exit 2 ;;
 esac
 echo "sd tests: $npass PASS, $nfail FAIL"
 exit $rc

@@ -50,6 +50,22 @@
 #endif
 .equ HDR_UART0_BASE, 0x09040000     // QEMU's second -serial
 #endif
+// SD card slot (src/sdhci.S). Pi 5: the SDHCI controller sdio1 (brcm,bcm2712-sdhci) at CPU
+// 0x1000fff000 (rpi-6.12.y bcm2712.dtsi: soc@107c000000 ranges map child 0 to 0x1000000000, mmc@fff000)
+// with the Broadcom config block 0x400 above it. Unverified on hardware. QEMU virt has no SD
+// controller: the tests use `-device sdhci-pci` (machine option highmem-ecam=off), found by a small
+// PCI shim: ECAM 0x3f000000, BAR0 programmed to 0x10000000 (both inside the 1 GB Device block at 0).
+#if defined(PLAT_PI5)
+.equ SD_BASE,       0x1000fff000
+.equ SD_CFG,        0x1000fff400
+#elif defined(PLAT_VIRT)
+.equ SD_ECAM,       0x3f000000
+.equ SD_PCI_BAR,    0x10000000
+#endif
+.equ SD_T_RESET,    100             // ms: software reset, command and data inhibit
+.equ SD_T_CMD,      200             // ms: command complete
+.equ SD_T_BUSY,     500             // ms: busy after a command, one data block, clock stable
+.equ SD_T_ACMD41,   1000            // ms: card power-up loop
 .equ HDR_SPIN,      100000          // bound for every header poll loop
 // Default: the 8 GB Pi 5 (the user's board) minus the top 64 MB, left unmapped because the
 // firmware may keep data near the top of RAM (unverified on hardware). RAM_MB_SET overrides it

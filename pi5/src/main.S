@@ -42,6 +42,11 @@ main:
     mov     x21, x0
     b       verdict
 #endif
+#ifdef SD_TEST
+    bl      sd_test                 // SD driver self-test (sdtest.S), no self-test
+    mov     x21, x0
+    b       verdict
+#endif
 #ifdef LLM_JOB
     bl      llm_job                 // engine test mode (llmjob.S), no self-test
     mov     x21, x0
