@@ -45,6 +45,20 @@ kernel in `../` is kept as it is.
   mounts the NVMe root read-write, and a power cut while it runs can leave the NVMe OS's root
   filesystem dirty (once seen: the next NVMe boot went read-only and SSH reset every connection;
   a clean power cycle fixed it, `fsck -f` found nothing).
+- **NVMe dropped off the bus (2026-12-01, SD system, CanaKit supply, twice).** The kernel logged
+  `nvme nvme0: controller is down; will reset: CSTS=0xffffffff`, the reset failed (`Disabling
+  device after reset failure: -19`), and ext4 on the NVMe shut down with an aborted journal.
+  `llama-server` then fails with `Input/output error` because its binary lives on the NVMe. The
+  first time was while large models were loading, the second about a minute after boot. After
+  each, a reboot brought the drive back and `fsck.ext4 -f -n` found no errors (the journal
+  replay recovered). The NVMe OS's `cmdline.txt` already had
+  `nvme_core.default_ps_max_latency_us=0`, the card's did not; the card now has it plus
+  `pcie_aspm=off` (the kernel's own suggestion; backup `cmdline.txt.bak-nvme-ps` on the card).
+  The second drop happened WITH those settings, so they are not proven to help. After a later
+  power cycle, all five large models loaded and ran with no drop. Cause not found; suspects not
+  yet excluded: the ground link to the Mac through the debug-UART bridge (the XIAO was on the Mac
+  for both drops), the drive or HAT, and the kernel's third suggestion `pcie_port_pm=off` (not
+  tried). If it happens: `sudo dmesg | grep -i nvme`, reboot, then `fsck -n` before writing.
 - Power and USB: the Mac's USB-C cable powers the board (3 A, 5.1 V, no throttle flags) and gives
   a USB network link: the Mac shows "Raspberry Pi USB Gadget" (`en11`), the Pi has `usb0` with a
   link-local address, and Avahi publishes `aipi-sd.local` on it. Tested 2026-12-01 with the Pi's
@@ -58,7 +72,10 @@ kernel in `../` is kept as it is.
   something disturbs the 5 GHz radio while the Mac cable is attached (cause not found). Since
   2026-12-01 the Wi-Fi profile allows both bands (`802-11-wireless.band` empty, was `a`), so the
   Pi falls back to 2.4 GHz on the Mac's cable. 2.4 GHz has higher latency (17-192 ms ping in the
-  test); power saving stays off.
+  test); power saving stays off. Wi-Fi is also flaky on the CanaKit supply: on some boots it
+  never connects (the console's login banner shows `My IP address is 127.0.1.1`), and a power
+  cycle fixes it. The debug-connector console (bootloader log, login prompt) shows how far a
+  boot got when the Pi does not answer on the network.
 - Wi-Fi: "Urban Paradise", both bands (was 5 GHz only until 2026-12-01, see below), power saving
   off (with power saving on, the editor's connections timed out). The profile was copied from the
   NVMe install.
@@ -165,6 +182,26 @@ Kept out of the router's list in `~/llm/models-extra/` (format comparison from 2
 Q4_0 is the choice for chat on this board: same reply speed, about twice the prompt speed of the
 other two. The router reads `models/` only at startup; restart it after adding or moving files.
 
+Larger chat models that stay where they are on the NVMe, listed through [router.ini](router.ini)
+entries with a `model = /path` line (nothing copied). Measured 2026-12-01, one short chat each, on
+the CanaKit supply; the first call includes loading:
+
+| Router name | File | Load | Reply |
+|---|---|---|---|
+| `qwen2.5-coder-7b-instruct-q4_k_m` | `~/bitnet/models/qwen2.5-coder-7b-Q4_K_M.gguf` (4.7 GB) | 40 s | 2.5 tok/s |
+| `qwen2.5-3b-q4_k_m` | `~/bitnet/models/qwen2.5-3b-Q4_K_M.gguf` (1.9 GB) | 14 s | 6.0 tok/s |
+| `bitcpm-8b-tq2_0` | `~/bitnet/models/bitcpm-8b-tq2_0.gguf` (2.4 GB, ternary TQ2_0) | 13 s | 5.4 tok/s |
+| `phi-4-mini-instruct-q4_k_m` | `~/bitnet/models/phi-4-mini-instruct-Q4_K_M.gguf` (2.5 GB) | 23 s | 4.3 tok/s |
+| `nemotron-3-nano-4b` | Ollama's GGUF blob `sha256-527db2...` (2.8 GB) | **about 15 min** | 3.8 tok/s |
+
+All five answered a one-line Python question correctly. Nemotron's time is spent in llama.cpp's
+`load_model` itself (14:52), not in reading the disk. Not listed: `nomic-embed-text` (an embedding
+model, no chat) and the BitNet/Falcon `i2_s`/`tl1` builds (they need Microsoft's BitNet fork, not
+mainline llama.cpp). Ollama's `phi4-mini` is the same model as the Phi-4-mini file above.
+With `--models-max 2`, loading one of these can stop the base coder; Kiro's next request
+reloads it (a few seconds). The board reached 77 C and touched the soft temperature limit
+during the 7B test.
+
 For completion use a **base** model: the instruct models stop early and gave very short suggestions.
 There is no base 0.5B on the card yet.
 
@@ -256,7 +293,8 @@ Scripts: [bench/spec-bench.sh](bench/spec-bench.sh) (Pi), [bench/lms-bench.py](b
      (`cat ~/.ssh/id_ed25519_raspi.pub`);
    - `network-config` from [card/network-config](card/network-config);
    - `config.txt`: append `[pi5]`, `dtoverlay=dwc2,dr_mode=peripheral`, `[all]` (USB-C network);
-   - `cmdline.txt`: add `modules-load=dwc2,g_ether` after `rootwait`.
+   - `cmdline.txt`: add `modules-load=dwc2,g_ether` after `rootwait`, and at the end
+     `nvme_core.default_ps_max_latency_us=0 pcie_aspm=off` (see "NVMe dropped off the bus").
 3. Write it: `diskutil list` (find the SD card, e.g. `disk9`, Secure Digital, about 32 GB), then
    `diskutil unmountDisk /dev/diskN && sudo dd if=IMG of=/dev/rdiskN bs=4m && diskutil eject /dev/diskN`.
 4. Boot the Pi with the Mac's USB-C cable and wait about 90 s; `ssh aipisd` works over the USB link.
