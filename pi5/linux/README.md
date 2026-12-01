@@ -26,16 +26,20 @@ kernel in `../` is kept as it is.
 
 ## Hardware and boot
 
-- The board is the user's Pi 5 8 GB "AIPi" with its NVMe HAT. Since 2026-12-01 its bootloader
-  boots the **NVMe first** by default (`BOOT_ORDER=0xf416`) and the SD card only for one boot when
-  asked (`[tryboot]` section, `BOOT_ORDER=0xf461`). The NVMe OS has `/usr/local/bin/pi5-bootsel`:
-  - `ssh raspi sudo pi5-bootsel next sd` reboots once into this appliance (hostname `aipi-sd`);
-    the next power cycle or reboot returns to the NVMe.
-  - The NVMe OS (hostname `AIPi`, ssh alias `raspi`) has DM Pal, DiceTray and Ollama, as before.
+- The board is the user's Pi 5 8 GB "AIPi" with its NVMe HAT. Since 2026-12-01 (evening) its
+  bootloader boots **this SD appliance by default** (`BOOT_ORDER=0xf461`), so a power-on with the
+  card in gives the completion server with no login, also on a machine with no network (USB-C
+  link). The NVMe OS with DM Pal is one boot away when asked for (`[tryboot]`, `BOOT_ORDER=0xf416`).
+  Both systems have [pi5-bootsel](pi5-bootsel) in `/usr/local/bin/`:
+  - `ssh aipisd sudo pi5-bootsel next nvme` reboots once into the NVMe OS (hostname `AIPi`, ssh
+    alias `raspi`: DM Pal, DiceTray, Ollama); the next reboot or power cycle returns to the SD.
+  - Card out: the bootloader falls back to the NVMe OS.
   - `pi5-bootsel status` shows the orders; `pi5-bootsel default sd|nvme` changes the default.
-  - The card's boot partition needs `tryboot.txt` (a copy of `config.txt`): on a tryboot boot the
+    Change it from the SD system: the NVMe OS (Debian 12) carries an older bootloader image, and
+    `rpi-eeprom-config --apply` there refuses with "Bootloader downgrade refused" (do not force it).
+  - Both boot partitions need `tryboot.txt` (a copy of their `config.txt`): on a tryboot boot the
     firmware reads that file instead of `config.txt`. Without it the SD boot did not come up.
-    Keep the two files the same when you edit one.
+    Keep the two files the same when you edit one (card: `bootfs`; NVMe: `/boot/firmware`).
 - Shut down with `sudo poweroff` or a short press of the power button (clean shutdown; holding
   the button forces power off). Wait for the green LED to stop before unplugging: the SD system
   mounts the NVMe root read-write, and a power cut while it runs can leave the NVMe OS's root
@@ -257,9 +261,10 @@ Scripts: [bench/spec-bench.sh](bench/spec-bench.sh) (Pi), [bench/lms-bench.py](b
    `cmake --build build -j4 --target llama-server llama-bench llama-cli` (about 8 minutes).
 7. Services: [install-services.sh](install-services.sh) installs `fan-max`, `llama-server` (router
    mode, from [llama-server.service](llama-server.service)), `~/llm/router.ini` and `llm-model`.
-8. Boot order (once per board, already done on the AIPi): from the NVMe OS,
-   `sudo pi5-bootsel default nvme` (NVMe first, SD for one boot via `pi5-bootsel next sd`), and copy
-   `config.txt` to `tryboot.txt` on the card's boot partition.
+8. Boot order (once per board, already done on the AIPi): install [pi5-bootsel](pi5-bootsel) in
+   `/usr/local/bin/` on both systems, copy `config.txt` to `tryboot.txt` on both boot partitions,
+   then on the SD system `sudo pi5-bootsel default sd` and reboot (SD first, NVMe for one boot via
+   `pi5-bootsel next nvme`).
 
 ## Security
 
