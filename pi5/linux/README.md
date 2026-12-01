@@ -114,7 +114,7 @@ everything for the LLM lives in `/mnt/nvme/srv/llm` (`~/llm` links there):
    "llama-vscode.auto": true,
    "llama-vscode.n_predict": 128,
    "llama-vscode.t_max_predict_ms": 10000,
-   "llama-vscode.t_max_prompt_ms": 3000,
+   "llama-vscode.t_max_prompt_ms": 10000,
    "llama-vscode.max_parallel_completions": 1,
    "llama-vscode.ring_n_chunks": 0,
    "llama-vscode.rag_enabled": false,
@@ -139,8 +139,14 @@ everything for the LLM lives in `/mnt/nvme/srv/llm` (`~/llm` links there):
 3. Reload the window after changing settings (Cmd+Shift+P, "Developer: Reload Window").
 4. Type, or put the cursor on an empty line inside a function and pause. Grey text appears after
    1-4 s. **Tab** accepts all, **Shift+Tab** the first line, **Ctrl+L** asks for a suggestion now.
-5. If nothing appears: check `/health` (above), then the extension's log in the Output panel. Kiro's
-   own inline suggestions can hide llama.vscode's; turn them off to test.
+5. If nothing appears: check `/health` (above), then the extension's log in the Output panel.
+6. **Local only:** Kiro has its own cloud tab completion (`"kiroAgent.enableTabAutocomplete"`). It
+   is set to `false` (2026-12-01) so every suggestion comes from the Pi; with it on, its fast cloud
+   suggestions hide llama.vscode's and you cannot tell which one you see. To confirm a suggestion
+   came from the Pi, watch `ssh aipisd journalctl -u llama-server -f` while typing: each one logs
+   `prompt eval time` and `eval time` lines (an `eval time` of 1-2 tokens means an empty reply).
+   `t_max_prompt_ms` is 10000 (was 3000): when the Pi is hot or busy, a 250-token prompt took
+   4.6-6.3 s, the server stopped at the 3 s limit and returned 1-2 tokens, so no suggestion showed.
 
 The completion model is chosen by `llama-vscode.ai_model` in Kiro (a model name from
 `llm-model`, i.e. a file name without `.gguf`); change it and reload the window to try another one.
