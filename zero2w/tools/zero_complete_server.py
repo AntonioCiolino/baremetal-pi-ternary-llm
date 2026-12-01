@@ -151,8 +151,10 @@ def main():
     sample = "--sample" in a
     if not port:
         ports = sorted(glob.glob("/dev/cu.usbmodemZERO2W01*"))
+        if not ports and sys.platform.startswith("linux"):
+            ports = sorted(glob.glob("/dev/ttyACM*"))
         if not ports:
-            sys.exit("no /dev/cu.usbmodemZERO2W01* (Zero not on USB?); give --port")
+            sys.exit("no /dev/cu.usbmodemZERO2W01* or /dev/ttyACM* (Zero not on USB?); give --port")
         port = ports[0]
     zero = Zero(port)
     zero.open()

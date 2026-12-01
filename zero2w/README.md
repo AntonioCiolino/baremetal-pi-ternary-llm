@@ -96,6 +96,31 @@ Model files are not in the repository. Build them from the Hugging Face checkpoi
 `/system`, `/temp`, `/topk`, `/seed`, `/bench`, `/reboot [N]`. Any other line goes to the model.
 Details: [docs/commands.md](docs/commands.md).
 
+## Editor completion (llama-vscode)
+
+The Zero 2 W can complete code in Kiro or VS Code through the llama-vscode extension. The editor speaks HTTP and the Zero is serial-only (it shows up as a USB CDC serial port), so a small host-side bridge, `tools/zero_complete_server.py`, serves llama.cpp's `/health`, `/v1/models`, `/infill` and `/completion` on `http://127.0.0.1:8013` and turns each request into a `/paste` block on the console. It needs only Python 3 (standard library). The model runs on the board; Ollama is not involved.
+
+**Offline machine:** `scripts/prep-sd.sh` (and so `prep-sd-multi.sh`) copies `zero_complete_server.py` and a plain-text `README.txt` with these steps into the root of the SD card's boot partition, beside `kernel8.img` and `config.txt`. The firmware ignores both files. Copy the script from the card to the computer.
+
+Run it with the Zero plugged into its USB data port and booted (about 30 s):
+
+```
+python3 tools/zero_complete_server.py                      # macOS, finds /dev/cu.usbmodemZERO2W01*
+python3 zero_complete_server.py --port /dev/ttyACM0               # Linux if auto-detect fails (needs dialout group)
+```
+
+Editor settings:
+
+```
+"llama-vscode.endpoint": "http://127.0.0.1:8013",
+"llama-vscode.max_parallel_completions": 1,
+"llama-vscode.t_max_predict_ms": 60000,
+"llama-vscode.t_max_prompt_ms": 60000,
+"llama-vscode.ring_n_chunks": 0
+```
+
+Expect about 14-20 s per suggestion. Details: [docs/commands.md](docs/commands.md), section "Editor completion".
+
 ---
 
 # Part 2: Technical components

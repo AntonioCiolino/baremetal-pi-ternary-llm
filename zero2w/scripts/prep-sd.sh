@@ -151,10 +151,17 @@ rm -rf "$B"
 make BUILD=$B EXTRA_CFLAGS="-DGPU_MEM_MB_SET=$GPU $SB $CFLAGS" >/dev/null
 echo "kernel8.img: $(wc -c < $B/kernel8.img | tr -d ' ') bytes, gpu_mem=$GPU, ${CFLAGS:-4 cores}${SB:+, serial boot}"
 
+# Editor-completion bridge and its instructions go in the card root (the firmware ignores them).
+stage_extras() {
+    run cp tools/zero_complete_server.py "$TARGET/zero_complete_server.py"
+    run cp boot/README.txt "$TARGET/README.txt"
+}
+
 if [ $KONLY = 1 ]; then
     [ -f "$TARGET/config.txt" ] || { echo "$TARGET has no config.txt: not a prepared boot partition" >&2; exit 1; }
     grep -q "^gpu_mem=$GPU" "$TARGET/config.txt" || { echo "$TARGET/config.txt does not say gpu_mem=$GPU; pass the matching --gpu-mem" >&2; exit 1; }
     run cp "$B/kernel8.img" "$TARGET/kernel8.img"
+    stage_extras
     if [ $NT = 1 ] || [ -n "$CLK" ] || [ $STOCK = 1 ]; then
         mkdir -p build/card-config-backup
         bk="build/card-config-backup/$(basename "$TARGET")-config-$(date +%Y%m%d-%H%M%S).txt"
@@ -216,6 +223,7 @@ echo "need about $need MB, $free MB free on $TARGET"
 for f in bootcode.bin start.elf fixup.dat start_cd.elf fixup_cd.dat LICENCE.broadcom; do run cp "$FW/$f" "$TARGET/$f"; done
 run cp "$B/kernel8.img" "$TARGET/kernel8.img"
 run cp "$B/config.txt" "$TARGET/config.txt"
+stage_extras
 if [ -n "$MODEL" ]; then
     if [ "$SPLIT" -gt 0 ]; then
         for p in "$B"/split/m*; do run cp "$p" "$TARGET/$(basename "$p")"; done
