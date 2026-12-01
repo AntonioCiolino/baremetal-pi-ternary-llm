@@ -45,9 +45,16 @@ kernel in `../` is kept as it is.
   mounts the NVMe root read-write, and a power cut while it runs can leave the NVMe OS's root
   filesystem dirty (once seen: the next NVMe boot went read-only and SSH reset every connection;
   a clean power cycle fixed it, `fsck -f` found nothing).
-- Power: the Mac's USB-C cable is enough for this load (the Pi boots with a 3 A limit on its own
-  USB-A ports). The same cable also gives a USB network link (`usb0`, link-local), but the editor
-  uses Wi-Fi: `aipi-sd.local` resolves to the Wi-Fi address.
+- Power and USB: the Mac's USB-C cable powers the board (3 A, 5.1 V, no throttle flags) and gives
+  a USB network link: the Mac shows "Raspberry Pi USB Gadget" (`en11`), the Pi has `usb0` with a
+  link-local address, and Avahi publishes `aipi-sd.local` on it. Tested 2026-12-01 with the Pi's
+  Wi-Fi off: `aipi-sd.local` resolved to the USB address, `ssh aipisd`, `/health` and `/infill`
+  (12.7 tok/s) worked over the cable. Use this on a machine with no network.
+- **Wi-Fi does not connect while the Pi runs from the Mac's USB-C** (seen three times, also after
+  a clean reboot, on two access points: association, then `CONN_FAILED` / `reason=3
+  locally_generated`). On the normal power supply Wi-Fi comes up at once. Cause not found: the
+  measured supply looked healthy. So on the Mac's cable the Pi is reachable over USB only; use the
+  normal supply at home for Wi-Fi and DM Pal.
 - Wi-Fi: "Urban Paradise", 5 GHz only, power saving off (with power saving on, the editor's
   connections timed out). The profile was copied from the NVMe install.
 - The fan is held at full speed (`fan-max.service`). Long 7B runs still reach 82 C and hit the soft
