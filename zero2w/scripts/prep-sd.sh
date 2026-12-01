@@ -53,6 +53,7 @@
 #                same UART before our kernel starts. Use it when the board prints nothing.
 # --dry-run      print what would be written.
 set -e
+SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 cd "$(dirname "$0")/.." || exit 1
 ROOT=$(pwd)
 FD=/Volumes/FastDisk/ai/bitnet-baremetal
@@ -77,12 +78,12 @@ while [ $# -gt 0 ]; do
         --stock-clocks) STOCK=1; shift ;;
         --debug-fw) DBG=1; shift ;;
         --dry-run) DRY=1; shift ;;
-        -h|--help) sed -n '2,54p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,54p' "$SELF"; exit 0 ;;
         -*) echo "unknown option $1" >&2; exit 2 ;;
         *) TARGET=$1; shift ;;
     esac
 done
-[ -n "$TARGET" ] || { sed -n '2,32p' "$0"; exit 2; }
+[ -n "$TARGET" ] || { sed -n '2,32p' "$SELF"; exit 2; }
 [ -d "$TARGET" ] || { echo "not a directory: $TARGET (mount the SD card's boot partition first)" >&2; exit 1; }
 case $GPU in 16|32) ;; *) echo "--gpu-mem must be 16 or 32" >&2; exit 2 ;; esac
 # Clock block (config.txt lines between the markers), empty when no clock option is given.
