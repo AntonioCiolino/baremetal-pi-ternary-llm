@@ -1,13 +1,15 @@
 [Unit]
-Description=llama.cpp server (Qwen2.5-Coder FIM) on :8012
+Description=llama.cpp router server (all models in models/, Qwen2.5-Coder FIM preloaded) on :8012
 After=network-online.target
 Wants=network-online.target
 RequiresMountsFor=/mnt/nvme/srv/llm
+
 [Service]
 User=admin
 WorkingDirectory=/mnt/nvme/srv/llm
 Environment=LD_LIBRARY_PATH=/mnt/nvme/srv/llm/llama.cpp/build/bin
-ExecStart=/mnt/nvme/srv/llm/llama.cpp/build/bin/llama-server -m /mnt/nvme/srv/llm/models/Qwen2.5-Coder-1.5B.Q4_0.gguf --host 0.0.0.0 --port 8012 -t 4 -c 4096 -b 1024 -ub 512 --cache-reuse 256 --alias qwen2.5-coder-1.5b-base
+ExecStart=/mnt/nvme/srv/llm/llama.cpp/build/bin/llama-server --models-dir /mnt/nvme/srv/llm/models --models-preset /mnt/nvme/srv/llm/router.ini --models-max 2 --host 0.0.0.0 --port 8012 -t 4 -c 4096 -b 1024 -ub 512 --cache-reuse 256
 Restart=on-failure
+
 [Install]
 WantedBy=multi-user.target

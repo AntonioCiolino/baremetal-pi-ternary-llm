@@ -1,14 +1,27 @@
 #!/bin/sh
-# llm-model            list models and show the one the server is running
-# llm-model NAME       switch llama-server to models/NAME (a .gguf file; a unique part of the name is enough)
-D=/mnt/nvme/srv/llm/models; U=/etc/systemd/system/llama-server.service
-cur=$(sed -n 's#.*-m [^ ]*/\([^ ]*\.gguf\).*#\1#p' $U)
-if [ -z "$1" ]; then
-  for f in $(ls $D | grep '\.gguf$'); do [ "$f" = "$cur" ] && echo "* $f" || echo "  $f"; done; exit 0
-fi
-m=$(ls $D | grep '\.gguf$' | grep -i -- "$1")
+# llama-server runs in router mode on :8012: every .gguf in models/ is available
+# and loads on the first request that names it (at most 2 loaded, least recently
+# used is unloaded). Clients pick the model per request ("model" field).
+#
+# llm-model            list models (* = loaded, ~ = loading)
+# llm-model NAME       load models/NAME now (a unique part of the file name is enough)
+# llm-model -u NAME    unload it
+S=http://localhost:8012
+list() {
+  curl -sf $S/models | python3 -c '
+import json, sys
+for m in json.load(sys.stdin)["data"]:
+    v = m.get("status", {}).get("value", "")
+    print({"loaded": "*", "loading": "~"}.get(v, " "), m["id"])'
+}
+[ -n "$1" ] || { list || echo "server not answering: journalctl -u llama-server -n 30"; exit; }
+act=load; [ "$1" = "-u" ] && { act=unload; shift; }
+m=$(list | cut -c3- | grep -i -- "$1")
 [ "$(echo "$m" | grep -c .)" = 1 ] || { echo "no single match for '$1':"; echo "$m"; exit 1; }
-sudo sed -i "s#-m $D/[^ ]*#-m $D/$m#; s#--alias [^ ]*#--alias ${m%.gguf}#" $U
-sudo systemctl daemon-reload && sudo systemctl restart llama-server
-for i in $(seq 1 60); do curl -sf localhost:8012/health >/dev/null && { echo "now serving $m"; exit 0; }; sleep 1; done
-echo "server did not come up: journalctl -u llama-server -n 30"; exit 1
+curl -sf -X POST $S/models/$act -H 'Content-Type: application/json' -d "{\"model\":\"$m\"}" >/dev/null \
+  || { echo "$act failed for $m"; exit 1; }
+# Wait until the instance has really stopped: while it shuts down it still counts
+# against --models-max, and a load right after would evict another model (LRU).
+[ $act = unload ] && { for i in $(seq 1 30); do list | grep -q "^[*~] $m\$" || { sleep 1; echo "unloaded $m"; exit 0; }; sleep 1; done; echo "$m still loaded"; exit 1; }
+for i in $(seq 1 60); do list | grep -q "^\* $m\$" && { echo "loaded $m"; exit 0; }; sleep 1; done
+echo "$m did not load: journalctl -u llama-server -n 30"; exit 1

@@ -14,11 +14,11 @@ kernel in `../` is kept as it is.
 | What | Command or value |
 |---|---|
 | Log in | `ssh aipisd` (alias in `~/.ssh/config`: host `aipi-sd.local`, user `admin`, key `~/.ssh/id_ed25519_raspi`) |
-| Server address | `http://aipi-sd.local:8012` (llama.cpp HTTP API, `/infill` for completion, `/v1/chat/completions` for chat) |
+| Server address | `http://aipi-sd.local:8012` (llama.cpp router: `/infill` for completion, `/v1/chat/completions` for chat, web chat UI at `/`; every request names its model) |
 | Is it up? | `curl http://aipi-sd.local:8012/health` gives `{"status":"ok"}` |
-| List models (`*` = running) | `ssh aipisd llm-model` |
-| Switch model | `ssh aipisd llm-model 0.5b` (any unique part of the file name; takes 5-10 s) |
-| Back to the default | `ssh aipisd llm-model 1.5B.Q4_0` |
+| List models (`*` = loaded) | `ssh aipisd llm-model` |
+| Load / unload a model | `ssh aipisd llm-model 0.5b` / `llm-model -u 0.5b` (any unique part of the name; about 2-5 s). Not needed for normal use: a request that names a model loads it |
+| Phone or browser chat | `http://aipi-sd.local:8012` in Safari, pick an **instruct** model in the UI (see [Router mode](#router-mode-several-models-on-one-port)) |
 | Server log | `ssh aipisd journalctl -u llama-server -f` |
 | Restart the server | `ssh aipisd sudo systemctl restart llama-server` |
 | Temperature / throttling | `ssh aipisd 'vcgencmd measure_temp; vcgencmd get_throttled'` (`0x0` = fine) |
@@ -26,11 +26,21 @@ kernel in `../` is kept as it is.
 
 ## Hardware and boot
 
-- The board is the user's Pi 5 8 GB "AIPi" with its NVMe HAT. Its bootloader boots the **SD card
-  first** (`BOOT_ORDER=0xf461`, set 2026-11-30 with `rpi-eeprom-config`).
-  - **SD card in:** boots this appliance (hostname `aipi-sd`).
-  - **SD card out:** boots the old Raspberry Pi OS on the NVMe (hostname `AIPi`, ssh alias `raspi`)
-    with DM Pal, DiceTray and Ollama, exactly as before.
+- The board is the user's Pi 5 8 GB "AIPi" with its NVMe HAT. Since 2026-12-01 its bootloader
+  boots the **NVMe first** by default (`BOOT_ORDER=0xf416`) and the SD card only for one boot when
+  asked (`[tryboot]` section, `BOOT_ORDER=0xf461`). The NVMe OS has `/usr/local/bin/pi5-bootsel`:
+  - `ssh raspi sudo pi5-bootsel next sd` reboots once into this appliance (hostname `aipi-sd`);
+    the next power cycle or reboot returns to the NVMe.
+  - The NVMe OS (hostname `AIPi`, ssh alias `raspi`) has DM Pal, DiceTray and Ollama, as before.
+  - `pi5-bootsel status` shows the orders; `pi5-bootsel default sd|nvme` changes the default.
+  - The card's boot partition needs `tryboot.txt` (a copy of `config.txt`): on a tryboot boot the
+    firmware reads that file instead of `config.txt`. Without it the SD boot did not come up.
+    Keep the two files the same when you edit one.
+- Shut down with `sudo poweroff` or a short press of the power button (clean shutdown; holding
+  the button forces power off). Wait for the green LED to stop before unplugging: the SD system
+  mounts the NVMe root read-write, and a power cut while it runs can leave the NVMe OS's root
+  filesystem dirty (once seen: the next NVMe boot went read-only and SSH reset every connection;
+  a clean power cycle fixed it, `fsck -f` found nothing).
 - Power: the Mac's USB-C cable is enough for this load (the Pi boots with a 3 A limit on its own
   USB-A ports). The same cable also gives a USB network link (`usb0`, link-local), but the editor
   uses Wi-Fi: `aipi-sd.local` resolves to the Wi-Fi address.
@@ -38,8 +48,13 @@ kernel in `../` is kept as it is.
   connections timed out). The profile was copied from the NVMe install.
 - The fan is held at full speed (`fan-max.service`). Long 7B runs still reach 82 C and hit the soft
   temperature limit; a better heatsink would help.
-- No serial console is needed. The header UART still carries the kernel console at 115200 if you
-  want to watch a boot.
+- No serial console is needed, but both are wired up for debugging (115200):
+  - Header pins 8/10 (GPIO14/15): the card has `dtparam=uart0=on` in `config.txt`/`tryboot.txt`
+    and `console=ttyAMA0,115200` in `cmdline.txt`, so the full Linux boot log and a login prompt
+    appear there. `enable_uart=1` alone does not enable this UART on a Pi 5 (the line stays low and
+    a bridge reads a stream of `0x00`).
+  - The 3-pin debug connector (JST-SH, GND in the middle, `ttyAMA10` in Linux): bootloader log
+    (`BOOT_UART=1`) and the NVMe OS's console.
 
 The SD system is Raspberry Pi OS Lite (Debian 13 "trixie", 64-bit, image 2026-11-30), headless,
 about 256 MB of RAM in use at idle. The NVMe is mounted at `/mnt/nvme` (`nofail` in `/etc/fstab`);
@@ -50,8 +65,9 @@ everything for the LLM lives in `/mnt/nvme/srv/llm` (`~/llm` links there):
 | `~/llm/llama.cpp/` | llama.cpp source and build (commit `559afe3`, `-DGGML_NATIVE=ON`), binaries in `build/bin/` |
 | `~/llm/models/` | the GGUF models below |
 | `/mnt/nvme/home/admin/bitnet/models/` | older GGUFs from the NVMe install, including `qwen2.5-coder-7b-Q4_K_M.gguf` (7B Instruct) |
-| `/etc/systemd/system/llama-server.service` | the server ([copy](llama-server.service)) |
-| `/usr/local/bin/llm-model` | the model switcher ([copy](llm-model)) |
+| `/etc/systemd/system/llama-server.service` | the router server ([copy](llama-server.service)); the old single-model unit is next to it as `.single-model.bak` |
+| `~/llm/router.ini` | router presets: loads the base coder at boot ([copy](router.ini)) |
+| `/usr/local/bin/llm-model` | lists, loads and unloads models ([copy](llm-model)) |
 
 ## Using it from Kiro
 
@@ -69,8 +85,13 @@ everything for the LLM lives in `/mnt/nvme/srv/llm` (`~/llm` links there):
    "llama-vscode.max_parallel_completions": 1,
    "llama-vscode.ring_n_chunks": 4,
    "llama-vscode.rag_enabled": false,
-   "llama-vscode.health_check_compl_enabled": true
+   "llama-vscode.health_check_compl_enabled": true,
+   "llama-vscode.ai_model": "Qwen2.5-Coder-1.5B.Q4_0"
    ```
+
+   `ai_model` is required since the server runs in router mode: the extension then sends
+   `"model"` with every `/infill` request; without it the server answers
+   `400 model name is missing from the request`.
 
    The extension's defaults assume a desktop GPU (3 parallel requests, 500 ms per suggestion). On
    the Pi that gives empty suggestions, so keep `max_parallel_completions` at 1 and the time limits
@@ -81,9 +102,33 @@ everything for the LLM lives in `/mnt/nvme/srv/llm` (`~/llm` links there):
 5. If nothing appears: check `/health` (above), then the extension's log in the Output panel. Kiro's
    own inline suggestions can hide llama.vscode's; turn them off to test.
 
-The model is chosen on the Pi, not in the editor. After `llm-model`, the next suggestion comes from
-the new model; nothing changes in Kiro. Ignore the model menu in llama.vscode's status bar: it starts
-models on the Mac.
+The completion model is chosen by `llama-vscode.ai_model` in Kiro (a model name from
+`llm-model`, i.e. a file name without `.gguf`); change it and reload the window to try another one.
+Ignore the model menu in llama.vscode's status bar: it starts models on the Mac.
+
+## Router mode (several models on one port)
+
+Since 2026-12-01 `llama-server` runs as a router (`--models-dir ~/llm/models --models-max 2`): every
+`.gguf` in `~/llm/models/` is listed by `/v1/models` and in the web UI, and the first request that
+names a model starts it (about 2-5 s). At most two models are loaded; loading a third stops the one
+used longest ago. The base coder is loaded at boot (`load-on-startup` in [router.ini](router.ini)),
+so Kiro and a chat model can stay loaded together (about 1 GB of RAM each; they share the 4 cores,
+so a chat and a completion at the same moment both run slower).
+
+- Phone or browser: open `http://aipi-sd.local:8012` (or `http://192.168.5.111:8012`), pick
+  `qwen2.5-coder-1.5b-instruct-q4_0` in the model menu. The base model does not know when a chat
+  turn ends and keeps writing until its token limit. OpenAI-compatible apps: base URL
+  `http://aipi-sd.local:8012/v1`, any API key, model name as listed.
+- API clients must send `"model"` in POST bodies (`?model=` on `GET /props`); `/health` needs none.
+- Measured through the router (2026-12-01): base coder `/infill` 12.8 tok/s, instruct chat
+  12.7 tok/s, the same as the single-model server.
+- Known llama.cpp behaviour: a model being unloaded still counts against `--models-max` until its
+  process exits; a load right after an unload then also evicts the least recently used model.
+  `llm-model -u` waits for the exit to avoid this.
+- Back to one model: `sudo cp /etc/systemd/system/llama-server.service.single-model.bak
+  /etc/systemd/system/llama-server.service` (and `/usr/local/bin/llm-model.single-model.bak`), then
+  `sudo systemctl daemon-reload && sudo systemctl restart llama-server`, and remove `ai_model` in Kiro.
+- Same rule as before: no authentication; LAN or Tailscale only, never a port forward.
 
 ## Models
 
@@ -101,11 +146,11 @@ There is no base 0.5B on the card yet.
 ### Adding a model
 
 GGUF files from Hugging Face go in `~/llm/models/`; download on the Pi itself (it has more free space
-than the Mac's FastDisk), then switch:
+than the Mac's FastDisk). The router picks up new files by itself; `llm-model` lists them:
 
 ```
 ssh aipisd 'cd ~/llm/models && curl -fL -O https://huggingface.co/QuantFactory/Qwen2.5-Coder-1.5B-GGUF/resolve/main/Qwen2.5-Coder-1.5B.Q4_0.gguf'
-ssh aipisd llm-model NEWNAME
+ssh aipisd llm-model
 ```
 
 Some repositories (bartowski, the official Qwen GGUF repos) refuse downloads without a Hugging Face
@@ -201,10 +246,11 @@ Scripts: [bench/spec-bench.sh](bench/spec-bench.sh) (Pi), [bench/lms-bench.py](b
    `/mnt/nvme/srv/llm`: `git clone --depth 1 https://github.com/ggml-org/llama.cpp`,
    `cmake -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DLLAMA_CURL=OFF`,
    `cmake --build build -j4 --target llama-server llama-bench llama-cli` (about 8 minutes).
-7. Services: [install-services.sh](install-services.sh) installs `fan-max` and `llama-server`;
-   copy [llm-model](llm-model) to `/usr/local/bin/`.
-8. Boot order (once per board, already done on the AIPi): `sudo rpi-eeprom-config > /tmp/b.conf`, set
-   `BOOT_ORDER=0xf461`, `sudo rpi-eeprom-config --apply /tmp/b.conf`, reboot.
+7. Services: [install-services.sh](install-services.sh) installs `fan-max`, `llama-server` (router
+   mode, from [llama-server.service](llama-server.service)), `~/llm/router.ini` and `llm-model`.
+8. Boot order (once per board, already done on the AIPi): from the NVMe OS,
+   `sudo pi5-bootsel default nvme` (NVMe first, SD for one boot via `pi5-bootsel next sd`), and copy
+   `config.txt` to `tryboot.txt` on the card's boot partition.
 
 ## Security
 
