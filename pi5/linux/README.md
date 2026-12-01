@@ -50,13 +50,18 @@ kernel in `../` is kept as it is.
   link-local address, and Avahi publishes `aipi-sd.local` on it. Tested 2026-12-01 with the Pi's
   Wi-Fi off: `aipi-sd.local` resolved to the USB address, `ssh aipisd`, `/health` and `/infill`
   (12.7 tok/s) worked over the cable. Use this on a machine with no network.
-- **Wi-Fi does not connect while the Pi runs from the Mac's USB-C** (seen three times, also after
-  a clean reboot, on two access points: association, then `CONN_FAILED` / `reason=3
-  locally_generated`). On the normal power supply Wi-Fi comes up at once. Cause not found: the
-  measured supply looked healthy. So on the Mac's cable the Pi is reachable over USB only; use the
-  normal supply at home for Wi-Fi and DM Pal.
-- Wi-Fi: "Urban Paradise", 5 GHz only, power saving off (with power saving on, the editor's
-  connections timed out). The profile was copied from the NVMe install.
+- **5 GHz Wi-Fi does not connect while the Pi runs from the Mac's USB-C** (seen three times, also
+  after a clean reboot, on two access points: association, then `CONN_FAILED` / `reason=3
+  locally_generated`, i.e. the WPA handshake fails). On the normal power supply 5 GHz comes up at
+  once, and on the Mac's cable **2.4 GHz connects at once** (channel 11, same cable, same power,
+  USB link active). So it is neither too little power nor the USB link blocking the network stack;
+  something disturbs the 5 GHz radio while the Mac cable is attached (cause not found). Since
+  2026-12-01 the Wi-Fi profile allows both bands (`802-11-wireless.band` empty, was `a`), so the
+  Pi falls back to 2.4 GHz on the Mac's cable. 2.4 GHz has higher latency (17-192 ms ping in the
+  test); power saving stays off.
+- Wi-Fi: "Urban Paradise", both bands (was 5 GHz only until 2026-12-01, see below), power saving
+  off (with power saving on, the editor's connections timed out). The profile was copied from the
+  NVMe install.
 - The fan is held at full speed (`fan-max.service`). Long 7B runs still reach 82 C and hit the soft
   temperature limit; a better heatsink would help.
 - No serial console is needed, but both are wired up for debugging (115200):
