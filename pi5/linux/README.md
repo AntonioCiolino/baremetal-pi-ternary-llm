@@ -116,15 +116,22 @@ everything for the LLM lives in `/mnt/nvme/srv/llm` (`~/llm` links there):
    "llama-vscode.t_max_predict_ms": 10000,
    "llama-vscode.t_max_prompt_ms": 3000,
    "llama-vscode.max_parallel_completions": 1,
-   "llama-vscode.ring_n_chunks": 4,
+   "llama-vscode.ring_n_chunks": 0,
    "llama-vscode.rag_enabled": false,
    "llama-vscode.health_check_compl_enabled": true,
    "llama-vscode.ai_model": "Qwen2.5-Coder-1.5B.Q4_0"
    ```
 
    `ai_model` is required since the server runs in router mode: the extension then sends
-   `"model"` with every `/infill` request; without it the server answers
+   `"model"` with its completion `/infill` requests; without it the server answers
    `400 model name is missing from the request`.
+
+   `ring_n_chunks` is 0 (was 4) because of a bug in llama-vscode 0.0.80: its extra-context prep
+   request (`FIM_PREP` in the extension's log) never sends the model name, so the router rejects
+   it and the next completion has to process all the extra context itself (3,177 prompt tokens,
+   71 s in one test). With 0 the extension sends only the current file and no prep requests.
+   Draft bug report: [llama-vscode-issue.md](llama-vscode-issue.md); set it back to 4 once fixed.
+   Completions also slow down while a chat runs on the same Pi (they share the 4 cores).
 
    The extension's defaults assume a desktop GPU (3 parallel requests, 500 ms per suggestion). On
    the Pi that gives empty suggestions, so keep `max_parallel_completions` at 1 and the time limits
