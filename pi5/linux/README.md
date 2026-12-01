@@ -192,10 +192,11 @@ the CanaKit supply; the first call includes loading:
 | `qwen2.5-3b-q4_k_m` | `~/bitnet/models/qwen2.5-3b-Q4_K_M.gguf` (1.9 GB) | 14 s | 6.0 tok/s |
 | `bitcpm-8b-tq2_0` | `~/bitnet/models/bitcpm-8b-tq2_0.gguf` (2.4 GB, ternary TQ2_0) | 13 s | 5.4 tok/s |
 | `phi-4-mini-instruct-q4_k_m` | `~/bitnet/models/phi-4-mini-instruct-Q4_K_M.gguf` (2.5 GB) | 23 s | 4.3 tok/s |
-| `nemotron-3-nano-4b` | Ollama's GGUF blob `sha256-527db2...` (2.8 GB) | **about 15 min** | 3.8 tok/s |
+| `nemotron-3-nano-4b` | Ollama's GGUF blob `sha256-527db2...` (2.8 GB) | 14 s | 3.1-3.8 tok/s |
 
-All five answered a one-line Python question correctly. Nemotron's time is spent in llama.cpp's
-`load_model` itself (14:52), not in reading the disk. Not listed: `nomic-embed-text` (an embedding
+All five answered a one-line Python question correctly (Nemotron gave the list values, not the
+expression). One Nemotron load took 15 minutes, the first run after an NVMe drop-out; a retest
+with an empty page cache loaded in 14 s, so that was not the model. Not listed: `nomic-embed-text` (an embedding
 model, no chat) and the BitNet/Falcon `i2_s`/`tl1` builds (they need Microsoft's BitNet fork, not
 mainline llama.cpp). Ollama's `phi4-mini` is the same model as the Phi-4-mini file above.
 With `--models-max 2`, loading one of these can stop the base coder; Kiro's next request
