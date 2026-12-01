@@ -134,11 +134,20 @@ so a chat and a completion at the same moment both run slower).
 
 | File in `~/llm/models/` | Use | Speed on the Pi |
 |---|---|---|
-| `Qwen2.5-Coder-1.5B.Q4_0.gguf` (base, **default**) | completion (fill in the middle) | 12.9 tok/s reply, 110 tok/s prompt; a function body in about 3 s |
-| `qwen2.5-coder-1.5b-instruct-q4_0.gguf` | chat-style requests | same |
-| `qwen2.5-coder-1.5b-instruct-q4_k_m.gguf` | chat, slightly better quality | 11.8 / 62 tok/s |
-| `Qwen2.5-Coder-1.5B-Instruct-IQ4_XS.gguf` | test file (smallest 4-bit) | 13.4 / 39 tok/s |
-| `qwen2.5-coder-0.5b-instruct-q4_k_m.gguf` | fastest; also the draft model for the 7B | 27.2 / 79 tok/s |
+| `Qwen2.5-Coder-1.5B.Q4_0.gguf` (base, **default**) | Kiro completion (fill in the middle); loops in chat | 12.9 tok/s reply, 110 tok/s prompt; a function body in about 3 s |
+| `qwen2.5-coder-1.5b-instruct-q4_0.gguf` | chat (phone, browser, `/v1/chat/completions`) | same |
+| `qwen2.5-coder-0.5b-instruct-q4_k_m.gguf` | fastest, weaker answers; also the draft model for the 7B | 27.2 / 79 tok/s |
+
+Kept out of the router's list in `~/llm/models-extra/` (format comparison from 2026-11-30, the same
+1.5B instruct model; move a file back into `models/` and restart `llama-server` to use it):
+
+| File in `~/llm/models-extra/` | Why kept | Speed on the Pi |
+|---|---|---|
+| `qwen2.5-coder-1.5b-instruct-q4_k_m.gguf` | the usual "slightly better quality" 4-bit format, for quality comparisons | 11.8 / 62 tok/s |
+| `Qwen2.5-Coder-1.5B-Instruct-IQ4_XS.gguf` | smallest 4-bit format (reference for a custom 4.25-bit kernel) | 13.4 / 39 tok/s |
+
+Q4_0 is the choice for chat on this board: same reply speed, about twice the prompt speed of the
+other two. The router reads `models/` only at startup; restart it after adding or moving files.
 
 For completion use a **base** model: the instruct models stop early and gave very short suggestions.
 There is no base 0.5B on the card yet.
@@ -146,11 +155,11 @@ There is no base 0.5B on the card yet.
 ### Adding a model
 
 GGUF files from Hugging Face go in `~/llm/models/`; download on the Pi itself (it has more free space
-than the Mac's FastDisk). The router picks up new files by itself; `llm-model` lists them:
+than the Mac's FastDisk), restart the server so the router sees the file, then `llm-model` lists it:
 
 ```
 ssh aipisd 'cd ~/llm/models && curl -fL -O https://huggingface.co/QuantFactory/Qwen2.5-Coder-1.5B-GGUF/resolve/main/Qwen2.5-Coder-1.5B.Q4_0.gguf'
-ssh aipisd llm-model
+ssh aipisd 'sudo systemctl restart llama-server; sleep 5; llm-model'
 ```
 
 Some repositories (bartowski, the official Qwen GGUF repos) refuse downloads without a Hugging Face
