@@ -46,3 +46,6 @@ To build or test, work inside one directory, for example `cd zero2w && ./build.s
 
 `pi5/` builds only the Pi 5 kernel (`make`) and its emulator twin for tests (`make test` runs QEMU
 `virt` with a Cortex-A76); it has no Zero 2 W code.
+
+Full article at Medium: https://medium.com/dungeonsanddms/from-sinclair-assembly-to-an-llm-on-a-raspberry-pi-zero-7b0dfb5e43ad
+
